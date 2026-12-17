@@ -4,6 +4,7 @@ import {
   type Account,
   type AccountTabSource,
   type AppConfig,
+  type AppearanceConfig,
   type Category,
   type DarkEmailSenderPref,
   type DraftRequest,
@@ -63,6 +64,7 @@ import {
   type AccountSyncIssue,
   type InboxTheme,
 } from "./ui/inbox";
+import type { CommandPaletteActionExtra } from "./ui/inbox/inboxTypes";
 import {
   isSentThread,
   isSpamThread,
@@ -88,11 +90,25 @@ import {
   type SpacesSettingsApi,
 } from "./ui/settings";
 import {
+  resolveAppearanceConfig,
   resolveDarkEmailDimImages,
   resolveDarkEmailMode,
   resolveDarkEmailSenderPrefs,
   setDarkEmailSenderPref,
 } from "./ui/settings/configUtils";
+import {
+  APPEARANCE_PREVIEW_EVENT,
+  CUSTOM_BACKDROP_EVENT,
+} from "./ui/settings/AppearanceStudio";
+import { AtmosphereBackdrop } from "./ui/shared/AtmosphereBackdrop";
+import {
+  ATMOSPHERE_PRESETS,
+  EMAIL_PAPER_OPTIONS,
+  applyAppearanceToDocument,
+  getNextPresetId,
+  readCustomBackdropDataUrl,
+  resolveBackdropRender,
+} from "./ui/shared/atmospheres";
 import { applyPlatformAttribute, staysOnDeviceLabel } from "./ui/shared/platform";
 import { renderSafeEmailBody } from "./ui/thread";
 import { ThreadMessageActionContext } from "./ui/thread/ThreadView";
@@ -1146,6 +1162,118 @@ function MainApp() {
     () => resolveDarkEmailSenderPrefs(config),
     [config.layout.dark_email_sender_prefs],
   );
+  const appearance = useMemo(
+    () => resolveAppearanceConfig(config),
+    [config.layout.appearance],
+  );
+  const [appearancePreview, setAppearancePreview] =
+    useState<Required<AppearanceConfig> | null>(null);
+  const [customBackdropDataUrl, setCustomBackdropDataUrl] = useState<string | null>(() =>
+    readCustomBackdropDataUrl(),
+  );
+  const [solarTick, setSolarTick] = useState(0);
+
+  useEffect(() => {
+    const onPreview = (event: Event) => {
+      const detail = (event as CustomEvent<Required<AppearanceConfig> | null>).detail;
+      setAppearancePreview(detail ?? null);
+    };
+    const onCustomBackdrop = () => {
+      setCustomBackdropDataUrl(readCustomBackdropDataUrl());
+    };
+    window.addEventListener(APPEARANCE_PREVIEW_EVENT, onPreview);
+    window.addEventListener(CUSTOM_BACKDROP_EVENT, onCustomBackdrop);
+    return () => {
+      window.removeEventListener(APPEARANCE_PREVIEW_EVENT, onPreview);
+      window.removeEventListener(CUSTOM_BACKDROP_EVENT, onCustomBackdrop);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!appearance.solar_drift && !appearance.daily_rotation) return;
+    const id = window.setInterval(() => setSolarTick((t) => t + 1), 15 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [appearance.solar_drift, appearance.daily_rotation]);
+
+  const activeAppearance = appearancePreview ?? appearance;
+  const backdropRender = useMemo(() => {
+    void solarTick;
+    return resolveBackdropRender(activeAppearance, theme, customBackdropDataUrl);
+  }, [activeAppearance, theme, customBackdropDataUrl, solarTick]);
+
+  useLayoutEffect(() => {
+    void solarTick;
+    applyAppearanceToDocument(activeAppearance, theme, customBackdropDataUrl);
+  }, [activeAppearance, theme, customBackdropDataUrl, solarTick]);
+
+  const handleUpdateAppearance = useCallback(
+    (patch: Partial<Required<AppearanceConfig>>) => {
+      const current = configRef.current;
+      const prev = resolveAppearanceConfig(current);
+      const nextAppearance = { ...prev, ...patch };
+      const next: AppConfig = {
+        ...current,
+        layout: {
+          ...current.layout,
+          appearance: nextAppearance,
+        },
+      };
+      setConfig(next);
+      void handleSaveConfig(next).catch(() => setConfig(current));
+    },
+    [handleSaveConfig],
+  );
+
+  const appearancePaletteItems = useMemo<CommandPaletteActionExtra[]>(() => {
+    const items: CommandPaletteActionExtra[] = [
+      {
+        id: "atmosphere-next",
+        label: "Atmosphere: Next Scene",
+        group: "App",
+        keywords: "theme background wallpaper scenery cycle next atmosphere",
+        run: () => {
+          const current = resolveAppearanceConfig(configRef.current);
+          const nextId = getNextPresetId(current.preset);
+          handleUpdateAppearance({
+            preset: nextId,
+            daily_rotation: nextId === "default" ? false : current.daily_rotation,
+          });
+        },
+      },
+      {
+        id: "atmosphere-open-settings",
+        label: "Customize Atmospheres & Paper",
+        group: "App",
+        keywords: "appearance settings background scenery paper ink font glass",
+        run: () => openSettings("layout"),
+      },
+    ];
+    for (const preset of ATMOSPHERE_PRESETS) {
+      items.push({
+        id: `atmosphere-preset-${preset.id}`,
+        label: `Atmosphere: ${preset.name}`,
+        group: "App",
+        hint: appearance.preset === preset.id ? "Active" : undefined,
+        keywords: `background wallpaper scenery theme ${preset.category} ${preset.subtitle}`,
+        run: () =>
+          handleUpdateAppearance({
+            preset: preset.id,
+            daily_rotation: preset.id === "default" ? false : appearance.daily_rotation,
+          }),
+      });
+    }
+    for (const paper of EMAIL_PAPER_OPTIONS) {
+      items.push({
+        id: `email-paper-${paper.id}`,
+        label: `Email Paper: ${paper.label}`,
+        group: "App",
+        hint: appearance.email_paper === paper.id ? "Active" : undefined,
+        keywords: `paper ink reading email background ${paper.subtitle}`,
+        run: () => handleUpdateAppearance({ email_paper: paper.id }),
+      });
+    }
+    return items;
+  }, [appearance.preset, appearance.daily_rotation, appearance.email_paper, handleUpdateAppearance, openSettings]);
 
   const handleSetDarkEmailSenderPref = useCallback(
     (senderEmail: string, pref: DarkEmailSenderPref | null) => {
@@ -1848,6 +1976,7 @@ function MainApp() {
 
   return (
     <>
+      <AtmosphereBackdrop render={backdropRender} />
       {secondaryView}
       {/* Keep the live inbox's operation queue available to native pop-outs. */}
       <div
@@ -1966,6 +2095,7 @@ function MainApp() {
               onSenderRulesChanged={refreshSenderRules}
               onOpenAiSettings={handleOpenAiSettings}
               onOpenSettings={(tab) => openSettings(tab ?? "accounts")}
+              extraPaletteItems={appearancePaletteItems}
               onCompose={(accountId) => {
                 const sender = accountId ?? shownAccounts[0]?.id ?? "";
                 setComposePrefill(null);

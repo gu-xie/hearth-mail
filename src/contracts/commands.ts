@@ -17,6 +17,8 @@ import type {
   ClassifyBacklogRequest,
   ClassifyBacklogResult,
   ClassifyThreadRequest,
+  CommitSweepRequest,
+  CommitSweepResult,
   ConfirmQuitResult,
   ConnectImapAccountResult,
   ConnectionsHealth,
@@ -43,6 +45,10 @@ import type {
   ImapConnectionTestResult,
   ImportMessageAttachmentRequest,
   ImportMessageInlineImageRequest,
+  SweepPlan,
+  SweepPlanRequest,
+  SweepRun,
+  UndoSweepResult,
   ImportSettingsProfileResult,
   InstallLocationStatus,
   ListThreadsRequest,
@@ -122,6 +128,10 @@ export const HEARTH_COMMANDS = {
   ASSIGN_ACCOUNT_SPACE: "assign_account_space",
   GET_ACTIVE_SPACE: "get_active_space",
   SET_ACTIVE_SPACE: "set_active_space",
+  PLAN_SWEEP: "plan_sweep",
+  COMMIT_SWEEP_RUN: "commit_sweep_run",
+  UNDO_SWEEP_RUN: "undo_sweep_run",
+  LIST_SWEEP_RUNS: "list_sweep_runs",
   LIST_CALENDARS: "list_calendars",
   CREATE_CALENDAR: "create_calendar",
   UPDATE_CALENDAR: "update_calendar",
@@ -1138,4 +1148,20 @@ export const hearthApi = {
     req: TestClassifySampleRequest,
   ): Promise<TestClassifySampleResult> =>
     invoke(HEARTH_COMMANDS.TEST_CLASSIFY_SAMPLE, { req }),
+
+  /** Builds a deterministic, local-only Sweep preview plan (zero network or AI calls). */
+  planSweep: (req: SweepPlanRequest): Promise<SweepPlan> =>
+    invoke(HEARTH_COMMANDS.PLAN_SWEEP, { req }),
+
+  /** Commits a user-confirmed Sweep batch optimistically via op_queue and persists an undoable run. */
+  commitSweepRun: (req: CommitSweepRequest): Promise<CommitSweepResult> =>
+    invoke(HEARTH_COMMANDS.COMMIT_SWEEP_RUN, { req }),
+
+  /** Reverts a persisted Sweep run, restoring prior archive/unread state atomically. */
+  undoSweepRun: (runId: string): Promise<UndoSweepResult> =>
+    invoke(HEARTH_COMMANDS.UNDO_SWEEP_RUN, { runId }),
+
+  /** Lists recent Sweep runs (newest first) for audit and undo across restarts. */
+  listSweepRuns: (limit?: number): Promise<SweepRun[]> =>
+    invoke(HEARTH_COMMANDS.LIST_SWEEP_RUNS, { limit: limit ?? null }),
 };

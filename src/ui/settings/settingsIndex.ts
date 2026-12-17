@@ -376,6 +376,26 @@ export function getSettingsSearchItems(
       keywords: "dark light system smoked frosted glass appearance theme",
     },
     {
+      id: "layout-atmospheres",
+      title: "Atmospheres & backdrops",
+      description:
+        "Choose offline mountain, woodland, water, or hearth scenery, custom local photos, glass frost, accent color, framed panes, solar drift, and daily rotation.",
+      tab: "layout",
+      sectionLabel: "Appearance & Shortcuts",
+      keywords:
+        "atmosphere background wallpaper scenery mountain nature forest fjord aurora dune photo custom glass frost blur scrim accent color framed solar drift daily rotation inbox zero",
+    },
+    {
+      id: "layout-paper-ink",
+      title: "Paper & Ink email reading",
+      description:
+        "Customize local email reading paper, font voice, line spacing, column width, subtle paper grain, and compose focus desk.",
+      tab: "layout",
+      sectionLabel: "Appearance & Shortcuts",
+      keywords:
+        "paper ink email reading newsprint cream slate frosted font serif mono spacing width measure grain focus desk compose personalize",
+    },
+    {
       id: "layout-dark-email",
       title: "Darken email backgrounds",
       description:

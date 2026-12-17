@@ -54,6 +54,10 @@ function getShortcutGroups(): ShortcutGroup[] {
       title: "Triage",
       rows: [
         { label: "Archive", keys: ["E"] },
+        {
+          label: "Sweep inbox",
+          keys: [formatShortcut({ shift: true, key: "E" })],
+        },
         { label: "Snooze", keys: ["B"] },
         { label: "Timeblock on Calendar", keys: ["T"] },
         { label: "Toggle Calendar Peek", keys: ["P"] },

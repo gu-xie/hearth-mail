@@ -10,6 +10,7 @@ export interface UndoToastProps {
   onDismiss: () => void;
   onToggleAlwaysForSender?: (meta: MoveRuleToastMeta) => void;
   onToggleSubjectScope?: (meta: MoveRuleToastMeta) => void;
+  onViewSweepHistory?: () => void;
   autoHideMs?: number;
 }
 
@@ -21,6 +22,7 @@ export function UndoToast({
   onDismiss,
   onToggleAlwaysForSender,
   onToggleSubjectScope,
+  onViewSweepHistory,
   autoHideMs = 5000,
 }: UndoToastProps) {
   const dismiss = useRef(onDismiss);
@@ -173,6 +175,16 @@ export function UndoToast({
             </span>
           </button>
         )}
+      {activeToast?.sweepRunId && onViewSweepHistory && (
+        <button
+          type="button"
+          className="btn-toast-rule"
+          data-testid="toast-sweep-history"
+          onClick={onViewSweepHistory}
+        >
+          <span>View log</span>
+        </button>
+      )}
       {activeToast?.canUndo && (
         <button
           type="button"

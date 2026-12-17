@@ -899,7 +899,7 @@ export function ThreadView({
 
   if (!thread || !activeThread) {
     return (
-      <section className="reader-pane" aria-label="Thread Reader">
+      <section className="reader-pane is-empty" aria-label="Thread Reader">
         <div
           className="reader-toolbar"
           data-tauri-drag-region

@@ -10,6 +10,12 @@ import {
   type SenderRule,
   type Space,
   type SpaceColorPreset,
+  type SweepPlan,
+  type SweepPlanRequest,
+  type SweepRun,
+  type CommitSweepRequest,
+  type CommitSweepResult,
+  type UndoSweepResult,
   type Thread,
   type UpsertSenderRuleRequest,
 } from "../../contracts";
@@ -568,6 +574,10 @@ export interface InboxApiAdapter {
   upsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
   deleteSenderRule?: (ruleId: string) => Promise<void>;
   revertMoveCategorySenderRule?: (opId: string) => Promise<void>;
+  planSweep?: (req: SweepPlanRequest) => Promise<SweepPlan>;
+  commitSweepRun?: (req: CommitSweepRequest) => Promise<CommitSweepResult>;
+  undoSweepRun?: (runId: string) => Promise<UndoSweepResult>;
+  listSweepRuns?: (limit?: number) => Promise<SweepRun[]>;
 }
 
 export const defaultInboxApi: InboxApiAdapter = {
@@ -577,6 +587,10 @@ export const defaultInboxApi: InboxApiAdapter = {
   upsertSenderRule: hearthApi.upsertSenderRule,
   deleteSenderRule: hearthApi.deleteSenderRule,
   revertMoveCategorySenderRule: hearthApi.revertMoveCategorySenderRule,
+  planSweep: hearthApi.planSweep,
+  commitSweepRun: hearthApi.commitSweepRun,
+  undoSweepRun: hearthApi.undoSweepRun,
+  listSweepRuns: hearthApi.listSweepRuns,
 };
 
 export interface SiblingThreadRestore {
@@ -622,6 +636,7 @@ export interface UndoToastState {
   message: string;
   canUndo: boolean;
   moveRule?: MoveRuleToastMeta | null;
+  sweepRunId?: string | null;
 }
 
 export type InboxTheme = "dark" | "light";
@@ -1481,6 +1496,7 @@ export type InboxAction =
   | { type: "APPLY_UNDO"; localId?: string }
   | { type: "UNDO_FAILED"; entry: UndoEntry }
   | { type: "TRIAGE_SETTLED"; localId: string; phase: "enqueue" | "undo" }
+  | { type: "SHOW_TOAST"; toast: UndoToastState }
   | { type: "DISMISS_TOAST" };
 
 function pickNextSelectionAfterRemoval(
@@ -2292,6 +2308,12 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
 
     case "TRIAGE_SETTLED":
       return { ...state, pendingTriage: state.pendingTriage.filter((p) => p.entry.localId !== action.localId || p.phase !== action.phase) };
+
+    case "SHOW_TOAST":
+      return {
+        ...state,
+        toast: action.toast,
+      };
 
     case "DISMISS_TOAST":
       return {

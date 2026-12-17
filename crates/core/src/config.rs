@@ -284,6 +284,257 @@ where
     })
 }
 
+/// Glass translucency depth for layered panes over an Atmosphere backdrop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GlassFrost {
+    Crystal,
+    #[default]
+    Frosted,
+    Solid,
+}
+
+/// Split-pane edge presentation over an Atmosphere backdrop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PaneStyle {
+    #[default]
+    Seamless,
+    Framed,
+}
+
+/// Focal accent palette harmony derived from the active Atmosphere or chosen explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentHarmony {
+    #[default]
+    Auto,
+    Neutral,
+    Pine,
+    Terracotta,
+    Slate,
+    Amber,
+    Lavender,
+    Rose,
+}
+
+/// Local email reading paper tint (`auto` preserves existing `dark_email_mode` behavior).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum EmailPaper {
+    #[default]
+    Auto,
+    White,
+    Newsprint,
+    Slate,
+    Match,
+    Frosted,
+}
+
+/// Local reading font voice for plain-text and clean HTML emails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadingFont {
+    #[default]
+    Sans,
+    Serif,
+    Mono,
+}
+
+/// Local line-height rhythm for email reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadingSpacing {
+    Compact,
+    #[default]
+    Cozy,
+    Book,
+}
+
+/// Local reading column width (measure) for email bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadingMeasure {
+    Narrow,
+    #[default]
+    Comfortable,
+    Wide,
+}
+
+fn default_appearance_preset() -> String {
+    "default".to_string()
+}
+
+fn default_backdrop_blur() -> u8 {
+    50
+}
+
+fn default_backdrop_scrim() -> u8 {
+    45
+}
+
+fn deserialize_bool_true_compat<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(true))
+}
+
+fn deserialize_preset_compat<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    let normalized = raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(default_appearance_preset);
+    Ok(normalized)
+}
+
+fn deserialize_percent_compat<'de, D>(
+    deserializer: D,
+    fallback: u8,
+) -> std::result::Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<i64>::deserialize(deserializer)?;
+    Ok(match raw {
+        Some(v) => v.clamp(0, 100) as u8,
+        None => fallback,
+    })
+}
+
+fn deserialize_blur_compat<'de, D>(deserializer: D) -> std::result::Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_percent_compat(deserializer, default_backdrop_blur())
+}
+
+fn deserialize_scrim_compat<'de, D>(deserializer: D) -> std::result::Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_percent_compat(deserializer, default_backdrop_scrim())
+}
+
+fn deserialize_hue_compat<'de, D>(deserializer: D) -> std::result::Result<Option<u16>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<i64>::deserialize(deserializer)?;
+    Ok(raw.map(|v| v.rem_euclid(360) as u16))
+}
+
+fn deserialize_enum_or_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::de::DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(serde_json::Value::String(s)) => {
+            let lowered = serde_json::Value::String(s.trim().to_ascii_lowercase());
+            serde_json::from_value(lowered).unwrap_or_default()
+        }
+        Some(other) => serde_json::from_value(other).unwrap_or_default(),
+        None => T::default(),
+    })
+}
+
+/// Offline personalization preferences (`[layout.appearance]`).
+///
+/// Custom photo image bytes stay outside `config.toml` so exported profiles remain small
+/// and portable across macOS and Windows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceConfig {
+    #[serde(
+        default = "default_appearance_preset",
+        deserialize_with = "deserialize_preset_compat"
+    )]
+    pub preset: String,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub frost: GlassFrost,
+    #[serde(
+        default = "default_backdrop_blur",
+        deserialize_with = "deserialize_blur_compat"
+    )]
+    pub blur: u8,
+    #[serde(
+        default = "default_backdrop_scrim",
+        deserialize_with = "deserialize_scrim_compat"
+    )]
+    pub scrim: u8,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub accent: AccentHarmony,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub pane_style: PaneStyle,
+    #[serde(default, deserialize_with = "deserialize_bool_false_compat")]
+    pub solar_drift: bool,
+    #[serde(default, deserialize_with = "deserialize_bool_false_compat")]
+    pub daily_rotation: bool,
+    #[serde(default = "default_true", deserialize_with = "deserialize_bool_true_compat")]
+    pub ambient_motion: bool,
+    #[serde(default = "default_true", deserialize_with = "deserialize_bool_true_compat")]
+    pub inbox_zero_reveal: bool,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub email_paper: EmailPaper,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub reading_font: ReadingFont,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub reading_spacing: ReadingSpacing,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub reading_measure: ReadingMeasure,
+    #[serde(default, deserialize_with = "deserialize_bool_false_compat")]
+    pub paper_grain: bool,
+    #[serde(default, deserialize_with = "deserialize_bool_false_compat")]
+    pub focus_desk: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_hue_compat"
+    )]
+    pub custom_accent_hue: Option<u16>,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            preset: default_appearance_preset(),
+            frost: GlassFrost::default(),
+            blur: default_backdrop_blur(),
+            scrim: default_backdrop_scrim(),
+            accent: AccentHarmony::default(),
+            pane_style: PaneStyle::default(),
+            solar_drift: false,
+            daily_rotation: false,
+            ambient_motion: true,
+            inbox_zero_reveal: true,
+            email_paper: EmailPaper::default(),
+            reading_font: ReadingFont::default(),
+            reading_spacing: ReadingSpacing::default(),
+            reading_measure: ReadingMeasure::default(),
+            paper_grain: false,
+            focus_desk: false,
+            custom_accent_hue: None,
+        }
+    }
+}
+
+fn deserialize_appearance_compat<'de, D>(
+    deserializer: D,
+) -> std::result::Result<AppearanceConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<AppearanceConfig>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutConfig {
@@ -303,6 +554,8 @@ pub struct LayoutConfig {
     pub dark_email_dim_images: bool,
     #[serde(default, deserialize_with = "deserialize_dark_email_sender_prefs_compat")]
     pub dark_email_sender_prefs: BTreeMap<String, DarkEmailSenderPref>,
+    #[serde(default, deserialize_with = "deserialize_appearance_compat")]
+    pub appearance: AppearanceConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -659,6 +912,7 @@ impl Default for LayoutConfig {
             dark_email_mode: DarkEmailMode::default(),
             dark_email_dim_images: false,
             dark_email_sender_prefs: BTreeMap::new(),
+            appearance: AppearanceConfig::default(),
         }
     }
 }
@@ -1164,6 +1418,97 @@ mod tests {
         )
         .expect_err("invalid sender pref must be rejected");
         assert!(bad_pref.to_string().contains("failed to parse config.toml"));
+    }
+
+    #[test]
+    fn appearance_config_defaults_clamps_and_round_trips() {
+        let default_app = AppearanceConfig::default();
+        assert_eq!(default_app.preset, "default");
+        assert_eq!(default_app.frost, GlassFrost::Frosted);
+        assert_eq!(default_app.blur, 50);
+        assert_eq!(default_app.scrim, 45);
+        assert_eq!(default_app.accent, AccentHarmony::Auto);
+        assert_eq!(default_app.pane_style, PaneStyle::Seamless);
+        assert!(!default_app.solar_drift);
+        assert!(!default_app.daily_rotation);
+        assert!(default_app.ambient_motion);
+        assert!(default_app.inbox_zero_reveal);
+        assert_eq!(default_app.email_paper, EmailPaper::Auto);
+        assert_eq!(default_app.reading_font, ReadingFont::Sans);
+        assert_eq!(default_app.reading_spacing, ReadingSpacing::Cozy);
+        assert_eq!(default_app.reading_measure, ReadingMeasure::Comfortable);
+        assert!(!default_app.paper_grain);
+        assert!(!default_app.focus_desk);
+        assert_eq!(default_app.custom_accent_hue, None);
+
+        // Omitted or null appearance falls back cleanly.
+        let omitted: LayoutConfig = serde_json::from_str(
+            r#"{"split_inbox":true,"shortcut_map":"hearth","density":"comfortable","theme":"dark"}"#,
+        )
+        .unwrap();
+        assert_eq!(omitted.appearance, default_app);
+
+        let null_val: LayoutConfig = serde_json::from_str(
+            r#"{"split_inbox":true,"shortcut_map":"hearth","density":"comfortable","theme":"dark","appearance":null}"#,
+        )
+        .unwrap();
+        assert_eq!(null_val.appearance, default_app);
+
+        // Clamping, case-insensitivity, and forward-compatible unknown enum fallback.
+        let parsed = parse_config(
+            r#"
+[layout.appearance]
+preset = "  Alpine-Dusk "
+frost = "CRYSTAL"
+blur = 250
+scrim = -10
+accent = "Pine"
+pane_style = "framed"
+solar_drift = true
+daily_rotation = true
+ambient_motion = false
+inbox_zero_reveal = false
+email_paper = "Newsprint"
+reading_font = "serif"
+reading_spacing = "book"
+reading_measure = "narrow"
+paper_grain = true
+focus_desk = true
+custom_accent_hue = 380
+"#,
+        )
+        .expect("parse appearance config");
+        let a = &parsed.layout.appearance;
+        assert_eq!(a.preset, "alpine-dusk");
+        assert_eq!(a.frost, GlassFrost::Crystal);
+        assert_eq!(a.blur, 100);
+        assert_eq!(a.scrim, 0);
+        assert_eq!(a.accent, AccentHarmony::Pine);
+        assert_eq!(a.pane_style, PaneStyle::Framed);
+        assert!(a.solar_drift);
+        assert!(a.daily_rotation);
+        assert!(!a.ambient_motion);
+        assert!(!a.inbox_zero_reveal);
+        assert_eq!(a.email_paper, EmailPaper::Newsprint);
+        assert_eq!(a.reading_font, ReadingFont::Serif);
+        assert_eq!(a.reading_spacing, ReadingSpacing::Book);
+        assert_eq!(a.reading_measure, ReadingMeasure::Narrow);
+        assert!(a.paper_grain);
+        assert!(a.focus_desk);
+        assert_eq!(a.custom_accent_hue, Some(20));
+
+        // Unknown future enum variants fall back to defaults instead of failing startup.
+        let future = parse_config(
+            "[layout.appearance]\nfrost = \"hologram\"\nemail_paper = \"vellum\"\nfuture_field = 123\n",
+        )
+        .expect("forward-compatible appearance config");
+        assert_eq!(future.layout.appearance.frost, GlassFrost::Frosted);
+        assert_eq!(future.layout.appearance.email_paper, EmailPaper::Auto);
+
+        // Disk round-trip preserves exact settings.
+        let saved = serialize_config(&parsed).expect("serialize");
+        let reloaded = parse_config(&saved).expect("re-parse");
+        assert_eq!(reloaded.layout.appearance, parsed.layout.appearance);
     }
 
     const SPEC_TOML: &str = r#"

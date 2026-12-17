@@ -16,6 +16,7 @@ pub mod search;
 pub mod secrets;
 pub mod send_queue;
 pub mod snippet;
+pub mod sweep;
 pub mod traits;
 pub mod types;
 pub mod unsubscribe;
@@ -26,16 +27,24 @@ pub use calendar::{
     ImportIcsResult, ListCalendarEventsRequest, PrivateEventNote, RsvpStatus,
     UpdateCalendarEventRequest, UpdateCalendarRequest, DEFAULT_LOCAL_CALENDAR_ID,
 };
+pub use sweep::{
+    CommitSweepItem, CommitSweepRequest, CommitSweepResult, SweepBucket, SweepBucketKind,
+    SweepPlan, SweepPlanRequest, SweepProtectedReason, SweepProtectedSummary, SweepRecipe,
+    SweepRun, SweepRunItemRecord, SweepThreadPreview, SweepThreadSnapshot, UndoSweepResult,
+    DEFAULT_SWEEP_HISTORY_LIMIT, MAX_SWEEP_THREADS_PER_PLAN,
+};
 pub use ics::{export_events_to_ics, extract_video_url, parse_ics_events, ParsedIcsEvent};
 pub use config::{
     app_data_dir, classifier_profile_privacy_badge, default_config_path,
     draft_profile_privacy_badge, load_config, load_or_default_config,
     normalize_notification_categories, parse_config, save_config, serialize_config,
-    validate_caldav_server_url, validate_config, AppConfig, CalDavAccountConfig, CalDavPreset,
-    CalendarConfig, CalendarDefaultView, CalendarWeekStart, ClassifierCompareConfig,
-    ClassifierConfig, ClassifierProfile, ClassifierProfileKind, ColorPalette, DraftProfile,
-    DraftProfileKind, DraftingConfig, LayoutConfig, LayoutDensity, NotificationsConfig,
-    OnboardingConfig, PrivacyConfig, QuietHoursConfig, SendingConfig, ThemeMode, UpdatesConfig,
+    validate_caldav_server_url, validate_config, AccentHarmony, AppConfig, AppearanceConfig,
+    CalDavAccountConfig, CalDavPreset, CalendarConfig, CalendarDefaultView, CalendarWeekStart,
+    ClassifierCompareConfig, ClassifierConfig, ClassifierProfile, ClassifierProfileKind,
+    ColorPalette, DraftProfile, DraftProfileKind, DraftingConfig, EmailPaper, GlassFrost,
+    LayoutConfig, LayoutDensity, NotificationsConfig, OnboardingConfig, PaneStyle, PrivacyConfig,
+    QuietHoursConfig, ReadingFont, ReadingMeasure, ReadingSpacing, SendingConfig, ThemeMode,
+    UpdatesConfig,
     WindowConfig, ALLOWED_SEND_DELAY_SECONDS, APP_SUPPORT_DIR_NAME, DEFAULT_SEND_DELAY_SECONDS,
     MAX_SEND_DELAY_SECONDS,
 };

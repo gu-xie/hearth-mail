@@ -1924,4 +1924,66 @@
     color: CanvasText !important;
     box-shadow: none !important;
   }
+
+  /* ------------------------------------------------------------------------
+   * 11. Atmospheres & Paper & Ink (disable decorative backdrops & tints)
+   * ------------------------------------------------------------------------ */
+  :root .hearth-atmosphere-layer,
+  :root[data-paper-grain="true"] .msg-html-canvas::after,
+  :root[data-paper-grain="true"] .reader-pane::after {
+    display: none !important;
+  }
+
+  :root[data-atmosphere],
+  :root[data-atmosphere] body,
+  :root[data-atmosphere] #root,
+  :root[data-atmosphere] .app-shell,
+  :root[data-atmosphere] .sidebar,
+  :root[data-atmosphere] .list-pane,
+  :root[data-atmosphere] .reader-pane,
+  :root[data-atmosphere] .reader-pane.is-empty,
+  :root[data-atmosphere] .reader-pane.is-empty .reader-empty,
+  :root[data-atmosphere] .hearth-settings-root,
+  :root[data-email-paper] .msg-body,
+  :root[data-email-paper] .msg-html-canvas {
+    background: Canvas !important;
+    color: CanvasText !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+  }
+
+  :root[data-atmosphere] .reader-pane.is-empty .reader-empty,
+  :root[data-pane-style="framed"] .sidebar,
+  :root[data-pane-style="framed"] .list-pane,
+  :root[data-pane-style="framed"] .reader-pane,
+  :root[data-email-paper] .msg-body {
+    border: 1px solid CanvasText !important;
+  }
+
+  :root[data-focus-desk="true"] .hearth-compose-root.overlay {
+    background: Canvas !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  :root .hearth-atmo-card,
+  :root .hearth-atmo-pill,
+  :root .hearth-atmo-swatch,
+  :root .hearth-paper-card {
+    background: ButtonFace !important;
+    color: ButtonText !important;
+    border: 1px solid ButtonBorder !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-atmo-card.is-selected,
+  :root .hearth-atmo-pill.is-selected,
+  :root .hearth-atmo-swatch.is-selected,
+  :root .hearth-paper-card.is-selected {
+    background: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    forced-color-adjust: none;
+  }
 }

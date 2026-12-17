@@ -222,6 +222,25 @@ density = "comfortable"
 theme = "system"
 palette = "indigo" # indigo, hearth, or pine. Independent of theme.
 
+[layout.appearance]
+preset = "default"            # default, alpine-dusk, misty-dolomites, fuji-dawn, redwood-fog, moss-fern, still-fjord, aurora-drift, warm-dune, ember-ash, pacific-gradient, topo-ink, or custom
+frost = "frosted"             # crystal, frosted, or solid
+blur = 50                     # 0..=100 backdrop softness
+scrim = 45                    # 0..=100 readability dim (subject to contrast floor)
+accent = "auto"               # auto, neutral, pine, terracotta, slate, amber, lavender, or rose
+pane_style = "seamless"       # seamless or framed
+solar_drift = false           # local wall-clock dawn/day/dusk/night tinting (zero GPS)
+daily_rotation = false        # deterministic offline daily scene rotation
+ambient_motion = true         # slow backdrop drift (paused when unfocused; honors prefers-reduced-motion)
+inbox_zero_reveal = true      # reveals clear backdrop when no thread is selected
+email_paper = "auto"          # auto, white, newsprint, slate, match, or frosted (local reading only)
+reading_font = "sans"         # sans, serif, or mono
+reading_spacing = "cozy"      # compact, cozy, or book
+reading_measure = "comfortable" # narrow, comfortable, or wide
+paper_grain = false           # subtle 2.5% grain texture on reading surfaces
+focus_desk = false            # dims/blurs workspace behind compose modal
+# custom_accent_hue = 245     # optional 0..=359 hue extracted from local custom photo (image bytes stored in localStorage, outside config.toml)
+
 [privacy]
 local_only_mode = false
 ask_before_cloud_fallback = true
@@ -255,6 +274,10 @@ Computed strictly from the provider URL (never user-chosen):
 | `assign_account_space` | `(account_id: String, space_id: Option<String>) -> ()` | `hearthApi.assignAccountSpace(accountId, spaceId)` |
 | `get_active_space` | `() -> Option<String>` | `hearthApi.getActiveSpace()` |
 | `set_active_space` | `(space_id: Option<String>) -> Option<String>` | `hearthApi.setActiveSpace(spaceId)` |
+| `plan_sweep` | `(req: SweepPlanRequest) -> SweepPlan` (`src-tauri/src/commands/sweep.rs`, local-only, zero network/AI) | `hearthApi.planSweep(req)` |
+| `commit_sweep_run` | `(req: CommitSweepRequest) -> CommitSweepResult` (enqueues `archive`/`mark_read` via `op_queue`, records `sweep_runs`) | `hearthApi.commitSweepRun(req)` |
+| `undo_sweep_run` | `(run_id: String) -> UndoSweepResult` (atomically reverts persisted `sweep_runs` batch) | `hearthApi.undoSweepRun(runId)` |
+| `list_sweep_runs` | `(limit: Option<usize>) -> Vec<SweepRun>` | `hearthApi.listSweepRuns(limit?)` |
 | `list_calendars` | `() -> Vec<Calendar>` (`src-tauri/src/commands/calendar.rs`) | `hearthApi.listCalendars()` |
 | `create_calendar` | `(req: CreateCalendarRequest) -> Calendar` | `hearthApi.createCalendar(req)` |
 | `update_calendar` | `(req: UpdateCalendarRequest) -> Calendar` | `hearthApi.updateCalendar(req)` |

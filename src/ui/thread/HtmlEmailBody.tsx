@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { hearthApi } from "../../contracts";
+import { hearthApi, type EmailPaper, type ReadingFont, type ReadingSpacing } from "../../contracts";
 import { Icon } from "../shared/Icon";
+import { resolveEmailPaper } from "../shared/atmospheres";
 import { isAltGraph, isWindows } from "../shared/platform";
 import {
   LARGE_EMAIL_THRESHOLD,
@@ -124,6 +125,129 @@ function useObservedTheme(explicitTheme?: "dark" | "light"): "dark" | "light" {
   }, [explicitTheme]);
 
   return explicitTheme ?? docTheme;
+}
+
+const PAPER_STYLE_ID = "hearth-paper-style";
+
+interface ObservedPaperPrefs {
+  paper: EmailPaper;
+  font: ReadingFont;
+  spacing: ReadingSpacing;
+  presetId: string;
+}
+
+function readDocumentPaperPrefs(): ObservedPaperPrefs {
+  if (typeof document === "undefined") {
+    return { paper: "auto", font: "sans", spacing: "cozy", presetId: "default" };
+  }
+  const ds = document.documentElement.dataset;
+  const rawPaper = ds.emailPaper;
+  const paper: EmailPaper =
+    rawPaper === "white" ||
+    rawPaper === "newsprint" ||
+    rawPaper === "slate" ||
+    rawPaper === "match" ||
+    rawPaper === "frosted"
+      ? rawPaper
+      : "auto";
+  const rawFont = ds.readingFont;
+  const font: ReadingFont = rawFont === "serif" || rawFont === "mono" ? rawFont : "sans";
+  const rawSpacing = ds.readingSpacing;
+  const spacing: ReadingSpacing =
+    rawSpacing === "compact" || rawSpacing === "book" ? rawSpacing : "cozy";
+  const presetId = ds.atmosphere || "default";
+  return { paper, font, spacing, presetId };
+}
+
+function useObservedPaperPrefs(): ObservedPaperPrefs {
+  const [prefs, setPrefs] = useState<ObservedPaperPrefs>(readDocumentPaperPrefs);
+
+  useEffect(() => {
+    setPrefs(readDocumentPaperPrefs());
+    if (typeof document === "undefined" || typeof MutationObserver !== "function") {
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      const next = readDocumentPaperPrefs();
+      setPrefs((prev) =>
+        prev.paper === next.paper &&
+        prev.font === next.font &&
+        prev.spacing === next.spacing &&
+        prev.presetId === next.presetId
+          ? prev
+          : next,
+      );
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [
+        "data-email-paper",
+        "data-reading-font",
+        "data-reading-spacing",
+        "data-atmosphere",
+      ],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  return prefs;
+}
+
+function applyPaperStyleToDocument(
+  doc: Document,
+  prefs: ObservedPaperPrefs,
+  uiTheme: "dark" | "light",
+  showOriginal: boolean,
+): void {
+  const existing = doc.getElementById(PAPER_STYLE_ID);
+  const resolved = resolveEmailPaper(prefs.paper, prefs.presetId, uiTheme);
+  const wantsLightPaper = !showOriginal && !resolved.isDarkCanvas && Boolean(resolved.lightPalette);
+  const wantsFont = prefs.font !== "sans";
+  const wantsSpacing = prefs.spacing !== "cozy";
+
+  if (!wantsLightPaper && !wantsFont && !wantsSpacing) {
+    existing?.remove();
+    return;
+  }
+
+  const rules: string[] = [];
+  if (wantsLightPaper && resolved.lightPalette) {
+    const p = resolved.lightPalette;
+    rules.push(
+      `html, body { background-color: ${p.canvas} !important; color: ${p.text}; color-scheme: light; }`,
+      `a { color: ${p.link}; }`,
+      `blockquote { border-color: ${p.border} !important; }`,
+      `hr { border-color: ${p.border} !important; }`,
+    );
+  }
+  const bodyDecls: string[] = [];
+  if (prefs.font === "serif") {
+    bodyDecls.push(
+      `font-family: "New York", "Iowan Old Style", Charter, Georgia, Cambria, "Times New Roman", serif`,
+    );
+  } else if (prefs.font === "mono") {
+    bodyDecls.push(
+      `font-family: "SF Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace`,
+    );
+  }
+  if (prefs.spacing === "compact") {
+    bodyDecls.push("line-height: 1.42");
+  } else if (prefs.spacing === "book") {
+    bodyDecls.push("line-height: 1.76");
+  }
+  if (bodyDecls.length > 0) {
+    rules.push(`body { ${bodyDecls.join("; ")}; }`);
+  }
+
+  const css = rules.join("\n");
+  if (existing) {
+    if (existing.textContent !== css) existing.textContent = css;
+    return;
+  }
+  const styleEl = doc.createElement("style");
+  styleEl.id = PAPER_STYLE_ID;
+  styleEl.textContent = css;
+  (doc.head ?? doc.documentElement)?.appendChild(styleEl);
 }
 
 function darkResultsEqual(a: DarkEmailResult | null, b: DarkEmailResult | null): boolean {
@@ -250,6 +374,7 @@ export function HtmlEmailBody({
   onDarkEmailStatusChange,
 }: HtmlEmailBodyProps) {
   const effectiveTheme = useObservedTheme(theme);
+  const paperPrefs = useObservedPaperPrefs();
   const [allowRemoteImages, setAllowRemoteImages] = useState(loadRemoteImagesByDefault);
   const [resolvedInlineImages, setResolvedInlineImages] = useState<Record<string, string>>({});
   const [darkResult, setDarkResult] = useState<DarkEmailResult | null>(null);
@@ -331,6 +456,8 @@ export function HtmlEmailBody({
   allowRemoteImagesRef.current = allowRemoteImages;
   const effectiveThemeRef = useRef(effectiveTheme);
   effectiveThemeRef.current = effectiveTheme;
+  const paperPrefsRef = useRef(paperPrefs);
+  paperPrefsRef.current = paperPrefs;
   const darkEmailModeRef = useRef(darkEmailMode);
   darkEmailModeRef.current = darkEmailMode;
   const darkEmailDimImagesRef = useRef(darkEmailDimImages);
@@ -404,10 +531,32 @@ export function HtmlEmailBody({
       darkAsyncAbort?.abort();
       darkAsyncAbort = null;
 
-      const curTheme = effectiveThemeRef.current;
-      const curMode = darkEmailModeRef.current;
+      const uiTheme = effectiveThemeRef.current;
+      const curPaper = paperPrefsRef.current;
       const curDim = darkEmailDimImagesRef.current;
       const curShowOriginal = darkEmailShowOriginalRef.current;
+      const resolvedPaper = resolveEmailPaper(curPaper.paper, curPaper.presetId, uiTheme);
+
+      // Apply local Paper & Ink light tint and reading voice (never touches stored HTML).
+      applyPaperStyleToDocument(doc, curPaper, uiTheme, curShowOriginal);
+
+      // Determine effective polarity/mode for dark-email adaptation.
+      // When email_paper === "auto", preserve existing behavior verbatim.
+      const curTheme: "dark" | "light" =
+        curPaper.paper === "auto"
+          ? uiTheme
+          : resolvedPaper.isDarkCanvas
+            ? "dark"
+            : "light";
+      const curMode: DarkEmailMode =
+        curPaper.paper === "slate"
+          ? darkEmailModeRef.current === "off"
+            ? "needed"
+            : darkEmailModeRef.current
+          : curPaper.paper === "white" || curPaper.paper === "newsprint"
+            ? "off"
+            : darkEmailModeRef.current;
+      const paperTargets = curPaper.paper === "auto" ? undefined : resolvedPaper.darkTargets;
 
       // In light mode on an untouched document, leave the DOM 100% identical to today.
       if (curTheme === "light" && !hasEverModifiedDocForDark) {
@@ -438,6 +587,7 @@ export function HtmlEmailBody({
         showOriginal: curShowOriginal,
         messageId: messageIdRef.current,
         remoteImagesLoaded: allowRemoteImagesRef.current,
+        targets: paperTargets,
         bypassCache: runOpts?.bypassCache,
       };
 
@@ -796,17 +946,27 @@ export function HtmlEmailBody({
     settleRef.current?.();
   }, [attachToDocument]);
 
-  // Re-run dark-email adaptation in place when theme, setting, or image-dim changes (AC #33, #39).
+  // Re-run dark-email adaptation in place when theme, setting, image-dim, or Paper & Ink changes.
   useLayoutEffect(() => {
     if (!attachedDocRef.current) return;
     reapplyDarkRef.current?.();
-  }, [effectiveTheme, darkEmailMode, darkEmailDimImages]);
+  }, [
+    effectiveTheme,
+    darkEmailMode,
+    darkEmailDimImages,
+    paperPrefs.paper,
+    paperPrefs.font,
+    paperPrefs.spacing,
+    paperPrefs.presetId,
+  ]);
 
-  // Toggle dark vs. original colors in place without reloading srcdoc or losing scroll position (AC #23).
+  // Toggle dark/paper vs. original colors in place without reloading srcdoc or losing scroll position (AC #23).
   useLayoutEffect(() => {
     const doc = attachedDocRef.current;
+    if (!doc) return;
+    applyPaperStyleToDocument(doc, paperPrefsRef.current, effectiveThemeRef.current, darkEmailShowOriginal);
     const current = darkResultRef.current;
-    if (!doc || !current || !current.canToggle) return;
+    if (!current || !current.canToggle) return;
     const isCurrentlyOriginal = current.state === "original";
     if (isCurrentlyOriginal === darkEmailShowOriginal) return;
     const next = setOriginalView(doc, darkEmailShowOriginal, current);

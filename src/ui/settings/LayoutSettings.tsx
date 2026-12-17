@@ -15,15 +15,18 @@ import type {
 } from "../../contracts";
 import {
   DEFAULT_APP_CONFIG,
+  DEFAULT_APPEARANCE_CONFIG,
   LAYOUT_DENSITIES,
   SHORTCUT_MAPS,
   THEME_MODES,
   clearDarkEmailSenderPrefs,
+  resolveAppearanceConfig,
   resolveDarkEmailDimImages,
   resolveDarkEmailMode,
   resolveDarkEmailSenderPrefs,
   resolveKeepRunningInTray,
 } from "./configUtils";
+import { AppearanceStudio } from "./AppearanceStudio";
 
 interface DensityOption {
   id: LayoutDensity;
@@ -237,6 +240,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
   const darkEmailMode = resolveDarkEmailMode(config);
   const darkEmailDimImages = resolveDarkEmailDimImages(config);
   const darkEmailSenderPrefs = resolveDarkEmailSenderPrefs(config);
+  const appearance = resolveAppearanceConfig(config);
   const rememberedSenderCount = Object.keys(darkEmailSenderPrefs).length;
   const themeOptions = getThemeOptions();
   const shortcutGroups = getShortcutGroups(config.layout.shortcut_map);
@@ -369,6 +373,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
         split_inbox: DEFAULT_APP_CONFIG.layout.split_inbox,
         dark_email_mode: DEFAULT_APP_CONFIG.layout.dark_email_mode,
         dark_email_dim_images: DEFAULT_APP_CONFIG.layout.dark_email_dim_images,
+        appearance: { ...DEFAULT_APPEARANCE_CONFIG },
       },
     });
     setConfirmReset(false);
@@ -502,6 +507,20 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
           )}
         </div>
       </fieldset>
+
+      <AppearanceStudio
+        appearance={appearance}
+        resolvedTheme={effectiveTheme}
+        onChange={(nextAppearance) =>
+          onChange({
+            ...config,
+            layout: {
+              ...config.layout,
+              appearance: nextAppearance,
+            },
+          })
+        }
+      />
 
       <div
         className={`hearth-section-card${isLightTheme ? " hearth-dark-email-card-disabled" : ""}`}

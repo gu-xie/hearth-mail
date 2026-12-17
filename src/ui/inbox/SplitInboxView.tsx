@@ -32,6 +32,11 @@ import type { ReplyMode } from "../compose/helpers";
 import { MailSearch } from "./MailSearch";
 import { MoveCategoryPicker } from "./MoveCategoryPicker";
 import { SnoozePicker } from "./SnoozePicker";
+import {
+  SweepModal,
+  type SweepModalTab,
+  type SweepScopeContext,
+} from "./SweepModal";
 import { OutboxSection } from "./OutboxSection";
 import { ShortcutsHud } from "./ShortcutsHud";
 import { HearthEmblem } from "../shared/HearthEmblem";
@@ -628,6 +633,9 @@ export function SplitInboxView({
   const movePickerOpen = movePickerTargets !== null;
   const [snoozePickerTargets, setSnoozePickerTargets] = useState<Thread[] | null>(null);
   const snoozePickerOpen = snoozePickerTargets !== null;
+  const [sweepModalTab, setSweepModalTab] = useState<SweepModalTab | null>(null);
+  const sweepModalOpen = sweepModalTab !== null;
+  const sweepSnapshotsRef = useRef<Map<string, Map<string, { is_archived: boolean; is_unread: boolean }>>>(new Map());
   useEffect(() => {
     if (!searchOpen || !shortcutsEnabled) return;
     const back = (event: KeyboardEvent) => {
@@ -1420,7 +1428,73 @@ export function SplitInboxView({
     [runOptimisticOp],
   );
 
+  const threadsRef = useRef(state.threads);
+  threadsRef.current = state.threads;
+  const toastRef = useRef(state.toast);
+  toastRef.current = state.toast;
+
+  const applySweepUndoResult = useCallback((runId: string, restoredIds: string[]) => {
+    const restoredSet = new Set(restoredIds);
+    const snap = sweepSnapshotsRef.current.get(runId);
+    sweepSnapshotsRef.current.delete(runId);
+    if (restoredSet.size > 0) {
+      dispatch({
+        type: "SET_THREADS",
+        threads: threadsRef.current.map((thread) => {
+          if (!restoredSet.has(thread.id)) return thread;
+          const prev = snap?.get(thread.id);
+          return {
+            ...thread,
+            is_archived: prev ? prev.is_archived : false,
+            is_unread: prev ? prev.is_unread : thread.is_unread,
+          };
+        }),
+      });
+    }
+    dispatch({
+      type: "SHOW_TOAST",
+      toast: {
+        localId: `sweep-undone-${runId}`,
+        message:
+          restoredIds.length === 1
+            ? "Restored 1 swept thread"
+            : `Restored ${restoredIds.length} swept threads`,
+        canUndo: false,
+      },
+    });
+  }, []);
+
+  const handleUndoSweepRun = useCallback(
+    async (runId: string) => {
+      if (!api.undoSweepRun) return;
+      try {
+        const result = await api.undoSweepRun(runId);
+        applySweepUndoResult(runId, result.restored_thread_ids);
+      } catch {
+        dispatch({
+          type: "SHOW_TOAST",
+          toast: {
+            localId: `sweep-${runId}`,
+            message: "Undo failed. Try again.",
+            canUndo: true,
+            sweepRunId: runId,
+          },
+        });
+      }
+    },
+    [api, applySweepUndoResult],
+  );
+
   const handleUndo = useCallback((id?: string) => {
+    const activeToast = toastRef.current;
+    if (
+      activeToast?.sweepRunId &&
+      activeToast.canUndo &&
+      (id === undefined || id === activeToast.localId)
+    ) {
+      void handleUndoSweepRun(activeToast.sweepRunId);
+      return;
+    }
     const index = id ? undoEntriesRef.current.findIndex((entry) => entry.localId === id) : 0;
     if (index < 0) return;
     const [top] = undoEntriesRef.current.splice(index, 1);
@@ -1475,7 +1549,7 @@ export function SplitInboxView({
       triageChannelRef.current?.postMessage({ type: "retry", id: top.localId } satisfies TriageMessage);
       dispatch({ type: "UNDO_FAILED", entry: top });
     });
-  }, [operations, api, onSenderRulesChanged, flushReaderBurst]);
+  }, [operations, api, onSenderRulesChanged, flushReaderBurst, handleUndoSweepRun]);
 
   const handleToggleAlwaysForSender = useCallback(
     (meta: MoveRuleToastMeta) => {
@@ -2547,6 +2621,7 @@ export function SplitInboxView({
       searchOpen ||
       movePickerOpen ||
       snoozePickerOpen ||
+      sweepModalOpen ||
       shortcutsHudOpen
     ) {
       setCtrlHeld(false);
@@ -2648,19 +2723,41 @@ export function SplitInboxView({
     state.paletteOpen,
     searchOpen,
     movePickerOpen,
+    snoozePickerOpen,
+    sweepModalOpen,
     shortcutsHudOpen,
   ]);
 
   const [popoutError, setPopoutError] = useState(false);
   const [drafts, setDrafts] = useState<Awaited<ReturnType<typeof savedComposeDrafts>>>([]);
   useEffect(() => {
-    if (!nativeWindow || !enableTauriEvents || !state.paletteOpen) return;
+    if (!nativeWindow || !enableTauriEvents || (!state.paletteOpen && !sweepModalOpen)) return;
     let active = true;
     void savedComposeDrafts(accounts.map((account) => account.id))
       .then((rows) => { if (active) setDrafts(rows); })
       .catch(() => { if (active) setDrafts([]); });
     return () => { active = false; };
-  }, [nativeWindow, enableTauriEvents, state.paletteOpen, accounts]);
+  }, [nativeWindow, enableTauriEvents, state.paletteOpen, sweepModalOpen, accounts]);
+
+  const sweepExtraDraftThreadIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const draft of drafts) {
+      try {
+        const parsed: unknown = JSON.parse(draft.id);
+        if (
+          Array.isArray(parsed) &&
+          parsed[2] === "reply" &&
+          typeof parsed[3] === "string" &&
+          parsed[3].trim().length > 0
+        ) {
+          ids.push(parsed[3]);
+        }
+      } catch {
+        // Ignore non-JSON draft IDs.
+      }
+    }
+    return ids;
+  }, [drafts]);
 
   const defaultComposeAccountId = useMemo(() => {
     if (state.accountId !== ALL_ACCOUNT_ID) return state.accountId;
@@ -2672,7 +2769,7 @@ export function SplitInboxView({
     void openPopout({ kind: "thread", id: thread.id }).catch(() => setPopoutError(true));
   }, []);
   useEffect(() => {
-    if (!nativeWindow || !enableTauriEvents || !shortcutsEnabled || state.paletteOpen || searchOpen || movePickerOpen || shortcutsHudOpen) return;
+    if (!nativeWindow || !enableTauriEvents || !shortcutsEnabled || state.paletteOpen || searchOpen || movePickerOpen || sweepModalOpen || shortcutsHudOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
@@ -2761,6 +2858,126 @@ export function SplitInboxView({
     onSyncNow?.(state.accountId);
   }, [onSyncNow, state.accountId]);
 
+  const canSweep = Boolean(
+    api.planSweep && api.commitSweepRun && api.undoSweepRun && api.listSweepRuns,
+  );
+
+  const sweepScope = useMemo<SweepScopeContext>(() => {
+    const parts: string[] = [];
+    let accountId: string | null = null;
+    let spaceId: string | null = null;
+    let categoryId: string | null = null;
+    let subCategoryId: string | null = null;
+
+    if (state.accountId !== ALL_ACCOUNT_ID) {
+      accountId = state.accountId;
+      const acct = accounts.find((a) => a.id === state.accountId);
+      if (acct) parts.push(acct.display_name?.trim() || acct.email);
+    } else if (activeSpace) {
+      spaceId = activeSpace.id;
+      parts.push(activeSpace.name);
+    }
+
+    if (
+      state.folder === "inbox" &&
+      state.categoryId &&
+      state.categoryId !== ALL_CATEGORY_ID
+    ) {
+      categoryId = state.categoryId;
+      const cat = allCategories.find((c) => c.id === state.categoryId);
+      if (cat) parts.push(cat.name);
+      if (state.subCategoryId && state.subCategoryId !== ALL_CATEGORY_ID) {
+        subCategoryId = state.subCategoryId;
+        const sub = updatesSubCategories.find((c) => c.id === state.subCategoryId);
+        if (sub) parts.push(sub.name);
+      }
+    }
+
+    const isNarrow = Boolean(accountId || spaceId || categoryId || subCategoryId);
+    return {
+      label: isNarrow ? parts.join(" · ") : "All Inbox",
+      accountId,
+      spaceId,
+      categoryId,
+      subCategoryId,
+      isNarrow,
+    };
+  }, [
+    state.accountId,
+    state.folder,
+    state.categoryId,
+    state.subCategoryId,
+    accounts,
+    activeSpace,
+    allCategories,
+    updatesSubCategories,
+  ]);
+
+  const handleOpenSweep = useCallback(
+    (initialTab: SweepModalTab = "sweep") => {
+      if (!canSweep) return;
+      setSweepModalTab(initialTab);
+    },
+    [canSweep],
+  );
+
+  const handleSweepCommitted = useCallback(
+    (result: {
+      run: { id: string; mark_read: boolean };
+      archived_count: number;
+      archived_thread_ids: string[];
+    }) => {
+      setSweepModalTab(null);
+      const archivedSet = new Set(result.archived_thread_ids);
+      const snap = new Map<string, { is_archived: boolean; is_unread: boolean }>();
+      for (const thread of threadsRef.current) {
+        if (archivedSet.has(thread.id)) {
+          snap.set(thread.id, {
+            is_archived: thread.is_archived,
+            is_unread: thread.is_unread,
+          });
+        }
+      }
+      sweepSnapshotsRef.current.set(result.run.id, snap);
+      if (sweepSnapshotsRef.current.size > 10) {
+        const oldest = sweepSnapshotsRef.current.keys().next().value;
+        if (oldest) sweepSnapshotsRef.current.delete(oldest);
+      }
+      if (archivedSet.size > 0) {
+        dispatch({
+          type: "SET_THREADS",
+          threads: threadsRef.current.map((thread) =>
+            archivedSet.has(thread.id)
+              ? {
+                  ...thread,
+                  is_archived: true,
+                  is_unread: result.run.mark_read ? false : thread.is_unread,
+                }
+              : thread,
+          ),
+        });
+        setSelectedThreadIds((prev) => {
+          const next = new Set(prev);
+          for (const id of archivedSet) next.delete(id);
+          return next;
+        });
+      }
+      dispatch({
+        type: "SHOW_TOAST",
+        toast: {
+          localId: `sweep-${result.run.id}`,
+          message:
+            result.archived_count === 1
+              ? "Swept 1 thread"
+              : `Swept ${result.archived_count} threads`,
+          canUndo: true,
+          sweepRunId: result.run.id,
+        },
+      });
+    },
+    [],
+  );
+
   useInboxShortcuts({
     enabled:
       shortcutsEnabled &&
@@ -2768,6 +2985,7 @@ export function SplitInboxView({
       !contextMenuOpen &&
       !movePickerOpen &&
       !snoozePickerOpen &&
+      !sweepModalOpen &&
       !shortcutsHudOpen,
     paletteOpen: state.paletteOpen,
     draftsViewActive: state.folder === "drafts",
@@ -2804,6 +3022,7 @@ export function SplitInboxView({
     },
     onOpenMovePicker: () => handleOpenMovePicker(),
     onOpenSnoozePicker: () => handleOpenSnoozePicker(),
+    onOpenSweep: () => handleOpenSweep("sweep"),
     onUndo: handleUndo,
     onReply: handleReply,
     onReplyAll: handleReplyAll,
@@ -2869,7 +3088,7 @@ export function SplitInboxView({
       updatesSubCategories,
       accounts,
       spaces,
-      canUndo: state.undoStack.length > 0,
+      canUndo: state.undoStack.length > 0 || Boolean(state.toast?.sweepRunId && state.toast.canUndo),
       onArchive: (thread) => {
         if (selectedThreadsForBulk.length > 0) handleBulkArchive(selectedThreadsForBulk);
         else handleArchive(thread);
@@ -2899,6 +3118,8 @@ export function SplitInboxView({
       onOpenSpamFolder: () => handleSelectFolder("spam"),
       onOpenMovePicker: () => handleOpenMovePicker(),
       onOpenSnoozePicker: () => handleOpenSnoozePicker(),
+      onOpenSweep: canSweep ? () => handleOpenSweep("sweep") : undefined,
+      onOpenSweepHistory: canSweep ? () => handleOpenSweep("history") : undefined,
       onUnsnooze: (thread) => handleUnsnoozeTargets([thread]),
       onReply: handleReply,
       onReplyAll: handleReplyAll,
@@ -3034,6 +3255,9 @@ export function SplitInboxView({
     handleBulkToggleNeedsReply,
     handleSelectFolder,
     handleOpenMovePicker,
+    canSweep,
+    handleOpenSweep,
+    state.toast,
     handleReply,
     handleReplyAll,
     handleForward,
@@ -4072,6 +4296,18 @@ export function SplitInboxView({
               </span>
             </div>
             <div className="list-topbar-actions">
+              {canSweep && state.folder === "inbox" && (
+                <button
+                  type="button"
+                  className="pane-control pane-control-icon"
+                  aria-label="Sweep inbox"
+                  data-testid="sweep-topbar-btn"
+                  title={`Sweep inbox (${formatShortcut({ shift: true, key: "E" })})`}
+                  onClick={() => handleOpenSweep("sweep")}
+                >
+                  <Icon name="sweep" />
+                </button>
+              )}
               <button
                 type="button"
                 className="pane-control pane-control-icon"
@@ -4663,6 +4899,7 @@ export function SplitInboxView({
             !contextMenuOpen &&
             !movePickerOpen &&
             !snoozePickerOpen &&
+      !sweepModalOpen &&
             !shortcutsHudOpen
           }
           toggleOriginalRef={toggleOriginalRef}
@@ -4753,6 +4990,24 @@ export function SplitInboxView({
         onClose={() => setSnoozePickerTargets(null)}
       />
 
+      {canSweep && api.planSweep && api.commitSweepRun && api.listSweepRuns && api.undoSweepRun && (
+        <SweepModal
+          open={sweepModalOpen}
+          initialTab={sweepModalTab ?? "sweep"}
+          scope={sweepScope}
+          extraDraftThreadIds={sweepExtraDraftThreadIds}
+          planSweep={api.planSweep}
+          commitSweepRun={api.commitSweepRun}
+          listSweepRuns={api.listSweepRuns}
+          undoSweepRun={api.undoSweepRun}
+          onCommitted={handleSweepCommitted}
+          onUndoneFromHistory={(result) =>
+            applySweepUndoResult(result.run.id, result.restored_thread_ids)
+          }
+          onClose={() => setSweepModalTab(null)}
+        />
+      )}
+
       <ShortcutsHud
         open={shortcutsHudOpen}
         onClose={() => setShortcutsHudOpen(false)}
@@ -4764,6 +5019,7 @@ export function SplitInboxView({
         onDismiss={() => dispatch({ type: "DISMISS_TOAST" })}
         onToggleAlwaysForSender={handleToggleAlwaysForSender}
         onToggleSubjectScope={handleToggleSubjectScope}
+        onViewSweepHistory={canSweep ? () => handleOpenSweep("history") : undefined}
       />
     </div>
   );
