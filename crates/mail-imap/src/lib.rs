@@ -1850,8 +1850,11 @@ impl ImapProvider {
             Vec::new()
         };
 
-        // Deduplicate messages that appear in multiple synced folders (e.g. INBOX and Sent).
+        // Deduplicate messages that appear in multiple synced folders (e.g. INBOX and Sent)
+        // both by `provider_message_id` (Gmail `X-GM-MSGID`) and by canonical RFC 5322 `Message-ID`
+        // within the same thread (generic IMAP / fallback when `X-GM-MSGID` is absent).
         let mut by_provider_msg_id: BTreeMap<String, PreparedMsg> = BTreeMap::new();
+        let mut by_rfc_msg_id: HashMap<(String, String), String> = HashMap::new();
 
         for (idx, (folder, uid_validity, imap_msg, parsed)) in parsed_list.into_iter().enumerate() {
             let provider_message_id = if gmail_mode {
@@ -1895,13 +1898,39 @@ impl ImapProvider {
                 .or_else(|| imap_msg.internal_date.as_deref().and_then(parse_date_header))
                 .unwrap_or(now);
 
-            if let Some(existing) = by_provider_msg_id.get_mut(&provider_message_id) {
-                for lbl in labels {
-                    if !existing.labels.contains(&lbl) {
-                        existing.labels.push(lbl);
+            let rfc_dedup_key = parsed
+                .message_id
+                .as_deref()
+                .and_then(canonicalize_message_id)
+                .map(|canon| (provider_thread_id.clone(), canon));
+            let matched_id = if by_provider_msg_id.contains_key(&provider_message_id) {
+                Some(provider_message_id.clone())
+            } else {
+                rfc_dedup_key
+                    .as_ref()
+                    .and_then(|k| by_rfc_msg_id.get(k).cloned())
+            };
+
+            if let Some(existing_id) = matched_id {
+                if let Some(existing) = by_provider_msg_id.get_mut(&existing_id) {
+                    for lbl in labels {
+                        if !existing.labels.contains(&lbl) {
+                            existing.labels.push(lbl);
+                        }
+                    }
+                    // Prefer the INBOX copy's folder/UID locator when deduplicating across folders.
+                    if !existing.folder.eq_ignore_ascii_case(&special.inbox)
+                        && folder.eq_ignore_ascii_case(&special.inbox)
+                    {
+                        existing.folder = folder;
+                        existing.uid_validity = uid_validity;
+                        existing.imap_msg = imap_msg;
                     }
                 }
             } else {
+                if let Some(key) = rfc_dedup_key {
+                    by_rfc_msg_id.insert(key, provider_message_id.clone());
+                }
                 by_provider_msg_id.insert(
                     provider_message_id.clone(),
                     PreparedMsg {

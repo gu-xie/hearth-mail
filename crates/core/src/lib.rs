@@ -55,14 +55,15 @@ pub use contact_index::{
 };
 pub use db::{
     delete_sender_rule_conn, detect_and_persist_account_tab_source_conn,
+    extract_canonical_message_id, extract_canonical_message_id_str,
     extract_primary_sender_for_thread_conn, get_account_tab_source_conn,
     inspect_schema_version_in_conn, refile_inbox_threads_for_sender_rule_conn,
-    resolve_gmail_category_for_thread_conn, resolve_visible_category_id_conn,
-    restore_sender_rule_conn, sent_backfill_metadata_key, set_account_tab_source_conn,
-    upsert_sender_rule_conn, Database, LATEST_MIGRATION_VERSION, METADATA_ACTIVE_SPACE_ID,
-    METADATA_DRAFT_SYNC_DISCLOSURE_SHOWN, METADATA_NEEDS_V4_RECLASSIFY,
-    METADATA_NEEDS_V6_RECLASSIFY, METADATA_SENT_BACKFILL_DONE_PREFIX, METADATA_SNIPPET_CLEANUP_V1,
-    METADATA_SNIPPET_CLEANUP_V2,
+    repair_duplicate_messages_and_counts_tx, resolve_gmail_category_for_thread_conn,
+    resolve_visible_category_id_conn, restore_sender_rule_conn, sent_backfill_metadata_key,
+    set_account_tab_source_conn, upsert_sender_rule_conn, Database, LATEST_MIGRATION_VERSION,
+    METADATA_ACTIVE_SPACE_ID, METADATA_DRAFT_SYNC_DISCLOSURE_SHOWN,
+    METADATA_MESSAGE_COUNT_REPAIR_V1, METADATA_NEEDS_V4_RECLASSIFY, METADATA_NEEDS_V6_RECLASSIFY,
+    METADATA_SENT_BACKFILL_DONE_PREFIX, METADATA_SNIPPET_CLEANUP_V1, METADATA_SNIPPET_CLEANUP_V2,
 };
 pub use db_crypto::{
     inspect_db_file, needs_encryption_migration, open_encrypted_db_for_background_helper,

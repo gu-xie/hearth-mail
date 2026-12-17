@@ -186,10 +186,56 @@ pub fn upsert_fetched_threads(
 
 /// Upserts fetched threads and messages, returning [`NotificationCandidate`] snapshots for
 /// messages that did not previously exist in `messages` or `notification_seen_messages`.
+///
+/// Treats each non-empty `FetchedThread.messages` list as the authoritative snapshot for that
+/// thread and prunes stale messages removed on the server. Use
+/// [`upsert_fetched_threads_with_new_messages_opts`] with `prune_missing_messages = false` for
+/// partial/incremental folder syncs (e.g. IMAP `UID n:*`).
 pub fn upsert_fetched_threads_with_new_messages(
     db: &Database,
     fetched_threads: &[FetchedThread],
     deleted_thread_ids: &[String],
+) -> Result<Vec<NotificationCandidate>> {
+    upsert_fetched_threads_with_new_messages_opts(db, fetched_threads, deleted_thread_ids, true)
+}
+
+/// Finds an existing message ID in `messages` for `(account_id, thread_id)` whose stored
+/// RFC 5322 `Message-ID` header matches `canonical_rfc_id`, preventing cross-folder IMAP
+/// duplicates when folder-scoped UIDs differ.
+fn find_existing_message_by_rfc_id(
+    tx: &Connection,
+    account_id: &str,
+    thread_id: &str,
+    canonical_rfc_id: &str,
+) -> Result<Option<String>> {
+    let mut stmt = tx.prepare(
+        "SELECT id, headers_json
+         FROM messages
+         WHERE account_id = ?1 AND thread_id = ?2
+           AND headers_json IS NOT NULL AND headers_json != ''",
+    )?;
+    let rows = stmt.query_map(params![account_id, thread_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?;
+    for row in rows {
+        let (existing_id, headers_raw) = row?;
+        if hearth_core::extract_canonical_message_id_str(headers_raw.as_deref()).as_deref()
+            == Some(canonical_rfc_id)
+        {
+            return Ok(Some(existing_id));
+        }
+    }
+    Ok(None)
+}
+
+/// Upserts fetched threads and messages with control over whether missing messages should be
+/// pruned from `messages` (`true` for complete server thread snapshots such as Gmail `threads.get`,
+/// `false` for partial/incremental sync batches such as IMAP `UID n:*`).
+pub fn upsert_fetched_threads_with_new_messages_opts(
+    db: &Database,
+    fetched_threads: &[FetchedThread],
+    deleted_thread_ids: &[String],
+    prune_missing_messages: bool,
 ) -> Result<Vec<NotificationCandidate>> {
     db.with_connection(|conn| {
         ensure_notification_state_table(conn)?;
@@ -389,8 +435,14 @@ pub fn upsert_fetched_threads_with_new_messages(
                         THEN threads.snoozed_until
                         ELSE NULL
                     END,
-                    last_message_at = excluded.last_message_at,
-                    message_count = excluded.message_count,
+                    last_message_at = CASE
+                        WHEN ?27 = 0 AND threads.last_message_at > excluded.last_message_at THEN threads.last_message_at
+                        ELSE excluded.last_message_at
+                    END,
+                    message_count = CASE
+                        WHEN ?27 = 0 THEN MAX(threads.message_count, excluded.message_count)
+                        ELSE excluded.message_count
+                    END,
                     ai_confidence = COALESCE(threads.ai_confidence, excluded.ai_confidence),
                     ai_provider_id = CASE
                         WHEN excluded.category_id = 'cat-spam' THEN COALESCE(excluded.ai_provider_id, 'gmail-spam')
@@ -434,6 +486,7 @@ pub fn upsert_fetched_threads_with_new_messages(
                     clear_gmail_spam_on_inbox,
                     if has_active_local_op { 1i64 } else { 0i64 },
                     if preserve_pre_repair_archive { 1i64 } else { 0i64 },
+                    if prune_missing_messages { 1i64 } else { 0i64 },
                 ],
             )?;
 
@@ -529,20 +582,53 @@ pub fn upsert_fetched_threads_with_new_messages(
                 }
             }
 
+            let mut kept_message_ids: HashSet<String> = HashSet::with_capacity(ft.messages.len());
             for msg in &ft.messages {
-                let already_known: bool = tx
-                    .query_row(
-                        "SELECT 1 FROM messages
-                          WHERE id = ?1 OR (account_id = ?2 AND provider_message_id = ?3)
-                         UNION ALL
-                         SELECT 1 FROM notification_seen_messages
-                          WHERE message_id = ?1
-                         LIMIT 1",
-                        params![msg.id, msg.account_id, msg.provider_message_id],
-                        |_| Ok(()),
-                    )
-                    .optional()?
-                    .is_some();
+                let mut target_msg_id = msg.id.clone();
+                let mut matched_by_rfc_id = false;
+                if !prune_missing_messages {
+                    let exists_directly: bool = tx
+                        .query_row(
+                            "SELECT 1 FROM messages
+                              WHERE id = ?1 OR (account_id = ?2 AND provider_message_id = ?3)
+                             LIMIT 1",
+                            params![msg.id, msg.account_id, msg.provider_message_id],
+                            |_| Ok(()),
+                        )
+                        .optional()?
+                        .is_some();
+                    if !exists_directly {
+                        if let Some(canon_rfc_id) =
+                            hearth_core::extract_canonical_message_id(msg.headers_json.as_ref())
+                        {
+                            if let Some(existing_id) = find_existing_message_by_rfc_id(
+                                &tx,
+                                &msg.account_id,
+                                &msg.thread_id,
+                                &canon_rfc_id,
+                            )? {
+                                target_msg_id = existing_id;
+                                matched_by_rfc_id = true;
+                            }
+                        }
+                    }
+                }
+                kept_message_ids.insert(target_msg_id.clone());
+
+                let already_known: bool = matched_by_rfc_id
+                    || tx
+                        .query_row(
+                            "SELECT 1 FROM messages
+                              WHERE id = ?1 OR (account_id = ?2 AND provider_message_id = ?3)
+                             UNION ALL
+                             SELECT 1 FROM notification_seen_messages
+                              WHERE message_id = ?1
+                             LIMIT 1",
+                            params![target_msg_id, msg.account_id, msg.provider_message_id],
+                            |_| Ok(()),
+                        )
+                        .optional()?
+                        .is_some();
 
                 let from_json = serde_json::to_string(&msg.from_addr)
                     .map_err(|e| HearthError::Serialization(e.to_string()))?;
@@ -564,54 +650,87 @@ pub fn upsert_fetched_threads_with_new_messages(
                     msg.body_html.as_deref(),
                 );
 
-                tx.execute(
-                    "INSERT INTO messages (
-                        id, thread_id, account_id, provider_message_id,
-                        from_json, to_json, cc_json, bcc_json,
-                        subject, snippet, body_text, body_html, search_text,
-                        sent_at, is_unread, is_draft, has_attachments, headers_json, created_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
-                     ON CONFLICT(id) DO UPDATE SET
-                        subject = excluded.subject,
-                        snippet = excluded.snippet,
-                        body_text = COALESCE(excluded.body_text, messages.body_text),
-                        body_html = COALESCE(excluded.body_html, messages.body_html),
-                        search_text = CASE
-                            WHEN excluded.search_text != '' THEN excluded.search_text
-                            ELSE COALESCE(messages.search_text, excluded.search_text)
-                        END,
-                        is_unread = excluded.is_unread,
-                        is_draft = excluded.is_draft,
-                        has_attachments = excluded.has_attachments,
-                        headers_json = COALESCE(excluded.headers_json, messages.headers_json)",
-                    params![
-                        msg.id,
-                        msg.thread_id,
-                        msg.account_id,
-                        msg.provider_message_id,
-                        from_json,
-                        to_json,
-                        cc_json,
-                        bcc_json,
-                        msg.subject,
-                        msg.snippet,
-                        msg.body_text,
-                        msg.body_html,
-                        search_text,
-                        msg.sent_at.to_rfc3339(),
-                        if msg.is_unread { 1 } else { 0 },
-                        if msg.is_draft { 1 } else { 0 },
-                        if msg.has_attachments { 1 } else { 0 },
-                        headers_json,
-                        msg.created_at.to_rfc3339(),
-                    ],
-                )?;
+                if matched_by_rfc_id {
+                    tx.execute(
+                        "UPDATE messages SET
+                            subject = CASE WHEN ?2 != '' THEN ?2 ELSE subject END,
+                            snippet = CASE WHEN ?3 != '' THEN ?3 ELSE snippet END,
+                            body_text = COALESCE(?4, body_text),
+                            body_html = COALESCE(?5, body_html),
+                            search_text = CASE
+                                WHEN ?6 != '' THEN ?6
+                                ELSE COALESCE(search_text, ?6)
+                            END,
+                            is_unread = ?7,
+                            is_draft = ?8,
+                            has_attachments = CASE WHEN ?9 = 1 THEN 1 ELSE has_attachments END,
+                            headers_json = COALESCE(headers_json, ?10)
+                         WHERE id = ?1",
+                        params![
+                            target_msg_id,
+                            msg.subject,
+                            msg.snippet,
+                            msg.body_text,
+                            msg.body_html,
+                            search_text,
+                            if msg.is_unread { 1 } else { 0 },
+                            if msg.is_draft { 1 } else { 0 },
+                            if msg.has_attachments { 1 } else { 0 },
+                            headers_json,
+                        ],
+                    )?;
+                } else {
+                    tx.execute(
+                        "INSERT INTO messages (
+                            id, thread_id, account_id, provider_message_id,
+                            from_json, to_json, cc_json, bcc_json,
+                            subject, snippet, body_text, body_html, search_text,
+                            sent_at, is_unread, is_draft, has_attachments, headers_json, created_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                         ON CONFLICT(id) DO UPDATE SET
+                            subject = excluded.subject,
+                            snippet = excluded.snippet,
+                            body_text = COALESCE(excluded.body_text, messages.body_text),
+                            body_html = COALESCE(excluded.body_html, messages.body_html),
+                            search_text = CASE
+                                WHEN excluded.search_text != '' THEN excluded.search_text
+                                ELSE COALESCE(messages.search_text, excluded.search_text)
+                            END,
+                            is_unread = excluded.is_unread,
+                            is_draft = excluded.is_draft,
+                            has_attachments = excluded.has_attachments,
+                            headers_json = COALESCE(excluded.headers_json, messages.headers_json)",
+                        params![
+                            target_msg_id,
+                            msg.thread_id,
+                            msg.account_id,
+                            msg.provider_message_id,
+                            from_json,
+                            to_json,
+                            cc_json,
+                            bcc_json,
+                            msg.subject,
+                            msg.snippet,
+                            msg.body_text,
+                            msg.body_html,
+                            search_text,
+                            msg.sent_at.to_rfc3339(),
+                            if msg.is_unread { 1 } else { 0 },
+                            if msg.is_draft { 1 } else { 0 },
+                            if msg.has_attachments { 1 } else { 0 },
+                            headers_json,
+                            msg.created_at.to_rfc3339(),
+                        ],
+                    )?;
+                }
 
                 if !msg.label_ids.is_empty() {
-                    tx.execute(
-                        "DELETE FROM message_labels WHERE message_id = ?1",
-                        params![msg.id],
-                    )?;
+                    if !matched_by_rfc_id {
+                        tx.execute(
+                            "DELETE FROM message_labels WHERE message_id = ?1",
+                            params![target_msg_id],
+                        )?;
+                    }
                     let mut seen_msg_labels: HashSet<&str> = HashSet::new();
                     for provider_label_id in &msg.label_ids {
                         let trimmed = provider_label_id.trim();
@@ -651,7 +770,7 @@ pub fn upsert_fetched_threads_with_new_messages(
                         tx.execute(
                             "INSERT OR IGNORE INTO message_labels (message_id, label_id)
                              SELECT ?1, id FROM labels WHERE account_id = ?2 AND provider_label_id = ?3",
-                            params![msg.id, msg.account_id, trimmed],
+                            params![target_msg_id, msg.account_id, trimmed],
                         )?;
                     }
                 }
@@ -668,7 +787,7 @@ pub fn upsert_fetched_threads_with_new_messages(
                         t.snippet.clone()
                     };
                     newly_inserted.push(NotificationCandidate {
-                        message_id: msg.id.clone(),
+                        message_id: target_msg_id.clone(),
                         thread_id: msg.thread_id.clone(),
                         account_id: msg.account_id.clone(),
                         sender_name: msg.from_addr.name.clone(),
@@ -688,6 +807,34 @@ pub fn upsert_fetched_threads_with_new_messages(
                     });
                 }
             }
+
+            if prune_missing_messages && !kept_message_ids.is_empty() {
+                let stale_ids: Vec<String> = {
+                    let mut stmt = tx.prepare("SELECT id FROM messages WHERE thread_id = ?1")?;
+                    let rows = stmt.query_map(params![t.id], |row| row.get::<_, String>(0))?;
+                    let mut out = Vec::new();
+                    for row in rows {
+                        let existing_id = row?;
+                        if !kept_message_ids.contains(&existing_id) {
+                            out.push(existing_id);
+                        }
+                    }
+                    out
+                };
+                for stale_id in stale_ids {
+                    tx.execute("DELETE FROM messages WHERE id = ?1", params![stale_id])?;
+                }
+            }
+
+            tx.execute(
+                "UPDATE threads
+                 SET message_count = COALESCE(
+                     NULLIF((SELECT COUNT(*) FROM messages WHERE thread_id = ?1), 0),
+                     message_count
+                 )
+                 WHERE id = ?1",
+                params![t.id],
+            )?;
         }
 
         let upserted_thread_ids: Vec<String> = fetched_threads
@@ -855,6 +1002,10 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
                 m_labels.push(row?);
             }
             msg.label_ids = m_labels;
+        }
+
+        if !messages.is_empty() {
+            thread.message_count = messages.len() as u32;
         }
 
         Ok(FetchedThread {
@@ -2054,6 +2205,34 @@ pub fn upsert_sent_backfill_threads(
             }
 
             for msg in &ft.messages {
+                let mut target_msg_id = msg.id.clone();
+                let mut matched_by_rfc_id = false;
+                let exists_directly: bool = tx
+                    .query_row(
+                        "SELECT 1 FROM messages
+                          WHERE id = ?1 OR (account_id = ?2 AND provider_message_id = ?3)
+                         LIMIT 1",
+                        params![msg.id, msg.account_id, msg.provider_message_id],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                if !exists_directly {
+                    if let Some(canon_rfc_id) =
+                        hearth_core::extract_canonical_message_id(msg.headers_json.as_ref())
+                    {
+                        if let Some(existing_id) = find_existing_message_by_rfc_id(
+                            &tx,
+                            &msg.account_id,
+                            &msg.thread_id,
+                            &canon_rfc_id,
+                        )? {
+                            target_msg_id = existing_id;
+                            matched_by_rfc_id = true;
+                        }
+                    }
+                }
+
                 let from_json = serde_json::to_string(&msg.from_addr)
                     .map_err(|e| HearthError::Serialization(e.to_string()))?;
                 let to_json = serde_json::to_string(&msg.to_addrs)
@@ -2074,46 +2253,73 @@ pub fn upsert_sent_backfill_threads(
                     msg.body_html.as_deref(),
                 );
 
-                tx.execute(
-                    "INSERT INTO messages (
-                        id, thread_id, account_id, provider_message_id,
-                        from_json, to_json, cc_json, bcc_json,
-                        subject, snippet, body_text, body_html, search_text,
-                        sent_at, is_unread, is_draft, has_attachments, headers_json, created_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
-                     ON CONFLICT(id) DO UPDATE SET
-                        subject = excluded.subject,
-                        snippet = excluded.snippet,
-                        body_text = COALESCE(excluded.body_text, messages.body_text),
-                        body_html = COALESCE(excluded.body_html, messages.body_html),
-                        search_text = CASE
-                            WHEN excluded.search_text != '' THEN excluded.search_text
-                            ELSE COALESCE(messages.search_text, excluded.search_text)
-                        END,
-                        has_attachments = excluded.has_attachments,
-                        headers_json = COALESCE(excluded.headers_json, messages.headers_json)",
-                    params![
-                        msg.id,
-                        msg.thread_id,
-                        msg.account_id,
-                        msg.provider_message_id,
-                        from_json,
-                        to_json,
-                        cc_json,
-                        bcc_json,
-                        msg.subject,
-                        msg.snippet,
-                        msg.body_text,
-                        msg.body_html,
-                        search_text,
-                        msg.sent_at.to_rfc3339(),
-                        if msg.is_unread { 1 } else { 0 },
-                        if msg.is_draft { 1 } else { 0 },
-                        if msg.has_attachments { 1 } else { 0 },
-                        headers_json,
-                        msg.created_at.to_rfc3339(),
-                    ],
-                )?;
+                if matched_by_rfc_id {
+                    tx.execute(
+                        "UPDATE messages SET
+                            subject = CASE WHEN ?2 != '' THEN ?2 ELSE subject END,
+                            snippet = CASE WHEN ?3 != '' THEN ?3 ELSE snippet END,
+                            body_text = COALESCE(?4, body_text),
+                            body_html = COALESCE(?5, body_html),
+                            search_text = CASE
+                                WHEN ?6 != '' THEN ?6
+                                ELSE COALESCE(search_text, ?6)
+                            END,
+                            has_attachments = CASE WHEN ?7 = 1 THEN 1 ELSE has_attachments END,
+                            headers_json = COALESCE(headers_json, ?8)
+                         WHERE id = ?1",
+                        params![
+                            target_msg_id,
+                            msg.subject,
+                            msg.snippet,
+                            msg.body_text,
+                            msg.body_html,
+                            search_text,
+                            if msg.has_attachments { 1 } else { 0 },
+                            headers_json,
+                        ],
+                    )?;
+                } else {
+                    tx.execute(
+                        "INSERT INTO messages (
+                            id, thread_id, account_id, provider_message_id,
+                            from_json, to_json, cc_json, bcc_json,
+                            subject, snippet, body_text, body_html, search_text,
+                            sent_at, is_unread, is_draft, has_attachments, headers_json, created_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                         ON CONFLICT(id) DO UPDATE SET
+                            subject = excluded.subject,
+                            snippet = excluded.snippet,
+                            body_text = COALESCE(excluded.body_text, messages.body_text),
+                            body_html = COALESCE(excluded.body_html, messages.body_html),
+                            search_text = CASE
+                                WHEN excluded.search_text != '' THEN excluded.search_text
+                                ELSE COALESCE(messages.search_text, excluded.search_text)
+                            END,
+                            has_attachments = excluded.has_attachments,
+                            headers_json = COALESCE(excluded.headers_json, messages.headers_json)",
+                        params![
+                            target_msg_id,
+                            msg.thread_id,
+                            msg.account_id,
+                            msg.provider_message_id,
+                            from_json,
+                            to_json,
+                            cc_json,
+                            bcc_json,
+                            msg.subject,
+                            msg.snippet,
+                            msg.body_text,
+                            msg.body_html,
+                            search_text,
+                            msg.sent_at.to_rfc3339(),
+                            if msg.is_unread { 1 } else { 0 },
+                            if msg.is_draft { 1 } else { 0 },
+                            if msg.has_attachments { 1 } else { 0 },
+                            headers_json,
+                            msg.created_at.to_rfc3339(),
+                        ],
+                    )?;
+                }
 
                 let mut msg_labels = msg.label_ids.clone();
                 if !msg_labels.iter().any(|l| l.eq_ignore_ascii_case("SENT")) {
@@ -2157,15 +2363,18 @@ pub fn upsert_sent_backfill_threads(
                     tx.execute(
                         "INSERT OR IGNORE INTO message_labels (message_id, label_id)
                          SELECT ?1, id FROM labels WHERE account_id = ?2 AND provider_label_id = ?3",
-                        params![msg.id, msg.account_id, trimmed],
+                        params![target_msg_id, msg.account_id, trimmed],
                     )?;
                 }
-                seen_msg_ids.push(msg.id.clone());
+                seen_msg_ids.push(target_msg_id);
             }
 
             tx.execute(
                 "UPDATE threads
-                 SET message_count = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1)
+                 SET message_count = COALESCE(
+                     NULLIF((SELECT COUNT(*) FROM messages WHERE thread_id = ?1), 0),
+                     message_count
+                 )
                  WHERE id = ?1",
                 params![t.id],
             )?;

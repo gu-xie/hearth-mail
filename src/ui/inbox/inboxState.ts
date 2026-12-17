@@ -1106,7 +1106,14 @@ export function computeUpdatesSubCategoryCounts(
 
   let all = 0;
   for (const thread of threads) {
-    if (thread.is_archived || thread.is_trashed || isSpamThread(thread)) continue;
+    if (
+      thread.is_archived ||
+      thread.snoozed_until ||
+      thread.is_trashed ||
+      isSpamThread(thread)
+    ) {
+      continue;
+    }
     if (!matchesAccountScope(thread.account_id, accountId, scopedAccountIds)) {
       continue;
     }

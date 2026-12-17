@@ -319,8 +319,16 @@ export function buildNotificationListRows(
     shouldBundleThread,
   } = options;
 
+  const uniqueThreads: Thread[] = [];
+  const seenThreadIds = new Set<string>();
+  for (const thread of threads) {
+    if (seenThreadIds.has(thread.id)) continue;
+    seenThreadIds.add(thread.id);
+    uniqueThreads.push(thread);
+  }
+
   if (!bundlingActive) {
-    return threads.map((thread) => ({
+    return uniqueThreads.map((thread) => ({
       kind: "thread",
       id: thread.id,
       thread,
@@ -343,7 +351,7 @@ export function buildNotificationListRows(
     { senderKey: string | null; displayName: string | null; enabled: boolean }
   >();
 
-  for (const thread of threads) {
+  for (const thread of uniqueThreads) {
     const eligibleForBundling = !shouldBundleThread || shouldBundleThread(thread);
     if (!eligibleForBundling) {
       threadMeta.set(thread.id, {
@@ -390,7 +398,7 @@ export function buildNotificationListRows(
   const emittedGroups = new Set<string>();
   const rows: ThreadListItem[] = [];
 
-  for (const thread of threads) {
+  for (const thread of uniqueThreads) {
     const groupKey = threadGroupKey.get(thread.id);
     const meta = threadMeta.get(thread.id);
 

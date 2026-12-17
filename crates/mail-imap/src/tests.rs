@@ -1923,3 +1923,82 @@ async fn smtp_send_delivers_attachments_and_inline_images_intact() {
     assert_eq!(pdf.info.mime_type.as_deref(), Some("application/pdf"));
     assert_eq!(pdf.bytes, doc_bytes);
 }
+
+#[tokio::test]
+async fn generic_imap_deduplicates_messages_appearing_in_inbox_and_sent_by_rfc_message_id() {
+    let srv = spawn_fake_mail_server(FakeServerOptions::generic(
+        "alex@example.com",
+        "synthetic-pass-9012",
+    ))
+    .await;
+    let raw_m1 = concat!(
+        "From: Alex <alex@example.com>\r\n",
+        "To: Sam <sam@example.com>\r\n",
+        "Subject: Project Sync\r\n",
+        "Date: Mon, 15 Dec 2026 10:00:00 +0000\r\n",
+        "Message-ID: <proj-1@example.com>\r\n",
+        "\r\n",
+        "Initial note.\r\n"
+    );
+    let raw_m2 = concat!(
+        "From: Sam <sam@example.com>\r\n",
+        "To: Alex <alex@example.com>\r\n",
+        "Subject: Re: Project Sync\r\n",
+        "Date: Mon, 15 Dec 2026 11:00:00 +0000\r\n",
+        "Message-ID: <proj-2@example.com>\r\n",
+        "In-Reply-To: <proj-1@example.com>\r\n",
+        "References: <proj-1@example.com>\r\n",
+        "\r\n",
+        "Reply note.\r\n"
+    );
+
+    // Same 2 emails appear in BOTH INBOX and Sent (different UIDs/folders, non-Gmail IMAP).
+    srv.state.add_generic_message_with_internal_date(
+        "INBOX",
+        &[],
+        "15-Dec-2026 10:00:00 +0000",
+        raw_m1.as_bytes(),
+    );
+    srv.state.add_generic_message_with_internal_date(
+        "INBOX",
+        &[],
+        "15-Dec-2026 11:00:00 +0000",
+        raw_m2.as_bytes(),
+    );
+    srv.state.add_generic_message_with_internal_date(
+        "Sent",
+        &["\\Seen"],
+        "15-Dec-2026 10:00:00 +0000",
+        raw_m1.as_bytes(),
+    );
+    srv.state.add_generic_message_with_internal_date(
+        "Sent",
+        &["\\Seen"],
+        "15-Dec-2026 11:00:00 +0000",
+        raw_m2.as_bytes(),
+    );
+
+    let (account, _db, _sec, _logs, provider) = setup_account_and_provider(
+        "acc-imap-dedup-rfc",
+        "alex@example.com",
+        ImapPreset::Other,
+        srv.imap_port,
+        ImapTlsMode::Tls,
+        srv.smtp_port,
+        ImapTlsMode::StartTls,
+        "synthetic-pass-9012",
+        srv.tls_client.clone(),
+    );
+
+    let details = provider.sync_detailed(&account).await.unwrap();
+    assert_eq!(details.fetched_threads.len(), 1);
+    let ft = &details.fetched_threads[0];
+    assert_eq!(
+        ft.messages.len(),
+        2,
+        "cross-folder copies must deduplicate to 2 messages, not 4"
+    );
+    assert_eq!(ft.thread.message_count, 2);
+    assert!(ft.thread.label_ids.iter().any(|l| l == "INBOX"));
+    assert!(ft.thread.label_ids.iter().any(|l| l == "SENT"));
+}

@@ -1672,3 +1672,212 @@ fn spaces_commands_roundtrip_and_scope_threads() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn thread_message_count_stays_in_sync_across_full_prune_imap_incremental_and_sent_dedup() {
+    let dir = std::env::temp_dir().join(format!("hearth-cmd-msg-count-sync-{}", uuid::Uuid::new_v4()));
+    let state = AppState::in_memory_demo_for_test(dir.join("config.toml"));
+    let now = Utc::now();
+
+    let gmail_acc = Account {
+        id: "acc-mc-gmail".to_string(),
+        provider: MailProviderKind::Gmail,
+        email: "mc-gmail@example.com".to_string(),
+        display_name: None,
+        avatar_url: None,
+        sync_cursor: None,
+        last_sync_at: Some(now),
+        created_at: now,
+        updated_at: now,
+    };
+    let imap_acc = Account {
+        id: "acc-mc-imap".to_string(),
+        provider: MailProviderKind::Imap,
+        email: "mc-imap@example.com".to_string(),
+        display_name: None,
+        avatar_url: None,
+        sync_cursor: None,
+        last_sync_at: Some(now),
+        created_at: now,
+        updated_at: now,
+    };
+    storage::upsert_account(&state.db, &gmail_acc).unwrap();
+    storage::upsert_account(&state.db, &imap_acc).unwrap();
+
+    let make_msg = |account_id: &str,
+                    thread_id: &str,
+                    pmid: &str,
+                    rfc_id: &str,
+                    sent_offset_mins: i64,
+                    labels: Vec<&str>| {
+        let ts = now - chrono::Duration::minutes(sent_offset_mins);
+        Message {
+            id: format!("{account_id}:{pmid}"),
+            thread_id: thread_id.to_string(),
+            account_id: account_id.to_string(),
+            provider_message_id: pmid.to_string(),
+            from_addr: EmailAddress {
+                name: Some("Alex".to_string()),
+                email: "alex@example.com".to_string(),
+            },
+            to_addrs: vec![EmailAddress {
+                name: None,
+                email: "sam@example.com".to_string(),
+            }],
+            cc_addrs: vec![],
+            bcc_addrs: vec![],
+            subject: "Grouped Thread".to_string(),
+            snippet: format!("Snippet {pmid}"),
+            body_text: Some(format!("Body {pmid}")),
+            body_html: None,
+            sent_at: ts,
+            is_unread: false,
+            is_draft: labels.contains(&"DRAFT"),
+            has_attachments: false,
+            headers_json: Some(serde_json::json!({ "Message-ID": rfc_id })),
+            label_ids: labels.into_iter().map(str::to_string).collect(),
+            created_at: ts,
+        }
+    };
+
+    let make_thread = |account_id: &str, p_tid: &str, msgs: Vec<Message>, count: u32| {
+        let tid = format!("{account_id}:{p_tid}");
+        let last_at = msgs.iter().map(|m| m.sent_at).max().unwrap_or(now);
+        FetchedThread {
+            thread: Thread {
+                id: tid,
+                account_id: account_id.to_string(),
+                provider_thread_id: p_tid.to_string(),
+                subject: "Grouped Thread".to_string(),
+                snippet: "Latest".to_string(),
+                participants: vec![EmailAddress {
+                    name: Some("Alex".to_string()),
+                    email: "alex@example.com".to_string(),
+                }],
+                category_id: None,
+                classification_source: None,
+                sub_category_id: None,
+                sub_classification_source: None,
+                needs_reply: false,
+                needs_reply_source: None,
+                is_unread: false,
+                is_starred: false,
+                is_archived: false,
+                is_trashed: false,
+                snoozed_until: None,
+                last_message_at: last_at,
+                message_count: count,
+                label_ids: vec!["INBOX".to_string()],
+                ai_confidence: None,
+                ai_provider_id: None,
+                created_at: last_at,
+                updated_at: last_at,
+            },
+            messages: msgs,
+            labels: vec![],
+        }
+    };
+
+    // 1. Gmail full-thread sync: 2 real messages + 1 draft, then draft removed -> prunes stale draft so both list and reader show 2.
+    let g_tid = "acc-mc-gmail:g-thr-1";
+    let g_initial = make_thread(
+        "acc-mc-gmail",
+        "g-thr-1",
+        vec![
+            make_msg("acc-mc-gmail", g_tid, "gm-1", "<g1@example.com>", 30, vec!["INBOX"]),
+            make_msg("acc-mc-gmail", g_tid, "gm-2", "<g2@example.com>", 20, vec!["INBOX"]),
+            make_msg("acc-mc-gmail", g_tid, "gm-draft-old", "<gd@example.com>", 10, vec!["DRAFT"]),
+        ],
+        3,
+    );
+    storage::upsert_fetched_threads(&state.db, &[g_initial], &[]).unwrap();
+
+    let g_after_discard = make_thread(
+        "acc-mc-gmail",
+        "g-thr-1",
+        vec![
+            make_msg("acc-mc-gmail", g_tid, "gm-1", "<g1@example.com>", 30, vec!["INBOX"]),
+            make_msg("acc-mc-gmail", g_tid, "gm-2", "<g2@example.com>", 20, vec!["INBOX"]),
+        ],
+        2,
+    );
+    storage::upsert_fetched_threads(&state.db, &[g_after_discard], &[]).unwrap();
+
+    let g_fetched = storage::get_fetched_thread(&state.db, g_tid).unwrap();
+    assert_eq!(g_fetched.messages.len(), 2);
+    assert_eq!(g_fetched.thread.message_count, 2);
+    let g_listed = list_threads_with_state(
+        &state,
+        ListThreadsRequest {
+            account_id: Some("acc-mc-gmail".to_string()),
+            limit: Some(50),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(g_listed[0].message_count, 2);
+
+    // 2. IMAP incremental sync (prune_missing_messages = false): 2 existing messages + 1 new incremental message
+    //    must preserve existing messages and reconcile count to 3 (not clobber to 1).
+    let i_tid = "acc-mc-imap:i-thr-1";
+    let i_initial = make_thread(
+        "acc-mc-imap",
+        "i-thr-1",
+        vec![
+            make_msg("acc-mc-imap", i_tid, "imap-in-1", "<i1@example.com>", 30, vec!["INBOX"]),
+            make_msg("acc-mc-imap", i_tid, "imap-in-2", "<i2@example.com>", 20, vec!["INBOX"]),
+        ],
+        2,
+    );
+    storage::upsert_fetched_threads_with_new_messages_opts(&state.db, &[i_initial], &[], false)
+        .unwrap();
+
+    let i_delta = make_thread(
+        "acc-mc-imap",
+        "i-thr-1",
+        vec![make_msg(
+            "acc-mc-imap",
+            i_tid,
+            "imap-in-3",
+            "<i3@example.com>",
+            5,
+            vec!["INBOX"],
+        )],
+        1,
+    );
+    storage::upsert_fetched_threads_with_new_messages_opts(&state.db, &[i_delta], &[], false)
+        .unwrap();
+
+    let i_fetched = storage::get_fetched_thread(&state.db, i_tid).unwrap();
+    assert_eq!(i_fetched.messages.len(), 3);
+    assert_eq!(i_fetched.thread.message_count, 3);
+    let i_listed = list_threads_with_state(
+        &state,
+        ListThreadsRequest {
+            account_id: Some("acc-mc-imap".to_string()),
+            limit: Some(50),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(i_listed[0].message_count, 3);
+
+    // 3. IMAP Sent backfill with folder-scoped duplicate provider_message_id sharing the same Message-ID
+    //    must NOT double-count (stays 3, not 5).
+    let i_sent_dups = make_thread(
+        "acc-mc-imap",
+        "i-thr-1",
+        vec![
+            make_msg("acc-mc-imap", i_tid, "imap-sent-1", "<i1@example.com>", 30, vec!["SENT"]),
+            make_msg("acc-mc-imap", i_tid, "imap-sent-2", "<i2@example.com>", 20, vec!["SENT"]),
+        ],
+        2,
+    );
+    storage::upsert_sent_backfill_threads(&state.db, "acc-mc-imap", &[i_sent_dups], true).unwrap();
+
+    let i_after_backfill = storage::get_fetched_thread(&state.db, i_tid).unwrap();
+    assert_eq!(i_after_backfill.messages.len(), 3);
+    assert_eq!(i_after_backfill.thread.message_count, 3);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

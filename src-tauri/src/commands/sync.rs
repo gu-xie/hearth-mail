@@ -536,8 +536,12 @@ async fn sync_account(
                 }
                 let mut processed = 0usize;
                 let mut on_batch = |batch: Vec<FetchedThread>| -> hearth_core::Result<()> {
-                    let batch_new =
-                        storage::upsert_fetched_threads_with_new_messages(&state.db, &batch, &[])?;
+                    let batch_new = storage::upsert_fetched_threads_with_new_messages_opts(
+                        &state.db,
+                        &batch,
+                        &[],
+                        false,
+                    )?;
                     new_notification_candidates.extend(batch_new);
                     processed += batch.len();
                     for ft in &batch {

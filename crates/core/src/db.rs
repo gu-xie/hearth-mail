@@ -32,6 +32,8 @@ pub const METADATA_NEEDS_V6_RECLASSIFY: &str = "needs_v6_reclassify";
 pub const METADATA_SNIPPET_CLEANUP_V1: &str = "snippet_cleanup_v1_done";
 /// `app_metadata` key recording completion of the one-time stored-snippet cleanup migration (v2).
 pub const METADATA_SNIPPET_CLEANUP_V2: &str = "snippet_cleanup_v2_done";
+/// `app_metadata` key recording completion of the one-time duplicate-message & count repair (v1).
+pub const METADATA_MESSAGE_COUNT_REPAIR_V1: &str = "message_count_repair_v1_done";
 /// `app_metadata` key prefix recording per-account completion of the one-time 30-day Sent backfill.
 pub const METADATA_SENT_BACKFILL_DONE_PREFIX: &str = "sent_backfill_done:";
 /// `app_metadata` one-way latch recording completion of the Phase 4 draft sync privacy disclosure (AC 108/109).
@@ -710,6 +712,7 @@ impl Database {
             }
         }
         run_snippet_cleanup_v2_if_needed(&mut conn)?;
+        run_message_count_repair_v1_if_needed(&mut conn)?;
         Ok(())
     }
 
@@ -1271,7 +1274,9 @@ impl Database {
         let mut sql = format!(
             "SELECT t.id, t.account_id, t.provider_thread_id, t.subject, t.snippet, t.participants_json,
                     t.category_id, t.is_unread, t.is_starred, t.is_archived, t.is_trashed, t.snoozed_until,
-                    t.last_message_at, t.message_count, t.ai_confidence, t.ai_provider_id,
+                    t.last_message_at,
+                    COALESCE(NULLIF((SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id), 0), t.message_count) AS message_count,
+                    t.ai_confidence, t.ai_provider_id,
                     t.classification_source, t.created_at, t.updated_at,
                     t.sub_category_id, t.sub_classification_source, t.needs_reply, t.needs_reply_source
              FROM threads t
@@ -3586,6 +3591,162 @@ fn run_snippet_cleanup_v2_if_needed(conn: &mut Connection) -> Result<usize> {
     }
     tx.commit()?;
     Ok(updated)
+}
+
+/// Extracts and canonicalizes the RFC 5322 `Message-ID` value from a message's
+/// `headers_json` object (case-insensitive header key match, stripping `<`/`>` and lowercasing).
+pub fn extract_canonical_message_id(headers_json: Option<&serde_json::Value>) -> Option<String> {
+    let map = headers_json?.as_object()?;
+    for (key, value) in map {
+        if key.eq_ignore_ascii_case("message-id") {
+            let raw = value.as_str()?;
+            let trimmed = raw
+                .trim()
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .trim()
+                .to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+/// Extracts a canonical RFC 5322 `Message-ID` from a serialized `headers_json` column string.
+pub fn extract_canonical_message_id_str(headers_json_raw: Option<&str>) -> Option<String> {
+    let raw = headers_json_raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
+    extract_canonical_message_id(Some(&parsed))
+}
+
+fn run_message_count_repair_v1_if_needed(conn: &mut Connection) -> Result<usize> {
+    let already_done: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_metadata WHERE key = ?1",
+            params![METADATA_MESSAGE_COUNT_REPAIR_V1],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if already_done.as_deref() == Some("1") {
+        return Ok(0);
+    }
+
+    let tx = conn.transaction()?;
+    let repaired = repair_duplicate_messages_and_counts_tx(&tx)?;
+    let now = Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO app_metadata (key, value, updated_at)
+         VALUES (?1, '1', ?2)
+         ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = excluded.updated_at",
+        params![METADATA_MESSAGE_COUNT_REPAIR_V1, now],
+    )?;
+    tx.commit()?;
+    Ok(repaired)
+}
+
+/// Deduplicates `messages` rows within the same `(account_id, thread_id)` that share an
+/// identical canonical RFC 5322 `Message-ID` (e.g. from cross-folder IMAP sync) and
+/// reconciles `threads.message_count` against the actual `messages` table.
+pub fn repair_duplicate_messages_and_counts_tx(tx: &Connection) -> Result<usize> {
+    struct StoredMessageMeta {
+        id: String,
+        account_id: String,
+        thread_id: String,
+        canonical_rfc_id: String,
+        has_body: bool,
+        is_imap_synthetic_id: bool,
+        rowid: i64,
+    }
+
+    let rows: Vec<StoredMessageMeta> = {
+        let mut stmt = tx.prepare(
+            "SELECT rowid, id, account_id, thread_id, provider_message_id, headers_json,
+                    (body_html IS NOT NULL OR body_text IS NOT NULL) AS has_body
+             FROM messages
+             WHERE headers_json IS NOT NULL AND headers_json != ''
+             ORDER BY rowid ASC",
+        )?;
+        let mapped = stmt.query_map([], |row| {
+            let rowid: i64 = row.get(0)?;
+            let id: String = row.get(1)?;
+            let account_id: String = row.get(2)?;
+            let thread_id: String = row.get(3)?;
+            let provider_message_id: String = row.get(4)?;
+            let headers_raw: Option<String> = row.get(5)?;
+            let has_body: bool = row.get::<_, i64>(6)? != 0;
+            Ok((rowid, id, account_id, thread_id, provider_message_id, headers_raw, has_body))
+        })?;
+        let mut out = Vec::new();
+        for item in mapped {
+            let (rowid, id, account_id, thread_id, provider_message_id, headers_raw, has_body) =
+                item?;
+            if let Some(canonical_rfc_id) =
+                extract_canonical_message_id_str(headers_raw.as_deref())
+            {
+                let is_imap_synthetic_id = provider_message_id.starts_with("imap-");
+                out.push(StoredMessageMeta {
+                    id,
+                    account_id,
+                    thread_id,
+                    canonical_rfc_id,
+                    has_body,
+                    is_imap_synthetic_id,
+                    rowid,
+                });
+            }
+        }
+        out
+    };
+
+    let mut groups: HashMap<(String, String, String), Vec<StoredMessageMeta>> = HashMap::new();
+    for meta in rows {
+        let key = (
+            meta.account_id.clone(),
+            meta.thread_id.clone(),
+            meta.canonical_rfc_id.clone(),
+        );
+        groups.entry(key).or_default().push(meta);
+    }
+
+    let mut changes = 0usize;
+    for mut group in groups.into_values() {
+        if group.len() <= 1 {
+            continue;
+        }
+        // Keep the richest copy: has body first, then non-synthetic provider ID, then earliest rowid.
+        group.sort_by_key(|m| (!m.has_body, m.is_imap_synthetic_id, m.rowid));
+        let survivor_id = group[0].id.clone();
+        for dup in group.into_iter().skip(1) {
+            tx.execute(
+                "INSERT OR IGNORE INTO message_labels (message_id, label_id)
+                 SELECT ?1, label_id FROM message_labels WHERE message_id = ?2",
+                params![survivor_id, dup.id],
+            )?;
+            tx.execute(
+                "UPDATE op_queue SET message_id = ?1 WHERE message_id = ?2",
+                params![survivor_id, dup.id],
+            )?;
+            tx.execute("DELETE FROM messages WHERE id = ?1", params![dup.id])?;
+            changes += 1;
+        }
+    }
+
+    let reconciled = tx.execute(
+        "UPDATE threads
+         SET message_count = (SELECT COUNT(*) FROM messages m WHERE m.thread_id = threads.id)
+         WHERE EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id)
+           AND message_count != (SELECT COUNT(*) FROM messages m WHERE m.thread_id = threads.id)",
+        [],
+    )?;
+    changes += reconciled;
+    Ok(changes)
 }
 
 fn regenerate_stored_snippets_tx(tx: &Connection) -> Result<usize> {
@@ -7131,5 +7292,109 @@ mod tests {
         let remaining_ids: Vec<&str> = remaining_threads.iter().map(|t| t.id.as_str()).collect();
         assert!(remaining_ids.contains(&"thr-1"));
         assert!(remaining_ids.contains(&"thr-2"));
+    }
+
+    #[test]
+    fn query_threads_and_startup_repair_reconcile_message_counts_and_deduplicate_rfc_ids() {
+        let db = Database::open_in_memory().unwrap();
+        let now = Utc::now().to_rfc3339();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-cnt', 'imap', 'cnt@example.com', ?1, ?1)",
+                params![now],
+            )?;
+            // Thread with stale inflated message_count (4) and 2 unique emails duplicated across folders (4 rows total).
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, participants_json, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('thr-dup', 'acc-cnt', 'pt-dup', 'Dup thread', '[]', ?1, 4, ?1, ?1)",
+                params![now],
+            )?;
+            // Thread with stale deflated message_count (2) but 3 real distinct messages.
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, participants_json, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('thr-under', 'acc-cnt', 'pt-under', 'Under thread', '[]', ?1, 2, ?1, ?1)",
+                params![now],
+            )?;
+            // Stub thread with 0 rows in messages preserves its stored count.
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, participants_json, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('thr-stub', 'acc-cnt', 'pt-stub', 'Stub thread', '[]', ?1, 3, ?1, ?1)",
+                params![now],
+            )?;
+
+            // Insert 2 real emails + 2 cross-folder duplicates sharing canonical Message-ID into thr-dup.
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, body_text, sent_at, headers_json, created_at)
+                 VALUES
+                   ('m-1-inbox', 'thr-dup', 'acc-cnt', 'imap-inbox-1', '{\"email\":\"a@example.com\"}', 'Dup', 'Body 1', ?1, '{\"Message-ID\":\"<MSG-1@example.com>\"}', ?1),
+                   ('m-1-sent',  'thr-dup', 'acc-cnt', 'imap-sent-1',  '{\"email\":\"a@example.com\"}', 'Dup', NULL,     ?1, '{\"message-id\":\"<msg-1@example.com>\"}', ?1),
+                   ('m-2-inbox', 'thr-dup', 'acc-cnt', 'imap-inbox-2', '{\"email\":\"b@example.com\"}', 'Dup', 'Body 2', ?1, '{\"Message-Id\":\"<msg-2@example.com>\"}', ?1),
+                   ('m-2-sent',  'thr-dup', 'acc-cnt', 'imap-sent-2',  '{\"email\":\"b@example.com\"}', 'Dup', NULL,     ?1, '{\"Message-ID\":\"<MSG-2@example.com>\"}', ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO labels (id, account_id, provider_label_id, name, kind, created_at)
+                 VALUES ('acc-cnt:SENT', 'acc-cnt', 'SENT', 'SENT', 'system', ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO message_labels (message_id, label_id) VALUES ('m-1-sent', 'acc-cnt:SENT')",
+                [],
+            )?;
+
+            // Insert 3 distinct messages into thr-under while threads.message_count is stale at 2.
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, sent_at, headers_json, created_at)
+                 VALUES
+                   ('u-1', 'thr-under', 'acc-cnt', 'u1', '{\"email\":\"a@example.com\"}', 'U', ?1, '{\"Message-ID\":\"<u1@example.com>\"}', ?1),
+                   ('u-2', 'thr-under', 'acc-cnt', 'u2', '{\"email\":\"b@example.com\"}', 'U', ?1, '{\"Message-ID\":\"<u2@example.com>\"}', ?1),
+                   ('u-3', 'thr-under', 'acc-cnt', 'u3', '{\"email\":\"a@example.com\"}', 'U', ?1, '{\"Message-ID\":\"<u3@example.com>\"}', ?1)",
+                params![now],
+            )?;
+
+            // Before repair: query_threads already reports 3 for thr-under and 3 for thr-stub.
+            let repaired = repair_duplicate_messages_and_counts_tx(conn)?;
+            assert!(repaired >= 3, "expected 2 duplicates removed + count updates");
+
+            // Duplicate's SENT label was merged onto survivor m-1-inbox.
+            let survivor_has_sent: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM message_labels WHERE message_id = 'm-1-inbox' AND label_id = 'acc-cnt:SENT')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(survivor_has_sent);
+
+            let dup_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM messages WHERE thread_id = 'thr-dup'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(dup_count, 2);
+
+            let stored_dup_mc: i64 = conn.query_row(
+                "SELECT message_count FROM threads WHERE id = 'thr-dup'",
+                [],
+                |r| r.get(0),
+            )?;
+            let stored_under_mc: i64 = conn.query_row(
+                "SELECT message_count FROM threads WHERE id = 'thr-under'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(stored_dup_mc, 2);
+            assert_eq!(stored_under_mc, 3);
+            Ok(())
+        })
+        .unwrap();
+
+        let listed = db.list_threads(Some("acc-cnt"), None, 50).unwrap();
+        let by_id: HashMap<&str, u32> = listed
+            .iter()
+            .map(|t| (t.id.as_str(), t.message_count))
+            .collect();
+        assert_eq!(by_id.get("thr-dup"), Some(&2));
+        assert_eq!(by_id.get("thr-under"), Some(&3));
+        assert_eq!(by_id.get("thr-stub"), Some(&3));
     }
 }
