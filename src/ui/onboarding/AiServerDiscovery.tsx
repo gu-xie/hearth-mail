@@ -192,7 +192,7 @@ function ServerRow({
       {hasModels ? (
         <div className="hearth-ai-server-actions">
           <select
-            className="hearth-input hearth-mono"
+            className="hearth-select hearth-mono"
             aria-label={`Model on ${server.label}`}
             value={model}
             onChange={(e) => setModel(e.target.value)}

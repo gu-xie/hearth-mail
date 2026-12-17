@@ -4185,7 +4185,22 @@ export function SplitInboxView({
             </div>
           )}
 
-          {popoutError && <div role="alert">Could not open a new window. <button type="button" onClick={() => setPopoutError(false)}>Dismiss</button></div>}
+          {popoutError && (
+            <div className="classify-feedback" role="alert">
+              <span className="classify-feedback-status sync-feedback-error">
+                Could not open a new window.
+              </span>
+              <span className="classify-feedback-actions">
+                <button
+                  type="button"
+                  className="classify-link-btn"
+                  onClick={() => setPopoutError(false)}
+                >
+                  Dismiss
+                </button>
+              </span>
+            </div>
+          )}
           <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} activeSpace={activeSpace} spaceAccountIds={spaceAccountIdsList} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
           {selectedThreadsForBulk.length > 0 && !isLoadingList && (
             <div className="bulk-triage-bar" role="toolbar" aria-label="Bulk triage actions">
@@ -4386,16 +4401,21 @@ export function SplitInboxView({
             if (readerBurstSettling) flushReaderBurst(true);
           }}
         >
-        {state.folder === "inbox" && !searchOpen && selectedThread && !visibleThreads.includes(selectedThread) && (
-          <div className="classification-move" role="status">
-            Conversation moved.
-            <button type="button" className="btn-triage"
-              onClick={() => handleSwitchCategory(selectedThreadCategory?.id ?? ALL_CATEGORY_ID)}>
-              Show in {selectedThreadCategory?.name ?? "Inbox"}
-            </button>
-          </div>
-        )}
         <ThreadView
+          topBanner={
+            state.folder === "inbox" && !searchOpen && selectedThread && !visibleThreads.includes(selectedThread) ? (
+              <div className="classification-move" role="status">
+                Conversation moved.
+                <button
+                  type="button"
+                  className="btn-triage"
+                  onClick={() => handleSwitchCategory(selectedThreadCategory?.id ?? ALL_CATEGORY_ID)}
+                >
+                  Show in {selectedThreadCategory?.name ?? "Inbox"}
+                </button>
+              </div>
+            ) : undefined
+          }
           thread={activeFetchedThread}
           account={selectedThreadAccount}
           category={readerThreadCategory}

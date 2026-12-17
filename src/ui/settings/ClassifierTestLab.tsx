@@ -160,7 +160,7 @@ function LabResultCard({
               <span className="hearth-lab-metric-value hearth-tabular">
                 {confidencePct}%
                 {result.below_min_confidence && (
-                  <span className="hearth-lab-muted"> (below threshold)</span>
+                  <span className="hearth-badge hearth-badge-warn">Below threshold</span>
                 )}
               </span>
             </div>

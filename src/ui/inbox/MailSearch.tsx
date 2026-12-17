@@ -460,7 +460,7 @@ export function MailSearch({
               aria-label="Clear search query"
               title="Clear search query"
             >
-              ×
+              <Icon name="close" size={12} />
             </button>
           )}
           <button

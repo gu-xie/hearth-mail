@@ -196,7 +196,13 @@
 .hearth-gmail-paste {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+  align-items: center;
   gap: var(--space-1-5);
+}
+
+.hearth-gmail-paste .hearth-input.compact {
+  width: 100%;
+  min-width: 0;
 }
 
 .hearth-checklist {
@@ -327,15 +333,20 @@
   background:
     radial-gradient(
       ellipse 68% 38% at 50% 0%,
-      color-mix(in srgb, var(--accent) 11%, transparent),
+      color-mix(in srgb, var(--accent-text) 10%, transparent),
       transparent 70%
     ),
-    radial-gradient(
-      ellipse 42% 28% at 50% 4%,
-      color-mix(in srgb, var(--amber) 7%, transparent),
-      transparent 66%
-    ),
     var(--bg-canvas);
+}
+
+:root[data-tauri="true"] .hearth-first-run-body {
+  background:
+    radial-gradient(
+      ellipse 68% 38% at 50% 0%,
+      color-mix(in srgb, var(--accent-text) 9%, transparent),
+      transparent 70%
+    ),
+    transparent;
 }
 
 .hearth-wizard-stage {
@@ -531,8 +542,8 @@ button.hearth-step-pill:hover:not(:disabled) {
   border-radius: var(--radius-round);
   background: radial-gradient(
     circle,
-    color-mix(in srgb, var(--accent) 24%, transparent) 0%,
-    color-mix(in srgb, var(--amber) 14%, transparent) 52%,
+    color-mix(in srgb, var(--accent-text) 20%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 12%, transparent) 52%,
     transparent 74%
   );
 }
@@ -781,6 +792,10 @@ button.hearth-step-pill:hover:not(:disabled) {
   font-size: var(--text-sm);
   font-weight: 500;
   color: var(--green);
+}
+
+.hearth-wizard-inline-note.is-warn {
+  color: var(--amber);
 }
 
 .hearth-wizard-field-grid {
@@ -1467,6 +1482,7 @@ button.hearth-step-pill:hover:not(:disabled) {
 
 .hearth-google-choice-btn {
   width: 100%;
+  min-height: 40px;
   justify-content: center;
 }
 
@@ -1664,6 +1680,7 @@ button.hearth-step-pill:hover:not(:disabled) {
 
 .hearth-account-inline-panel {
   margin-top: var(--space-1);
+  margin-bottom: var(--space-3);
   padding: var(--space-3);
   border: var(--hairline) solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -1714,6 +1731,8 @@ button.hearth-step-pill:hover:not(:disabled) {
 }
 
 .hearth-wizard-footer-link {
+  font-size: inherit;
+  align-self: center;
   text-decoration: underline;
   text-underline-offset: 2px;
 }

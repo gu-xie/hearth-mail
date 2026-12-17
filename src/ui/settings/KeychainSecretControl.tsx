@@ -120,7 +120,7 @@ export function KeychainSecretControl({
           className="hearth-input compact"
           aria-label={`API key for ${effectiveKey}`}
           placeholder={
-            hasSecret ? `Replace ${storeLabel} secret...` : `Enter API key (${storeLabel} only)...`
+            hasSecret ? `Replace ${storeLabel} secret…` : `API key (${storeLabel} only)`
           }
           autoComplete="off"
           value={secretInput}

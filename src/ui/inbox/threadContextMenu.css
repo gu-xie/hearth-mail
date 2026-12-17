@@ -10,8 +10,8 @@
   max-height: calc(100vh - var(--space-4));
   overflow-y: auto;
   background: var(--surface-overlay);
-  backdrop-filter: blur(var(--surface-overlay-blur));
-  -webkit-backdrop-filter: blur(var(--surface-overlay-blur));
+  backdrop-filter: blur(var(--surface-overlay-blur)) saturate(var(--surface-overlay-saturate));
+  -webkit-backdrop-filter: blur(var(--surface-overlay-blur)) saturate(var(--surface-overlay-saturate));
   border: var(--hairline) solid var(--border-strong);
   border-radius: var(--radius-md);
   box-shadow: var(--specular-top), var(--shadow-popover);
@@ -88,8 +88,13 @@
   color: var(--red);
 }
 
+.thread-context-item:focus-visible {
+  outline: 1px solid transparent;
+  box-shadow: inset 0 0 0 var(--focus-width) var(--accent-outline);
+}
+
 .thread-context-item:active:not(:disabled) {
-  filter: brightness(0.92);
+  filter: brightness(0.9);
   transform: none;
 }
 

@@ -474,7 +474,8 @@ export function ThreadContextMenu({
     }
   };
 
-  const handleTopLevelOtherHover = () => {
+  const handleTopLevelOtherHover = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.currentTarget.focus({ preventScroll: true });
     if (submenuOpenRef.current) {
       scheduleSubmenuClose();
     }

@@ -599,6 +599,14 @@ export function AttachmentSection({
                         <span className="attachment-size tabular">
                           {formatAttachmentSize(item.size)}
                         </span>
+                        {dl?.status === "active" && (
+                          <span
+                            className="attachment-phase"
+                            data-phase={dl.phase}
+                          >
+                            {PHASE_LABELS[dl.phase]}
+                          </span>
+                        )}
                         {isPreviewLoading && (
                           <span
                             className="attachment-phase"
@@ -628,23 +636,15 @@ export function AttachmentSection({
 
                   <div className="attachment-item-actions">
                     {dl?.status === "active" ? (
-                      <>
-                        <span
-                          className="attachment-phase"
-                          data-phase={dl.phase}
-                        >
-                          {PHASE_LABELS[dl.phase]}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn-triage attachment-cancel-btn"
-                          disabled={Boolean(dl.cancelling)}
-                          aria-label={`Cancel downloading ${item.filename}`}
-                          onClick={() => void cancelDownload(item)}
-                        >
-                          {dl.cancelling ? "Cancelling…" : "Cancel"}
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        className="btn-triage attachment-cancel-btn"
+                        disabled={Boolean(dl.cancelling)}
+                        aria-label={`Cancel downloading ${item.filename}`}
+                        onClick={() => void cancelDownload(item)}
+                      >
+                        {dl.cancelling ? "Cancelling…" : "Cancel"}
+                      </button>
                     ) : (
                       <>
                         <button

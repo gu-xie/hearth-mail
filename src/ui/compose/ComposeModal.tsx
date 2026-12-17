@@ -2040,71 +2040,76 @@ export function ComposeModal({
               <label className="form-label" htmlFor="compose-from">
                 From
               </label>
-              <select
-                disabled={isSending}
-                id="compose-from"
-                className="form-input form-input-mono"
-                value={accountId}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  const prevAccountId = accountId;
-                  const prevDraftId =
-                    activeDraftIdRef.current ??
-                    draftId ??
-                    `ephemeral-${prevAccountId || "default"}`;
-                  if (!draftId) {
-                    const nextEphemeral = `ephemeral-${next || "default"}`;
-                    setAccountId(next);
-                    void attachments.migrateAccount(
-                      prevAccountId,
-                      prevDraftId,
-                      next,
-                      nextEphemeral,
-                    );
-                    return;
-                  }
-                  const prevGmailDraftId = localDraft.syncMeta.gmailDraftId ?? null;
-                  const nextDraftId = draftIdForAccount(draftId, next);
-                  void localDraft
-                    .migrate(nextDraftId, { ...savedDraft, accountId: next })
-                    .then((ok) => {
-                      if (ok) {
-                        if (prevGmailDraftId && prevAccountId && prevAccountId !== next) {
-                          onDeleteRemoteGmailDraft?.(prevAccountId, prevGmailDraftId);
+              <div className="form-select-wrap">
+                <select
+                  disabled={isSending}
+                  id="compose-from"
+                  className="form-input form-input-mono"
+                  value={accountId}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    const prevAccountId = accountId;
+                    const prevDraftId =
+                      activeDraftIdRef.current ??
+                      draftId ??
+                      `ephemeral-${prevAccountId || "default"}`;
+                    if (!draftId) {
+                      const nextEphemeral = `ephemeral-${next || "default"}`;
+                      setAccountId(next);
+                      void attachments.migrateAccount(
+                        prevAccountId,
+                        prevDraftId,
+                        next,
+                        nextEphemeral,
+                      );
+                      return;
+                    }
+                    const prevGmailDraftId = localDraft.syncMeta.gmailDraftId ?? null;
+                    const nextDraftId = draftIdForAccount(draftId, next);
+                    void localDraft
+                      .migrate(nextDraftId, { ...savedDraft, accountId: next })
+                      .then((ok) => {
+                        if (ok) {
+                          if (prevGmailDraftId && prevAccountId && prevAccountId !== next) {
+                            onDeleteRemoteGmailDraft?.(prevAccountId, prevGmailDraftId);
+                          }
+                          const migratedKey = migrateIdempotencyKey(
+                            activeDraftIdRef.current,
+                            nextDraftId,
+                            idempotencyKeyRef.current,
+                          );
+                          activeDraftIdRef.current = nextDraftId;
+                          idempotencyKeyRef.current = migratedKey;
+                          setIdempotencyKey(migratedKey);
+                          setAccountId(next);
+                          void attachments.migrateAccount(
+                            prevAccountId,
+                            prevDraftId,
+                            next,
+                            nextDraftId,
+                          );
                         }
-                        const migratedKey = migrateIdempotencyKey(
-                          activeDraftIdRef.current,
-                          nextDraftId,
-                          idempotencyKeyRef.current,
-                        );
-                        activeDraftIdRef.current = nextDraftId;
-                        idempotencyKeyRef.current = migratedKey;
-                        setIdempotencyKey(migratedKey);
-                        setAccountId(next);
-                        void attachments.migrateAccount(
-                          prevAccountId,
-                          prevDraftId,
-                          next,
-                          nextDraftId,
-                        );
-                      }
-                    });
-                }}
-              >
-                {accounts.length === 0 ? (
-                  <option value={accountId}>
-                    {accountId || "No account selected"}
-                  </option>
-                ) : (
-                  accounts.map((acct) => (
-                    <option key={acct.id} value={acct.id}>
-                      {acct.display_name
-                        ? `${acct.display_name} <${acct.email}>`
-                        : acct.email}
+                      });
+                  }}
+                >
+                  {accounts.length === 0 ? (
+                    <option value={accountId}>
+                      {accountId || "No account selected"}
                     </option>
-                  ))
-                )}
-              </select>
+                  ) : (
+                    accounts.map((acct) => (
+                      <option key={acct.id} value={acct.id}>
+                        {acct.display_name
+                          ? `${acct.display_name} <${acct.email}>`
+                          : acct.email}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <span className="form-select-chevron" aria-hidden="true">
+                  <Icon name="chevronDown" size={14} />
+                </span>
+              </div>
             </div>
 
             <div className="form-row form-row-recipients">

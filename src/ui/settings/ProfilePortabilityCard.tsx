@@ -146,7 +146,7 @@ export function ProfilePortabilityCard({
 
         <button
           type="button"
-          className="hearth-btn small"
+          className="hearth-btn"
           aria-expanded={showPasteBox}
           disabled={busyAction !== null}
           onClick={() => setShowPasteBox((prev) => !prev)}

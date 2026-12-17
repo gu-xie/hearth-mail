@@ -96,6 +96,8 @@ export interface ThreadViewProps {
   onToggleUnread?: (thread: Thread) => void;
   /** Optional control(s) folded into the leading edge of the unified 44px toolbar. */
   leadingToolbar?: ReactNode;
+  /** Optional banner rendered at the top of the reader scroll region below the 44px toolbar. */
+  topBanner?: ReactNode;
   /** Optional moment-of-action privacy indicator shown inside the AI category chip. */
   aiPrivacyBadge?: PrivacyBadge | null;
   /** Whether this thread is quarantined in Spam (shows Not Spam action & blocks remote images). */
@@ -256,6 +258,7 @@ export function ThreadView({
   onToggleStar,
   onToggleUnread,
   leadingToolbar,
+  topBanner,
   aiPrivacyBadge,
   isSpam = false,
   loadRemoteImagesByDefault = true,
@@ -1066,7 +1069,7 @@ export function ThreadView({
                 }
               >
                 <Icon name={allExpanded ? "chevronDown" : "chevronRight"} />
-                <span>{allExpanded ? "Collapse older" : `Expand all (${messages.length})`}</span>
+                <span className="toolbar-secondary-label">{allExpanded ? "Collapse older" : `Expand all (${messages.length})`}</span>
               </button>
             )}
             {onPopout && (
@@ -1093,6 +1096,7 @@ export function ThreadView({
           data-fast-enter={fastEnter ? "true" : undefined}
           key={threadId}
         >
+          {topBanner}
           {isSpam && (
             <div className="reader-preview-notice" role="status" data-testid="spam-quarantine-banner">
               <span className="reader-preview-copy">
@@ -1156,6 +1160,7 @@ export function ThreadView({
               <h1 className="thread-subject-title">
                 {activeThread.subject || "(No subject)"}
               </h1>
+              <div className="thread-subject-badges">
               {(category || activeThread.category_id || isSpamThread) && (
                 <div className="thread-ai-pill" title={aiPillTitle}>
                   <span
@@ -1218,6 +1223,7 @@ export function ThreadView({
                   <span>{summaryLoading ? "Summarizing…" : summaryOpen && summaryData ? "Hide summary" : "Summarize"}</span>
                 </button>
               )}
+              </div>
             </div>
 
             {unsubConfirmOpen && unsubscribeInfo && onUnsubscribe && (
@@ -1378,6 +1384,10 @@ export function ThreadView({
                     className={`message-card ${isExpanded ? "expanded" : "collapsed"}`}
                     data-message-id={message.id}
                     onFocusCapture={() => setActiveMessageId(message.id)}
+                    onClick={!isExpanded ? (event) => {
+                      if ((event.target as HTMLElement).closest("button, a, input")) return;
+                      toggleMessage(message.id);
+                    } : undefined}
                   >
                     <div className="msg-head-row">
                       <button

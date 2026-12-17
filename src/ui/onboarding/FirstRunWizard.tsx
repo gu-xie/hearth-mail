@@ -1485,7 +1485,7 @@ function ClassifierStep({
                 </button>
               </div>
               {cloudMissingKey && (
-                <div role="status" className="hearth-wizard-inline-note">
+                <div role="status" className="hearth-wizard-inline-note is-warn">
                   Enter your own {cloudProviderName} API key above to activate Cloud AI, or select{" "}
                   {onThisDeviceLabel()} / Local Network.
                 </div>
@@ -1900,7 +1900,7 @@ function GeneralStep({
                 </button>
               </div>
               {cloudDraftMissingKey && (
-                <div role="status" className="hearth-wizard-inline-note">
+                <div role="status" className="hearth-wizard-inline-note is-warn">
                   Enter your own {cloudProviderName} API key above to activate cloud drafting, or
                   select Local / LAN Server or Off.
                 </div>

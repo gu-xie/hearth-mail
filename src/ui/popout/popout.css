@@ -227,14 +227,18 @@
   background: transparent;
 }
 
-.popout-body > .ai-draft-card {
-  flex: 1;
-  min-height: 0;
-  margin: 0;
+.popout-body > .ai-draft-card,
+:root .popout-body > .hearth-compose-root.ai-draft-card:focus-within {
   border: none;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
+}
+
+.popout-body > .ai-draft-card {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
   animation: none;
   display: flex;
   flex-direction: column;
@@ -257,6 +261,24 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+.popout-body > .ai-draft-card .rich-text-editor-root,
+.popout-body > .hearth-compose-root.overlay .compose-modal .rich-text-editor-root {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.popout-body > .ai-draft-card .rich-text-editor-surface,
+.popout-body > .hearth-compose-root.overlay .compose-modal .rich-text-editor-surface {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.popout-body > .ai-draft-card .rich-text-editor-content,
+.popout-body > .hearth-compose-root.overlay .compose-modal .rich-text-editor-content {
+  flex: 1 1 auto;
 }
 
 .popout-body > .ai-draft-card .ghost-editor-wrap {
@@ -306,6 +328,10 @@
 /* Redundant in standalone popout: title lives in .popout-titlebar */
 .popout-body > .hearth-compose-root.overlay .compose-modal .modal-header {
   display: none;
+}
+
+.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-footer {
+  border-radius: 0;
 }
 
 .popout-body > .hearth-compose-root.overlay .compose-modal > .compose-fieldset {

@@ -24,6 +24,7 @@ import { formatAttachmentSize } from "../shared/AttachmentPreviewLightbox";
 import { deviceNoun, enterKeyLabel, savedOnDeviceLabel } from "../shared/platform";
 import { Icon, type IconName } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { startWindowDragOnMouseDown, toggleWindowMaximizeOnDoubleClick } from "../shared/windowDrag";
 import { isEditableEventTarget, isModalOrPopoverTarget } from "./useInboxShortcuts";
 import "./drafts.css";
 
@@ -1040,7 +1041,12 @@ export function DraftsView({
   return (
     <div className="drafts-view" data-testid="drafts-view">
       <section className="drafts-list-pane" aria-label="Drafts list pane">
-        <div className="drafts-pane-head">
+        <div
+          className="drafts-pane-head"
+          data-tauri-drag-region
+          onMouseDown={startWindowDragOnMouseDown}
+          onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+        >
           {leadingToolbar}
           <span className="drafts-pane-title list-title">Drafts</span>
           <span
@@ -1153,6 +1159,13 @@ export function DraftsView({
       </section>
 
       <section className="drafts-preview-pane" aria-label="Draft preview">
+        <div
+          className="drafts-preview-topbar topbar-shell"
+          data-tauri-drag-region
+          onMouseDown={startWindowDragOnMouseDown}
+          onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+        />
+        <div className="drafts-preview-scroll">
         {(newAccountNotices.length > 0 || authErrorNotices.length > 0) && (
           <div className="drafts-sync-notices">
             {newAccountNotices.map((acct) => (
@@ -1534,6 +1547,7 @@ export function DraftsView({
             </div>
           </div>
         )}
+        </div>
       </section>
     </div>
   );

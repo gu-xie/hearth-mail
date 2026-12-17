@@ -196,7 +196,7 @@ export function StorageRecoveryScreen({
               </button>
               <button
                 type="button"
-                className="hearth-btn danger hearth-storage-confirm-btn"
+                className="hearth-btn-danger"
                 data-testid="storage-recovery-confirm"
                 disabled={busy}
                 onClick={() => void handleConfirmReset()}

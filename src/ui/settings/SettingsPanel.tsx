@@ -521,7 +521,7 @@ export function SettingsPanel({
   type TabItem = {
     id: NormalizedSettingsTabId;
     label: string;
-    icon: "mail" | "layers" | "send" | "sparkle" | "settings" | "sun" | "lock" | "server" | "sync";
+    icon: "mail" | "layers" | "users" | "send" | "sparkle" | "bell" | "settings" | "sun" | "lock" | "server" | "sync";
     meta: string;
   };
 
@@ -547,7 +547,7 @@ export function SettingsPanel({
         {
           id: "contacts",
           label: "Contacts",
-          icon: "layers",
+          icon: "users",
           meta: "Local",
         },
         {
@@ -568,7 +568,7 @@ export function SettingsPanel({
         {
           id: "notifications",
           label: "Notifications",
-          icon: "settings",
+          icon: "bell",
           meta: config.notifications.enabled ? "On" : "Off",
         },
         {

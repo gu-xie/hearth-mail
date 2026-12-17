@@ -1103,7 +1103,7 @@ function buildGhostHintElement(): HTMLSpanElement {
   hint.setAttribute("contenteditable", "false");
 
   const tabKbd = document.createElement("kbd");
-  tabKbd.className = "hearth-kbd";
+  tabKbd.className = "kbd";
   tabKbd.textContent = "Tab";
   hint.appendChild(tabKbd);
   hint.appendChild(document.createTextNode(" accept "));
@@ -1115,7 +1115,7 @@ function buildGhostHintElement(): HTMLSpanElement {
   hint.appendChild(document.createTextNode(" "));
 
   const escKbd = document.createElement("kbd");
-  escKbd.className = "hearth-kbd";
+  escKbd.className = "kbd";
   escKbd.textContent = "Esc";
   hint.appendChild(escKbd);
   hint.appendChild(document.createTextNode(" dismiss"));

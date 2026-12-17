@@ -283,7 +283,7 @@ export function ImapAccountForm({
               <label className="hearth-wizard-field">
                 <span className="hearth-config-field-label">Security</span>
                 <select
-                  className="hearth-input"
+                  className="hearth-select"
                   aria-label="IMAP TLS mode"
                   disabled={busy}
                   value={values.imapTlsMode}
@@ -333,7 +333,7 @@ export function ImapAccountForm({
               <label className="hearth-wizard-field">
                 <span className="hearth-config-field-label">Security</span>
                 <select
-                  className="hearth-input"
+                  className="hearth-select"
                   aria-label="SMTP TLS mode"
                   disabled={busy}
                   value={values.smtpTlsMode}

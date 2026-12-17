@@ -120,6 +120,11 @@ del.diff-del {
   padding: var(--space-0-5) var(--space-1-5);
 }
 
+.diff-block-ins .diff-ins {
+  background: transparent;
+  padding: 0;
+}
+
 .diff-streaming-caret {
   display: inline-block;
   width: 2px;
@@ -142,8 +147,8 @@ del.diff-del {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-3);
-  min-height: 28px;
-  padding: var(--space-0-5) var(--space-3) var(--space-1-5);
+  min-height: 44px;
+  padding: var(--space-1) var(--space-3);
   font-size: var(--text-md);
   color: var(--text-muted);
 }
@@ -195,24 +200,25 @@ del.diff-del {
 /* ---------- Selection toolbar docked under editor body (AC 5, 6, 36) ---------- */
 .selection-toolbar-dock {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  padding: var(--space-0-5) var(--space-3) var(--space-1-5);
-  min-height: 36px;
+  padding: var(--space-0-5) var(--space-3) var(--space-1);
+  min-height: 44px;
 }
 
 .selection-toolbar {
   display: inline-flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: var(--space-0-5);
   padding: var(--space-1);
   border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: var(--hairline) solid var(--border-hairline);
+  background: var(--surface-overlay);
+  backdrop-filter: var(--surface-overlay-backdrop);
+  -webkit-backdrop-filter: var(--surface-overlay-backdrop);
+  border: var(--hairline) solid var(--border-strong);
   box-shadow: var(--shadow-popover), var(--specular-top);
-  white-space: nowrap;
   max-width: 100%;
-  overflow-x: auto;
   animation: editorPop var(--dur-fast) var(--ease-out) both;
 }
 
@@ -224,7 +230,7 @@ del.diff-del {
   min-width: 28px;
   height: 28px;
   padding: 0 var(--space-1-5);
-  border: 0;
+  border: var(--hairline) solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
@@ -232,6 +238,7 @@ del.diff-del {
   font-weight: 500;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
 
@@ -241,8 +248,9 @@ del.diff-del {
 }
 
 .selection-toolbar-btn.is-active {
-  background: var(--bg-surface-active);
-  color: var(--text-primary);
+  background: var(--accent-soft);
+  border-color: var(--accent-outline);
+  color: var(--accent-text);
 }
 
 .selection-toolbar-btn.is-ai {
@@ -251,12 +259,12 @@ del.diff-del {
 }
 
 .selection-toolbar-btn:disabled {
-  opacity: 0.45;
+  color: var(--fg-disabled);
   cursor: not-allowed;
 }
 
 .selection-toolbar-btn:focus-visible {
-  outline: none;
+  outline: 1px solid transparent;
   box-shadow: var(--focus-ring);
 }
 
@@ -401,8 +409,9 @@ del.diff-del {
 
 .ask-ai-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1-5) var(--space-2);
   padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-2-5);
 }
 
@@ -414,9 +423,10 @@ del.diff-del {
 }
 
 .ask-ai-input {
-  flex: 1;
+  flex: 1 1 160px;
   min-width: 120px;
   height: 28px;
+  padding: 0 var(--space-1-5);
   border: 0;
   background: transparent;
   color: var(--text-primary);
@@ -463,12 +473,14 @@ del.diff-del {
 }
 
 .ask-ai-submit:disabled {
-  opacity: 0.48;
+  background: var(--bg-disabled);
+  color: var(--fg-disabled);
+  border-color: var(--border-strong);
   cursor: not-allowed;
 }
 
 .ask-ai-submit:focus-visible {
-  outline: none;
+  outline: 1px solid transparent;
   box-shadow: var(--focus-ring);
 }
 
@@ -498,12 +510,14 @@ del.diff-del {
 }
 
 .ask-ai-chip:disabled {
-  opacity: 0.48;
+  background: var(--bg-disabled);
+  color: var(--fg-disabled);
+  border-color: var(--border-strong);
   cursor: not-allowed;
 }
 
 .ask-ai-chip:focus-visible {
-  outline: none;
+  outline: 1px solid transparent;
   box-shadow: var(--focus-ring);
 }
 
@@ -521,6 +535,12 @@ del.diff-del {
   font-size: var(--text-md);
   min-width: 0;
   animation: editorPop var(--dur-enter) var(--ease-out) both;
+}
+
+@container (max-width: 560px) {
+  .inline-diff-bar {
+    flex-wrap: wrap;
+  }
 }
 
 .inline-diff-bar.is-pulsing {
@@ -619,7 +639,8 @@ del.diff-del {
 .diff-bar-btn.is-primary {
   background: var(--accent);
   color: var(--text-on-accent);
-  border-color: transparent;
+  border-color: var(--border-specular);
+  box-shadow: var(--specular-top);
 }
 
 .diff-bar-btn.is-primary:hover:not(:disabled) {
@@ -627,13 +648,8 @@ del.diff-del {
   color: var(--text-on-accent);
 }
 
-.diff-bar-btn:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-
 .diff-bar-btn:focus-visible {
-  outline: none;
+  outline: 1px solid transparent;
   box-shadow: var(--focus-ring);
 }
 
@@ -702,7 +718,9 @@ del.diff-del {
 
 /* ---------- Inline images (Compose Phase 2, AC 87, 90, 91, 93–96) ---------- */
 .inl-img-wrapper {
-  display: inline-block;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
   max-width: 100%;
   margin: var(--space-1-5) 0;
   vertical-align: bottom;

@@ -446,7 +446,6 @@
   :root .participant-chip,
   :root .thread-ai-pill,
   :root .thread-summary-badge,
-  :root .thread-summary-reply-chip,
   :root .attachment-type-chip,
   :root .attachment-phase,
   :root .attachment-badge,
@@ -641,6 +640,8 @@
   :root .mail-search-results > .mail-search-row[aria-pressed="true"],
   :root .move-picker-item.active,
   :root .move-picker-item:hover,
+  :root .snooze-picker-option.is-active,
+  :root .snooze-picker-option:hover,
   :root .thread-context-item:hover,
   :root .thread-context-item:focus-visible,
   :root .thread-context-item.is-submenu-open,
@@ -1643,11 +1644,28 @@
     forced-color-adjust: none;
   }
 
-  :root .nav-space-item.active .space-name,
   :root .space-topbar-tag {
     color: CanvasText !important;
     border-color: CanvasText !important;
     background-color: Canvas !important;
+  }
+
+  :root .snooze-picker-btn,
+  :root .snooze-picker-close,
+  :root .snooze-picker-custom-toggle,
+  :root .thread-summary-reply-chip,
+  :root .hearth-btn-danger {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border: 1px solid ButtonBorder !important;
+    forced-color-adjust: none;
+  }
+
+  :root .snooze-picker-btn.is-primary {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    forced-color-adjust: none;
   }
 
   :root .spaces-color-chip {

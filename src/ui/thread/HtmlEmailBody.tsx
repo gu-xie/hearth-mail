@@ -731,8 +731,12 @@ export function HtmlEmailBody({
         darkResultRef.current = null;
         setDarkResult(null);
         setMeasured(false);
-        currentHeightRef.current = LOADING_MIN_HEIGHT;
-        setHeight(LOADING_MIN_HEIGHT);
+        const preservedHeight =
+          currentHeightRef.current > LOADING_MIN_HEIGHT
+            ? currentHeightRef.current
+            : LOADING_MIN_HEIGHT;
+        currentHeightRef.current = preservedHeight;
+        setHeight(preservedHeight);
       }
     }
 

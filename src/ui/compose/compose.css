@@ -242,14 +242,20 @@
   height: 40px;
   min-height: 40px;
   flex-shrink: 0;
-  padding: 0 var(--space-2) 0 var(--space-3);
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  padding: 0 var(--space-2) 0 var(--space-4);
+  border-radius: calc(var(--radius-lg) - var(--hairline)) calc(var(--radius-lg) - var(--hairline)) 0 0;
   border-bottom: var(--hairline) solid var(--border-hairline);
   background: var(--bg-surface);
   box-shadow: var(--specular-top);
   display: flex;
   align-items: center;
   gap: var(--space-2);
+}
+
+.ai-draft-card > :first-child {
+  border-top-left-radius: calc(var(--radius-lg) - var(--hairline));
+  border-top-right-radius: calc(var(--radius-lg) - var(--hairline));
+  border-top: 0;
 }
 
 .reply-draft-header-left {
@@ -606,7 +612,8 @@
 .format-link-popover {
   padding: var(--space-2) var(--space-3);
   border-top: var(--hairline) solid var(--border-hairline);
-  background: var(--bg-elevated);
+  border-bottom: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
   display: flex;
   flex-direction: column;
   gap: var(--space-1-5);
@@ -973,23 +980,6 @@
   pointer-events: none;
 }
 
-.ghost-editor-text {
-  color: var(--text-muted);
-  opacity: 0.74;
-  pointer-events: none;
-  user-select: none;
-  animation: hearthGhostReveal var(--dur-travel) var(--ease-out) both;
-}
-
-@keyframes hearthGhostReveal {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 0.74;
-  }
-}
-
 .ghost-editor-text.is-inline-block {
   border-bottom: var(--hairline) dashed var(--border-hairline);
 }
@@ -1020,12 +1010,18 @@
   z-index: 4;
   min-height: 46px;
   padding: var(--space-1-5) var(--space-2-5) var(--space-1-5) var(--space-3);
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  border-radius: 0 0 calc(var(--radius-lg) - var(--hairline)) calc(var(--radius-lg) - var(--hairline));
   border-top: var(--hairline) solid var(--border-hairline);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
   background: var(--bg-elevated);
+}
+
+/* Inline ReplyDraftCard lives inside .reader-scroll; keep footer anchored cleanly at card bottom */
+.ai-draft-card .ai-draft-footer {
+  position: static;
 }
 
 .composer-footer-tools {
@@ -1045,7 +1041,7 @@
 }
 
 .composer-footer-icon-btn:disabled {
-  opacity: 0.48;
+  color: var(--fg-disabled);
   cursor: not-allowed;
 }
 
@@ -1086,16 +1082,23 @@
 
 .send-split-group .btn-send-explicit:not(:last-child) {
   border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  border-right: 0;
+}
+
+.send-split-group > button:focus-visible {
+  position: relative;
+  z-index: 1;
 }
 
 .btn-send-more {
   height: 28px;
   padding: 0 var(--space-1-5);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  border: var(--hairline) solid var(--border-specular);
+  border: var(--hairline) solid var(--send-border);
   border-left: var(--hairline) solid var(--kbd-raised-border);
   background: var(--send-bg);
   color: var(--send-fg);
+  box-shadow: var(--specular-top);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1112,6 +1115,7 @@
   color: var(--fg-disabled);
   border-color: var(--border-strong);
   border-left-color: var(--border-hairline);
+  box-shadow: none;
   cursor: not-allowed;
 }
 
@@ -1119,8 +1123,12 @@
 .recipient-row-toggle:focus-visible,
 .composer-footer-icon-btn:focus-visible,
 .composer-discard-btn:focus-visible {
-  outline: none;
+  outline: 1px solid transparent;
   box-shadow: var(--focus-ring);
+}
+
+.send-safety-actions .btn-send-explicit {
+  height: 28px;
 }
 
 .ai-draft-status-bar {
@@ -1299,7 +1307,7 @@
   min-height: 40px;
   flex-shrink: 0;
   box-sizing: border-box;
-  padding: 0 var(--space-2) 0 var(--space-3-5, var(--space-4));
+  padding: 0 var(--space-2) 0 var(--space-4);
   background: var(--bg-surface);
   border-bottom: var(--hairline) solid var(--border-hairline);
   box-shadow: var(--specular-top);
@@ -1346,7 +1354,7 @@
   align-items: center;
   gap: var(--space-0-5);
   flex-shrink: 0;
-  padding-top: var(--space-0-5);
+  min-height: 24px;
 }
 
 .recipient-row-toggle {
@@ -1369,7 +1377,7 @@
 }
 
 .recipient-row-toggle:disabled {
-  opacity: 0.45;
+  color: var(--fg-disabled);
   cursor: not-allowed;
 }
 
@@ -1429,6 +1437,31 @@
   font-weight: 500;
 }
 
+.form-select-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.form-select-wrap > select.form-input {
+  width: 100%;
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: var(--space-5);
+  cursor: pointer;
+}
+
+.form-select-chevron {
+  position: absolute;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
 /* Recipient Autocomplete & Chips (Obsidian Precision Dark & Light) */
 .form-row-recipients {
   position: relative;
@@ -1436,7 +1469,9 @@
 }
 
 .form-row-recipients .form-label {
-  padding-top: var(--space-0-5);
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
 }
 
 .recipient-field {
@@ -1507,6 +1542,7 @@
 
 .recipient-chip-label {
   border: none;
+  border-radius: var(--radius-pill) 0 0 var(--radius-pill);
   background: transparent;
   color: inherit;
   height: 100%;
@@ -1623,7 +1659,6 @@
 .recipient-suggestion-row.is-active {
   background: var(--accent-soft);
   border-color: var(--accent-outline);
-  box-shadow: var(--shadow-selected-row);
 }
 
 .recipient-suggestion-main {
@@ -1704,7 +1739,10 @@
   background: var(--red-soft);
   border-color: var(--red-outline);
   color: var(--red);
-  outline: none;
+  outline: 1px solid transparent;
+}
+.recipient-suggestion-forget:focus-visible {
+  box-shadow: var(--focus-ring);
 }
 
 /* Standalone ComposeView Shell */
@@ -1944,7 +1982,7 @@
 }
 
 .attach-chip-action:focus-visible {
-  outline: none;
+  outline: 1px solid transparent;
   border-color: var(--accent-outline);
   box-shadow: var(--focus-ring);
 }
@@ -1984,7 +2022,7 @@
 
 .drop-overlay {
   position: absolute;
-  inset: 6px;
+  inset: var(--space-1-5);
   z-index: 30;
   display: flex;
   align-items: center;
@@ -2148,7 +2186,7 @@
 }
 
 .send-later-picker {
-  width: 300px;
+  width: 332px;
   padding: var(--space-3);
   display: flex;
   flex-direction: column;
@@ -2178,7 +2216,7 @@
 }
 
 .send-later-picker-time {
-  flex: 0 0 112px;
+  flex: 0 0 132px;
 }
 
 .send-later-picker-label {
@@ -2188,11 +2226,14 @@
 }
 
 .send-later-picker-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   height: 28px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-sm);
   border: var(--hairline) solid var(--border-strong);
-  background: var(--bg-surface);
+  background: var(--bg-input);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--text-md);
@@ -2200,8 +2241,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.send-later-picker-input::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.78;
+}
+
 .send-later-picker-input:focus-visible {
-  outline: none;
+  outline: 1px solid transparent;
   border-color: var(--accent-outline);
   box-shadow: var(--focus-ring);
 }
@@ -2330,7 +2376,7 @@
 }
 
 .draft-sync-disclosure-list {
-  margin: 0 0 var(--space-3-5, var(--space-3));
+  margin: 0 0 var(--space-3);
   padding: var(--space-2-5) var(--space-3) var(--space-2-5) var(--space-7);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
@@ -2381,7 +2427,7 @@
   width: 34px;
   height: 19px;
   border-radius: var(--radius-pill);
-  background: var(--bg-surface-hover);
+  background: var(--switch-track-off);
   border: var(--hairline) solid var(--border-strong);
   cursor: pointer;
   padding: 0;
@@ -2391,8 +2437,8 @@
 }
 
 .draft-sync-switch.on {
-  background: var(--send-bg);
-  border-color: var(--send-bg);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .draft-sync-switch:focus-visible {
@@ -2402,7 +2448,7 @@
 
 .draft-sync-switch:disabled {
   background: var(--bg-disabled);
-  border-color: var(--border-hairline);
+  border-color: var(--border-strong);
   cursor: not-allowed;
 }
 
@@ -2415,7 +2461,7 @@
   height: 13px;
   border-radius: var(--radius-round);
   background: var(--switch-thumb);
-  box-shadow: var(--specular-top);
+  box-shadow: var(--switch-thumb-shadow);
   transition: transform var(--dur-travel) var(--ease-spring);
 }
 
