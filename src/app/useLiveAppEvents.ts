@@ -25,6 +25,7 @@ import {
   classifySyncError,
   computeRetryAtMs,
   isSyncErrorKind,
+  mergeSyncIssue,
   type AccountSyncIssue,
   type QuitWithQueuedMode,
 } from "../ui/inbox";
@@ -444,19 +445,33 @@ export function useLiveAppEvents({
         setSyncProgress(next);
         if (!manualSync.current) setIsSyncing(Object.keys(next).length > 0);
         if (isRateLimitedPhase) {
+          const nowMs = Date.now();
           const retryAtMs = computeRetryAtMs(
             payload.retry_at,
             payload.retry_after_secs,
+            nowMs,
           );
           setSyncFailures((prev) => ({
             ...prev,
-            [payload.account_id]: {
-              kind: "rate_limited",
-              retryAfterSecs: payload.retry_after_secs ?? null,
-              retryAtMs,
-              message: payload.error ?? null,
-            },
+            [payload.account_id]: mergeSyncIssue(
+              prev[payload.account_id],
+              {
+                kind: "rate_limited",
+                retryAfterSecs: payload.retry_after_secs ?? null,
+                retryAtMs,
+                message: payload.error ?? null,
+              },
+              nowMs,
+            ),
           }));
+        } else if (!payload.done && payload.phase === "syncing" && payload.processed > 0) {
+          // Forward progress clears any prior rate-limit stall timer for this account.
+          setSyncFailures((prev) => {
+            if (prev[payload.account_id]?.kind !== "rate_limited") return prev;
+            const copy = { ...prev };
+            delete copy[payload.account_id];
+            return copy;
+          });
         } else if (payload.done) {
           const failed = payload.phase === "failed";
           if (failed) {
@@ -474,19 +489,25 @@ export function useLiveAppEvents({
                       retryAfterSecs: payload.retry_after_secs ?? null,
                       message: "",
                     };
+            const nowMs = Date.now();
             const retryAtMs = computeRetryAtMs(
               payload.retry_at,
               payload.retry_after_secs ?? classified.retryAfterSecs,
+              nowMs,
             );
             setSyncFailures((prev) => ({
               ...prev,
-              [payload.account_id]: {
-                kind: classified.kind,
-                retryAfterSecs: payload.retry_after_secs ?? classified.retryAfterSecs,
-                retryAtMs,
-                message: classified.message || null,
-                reconnectRequired: classified.kind === "auth_dead_token",
-              },
+              [payload.account_id]: mergeSyncIssue(
+                prev[payload.account_id],
+                {
+                  kind: classified.kind,
+                  retryAfterSecs: payload.retry_after_secs ?? classified.retryAfterSecs,
+                  retryAtMs,
+                  message: classified.message || null,
+                  reconnectRequired: classified.kind === "auth_dead_token",
+                },
+                nowMs,
+              ),
             }));
           } else {
             setSyncFailures((prev) => {
@@ -744,16 +765,21 @@ export function useLiveAppEvents({
             return refreshInboxData();
           })
           .catch((err) => {
+            const nowMs = Date.now();
             const classified = classifySyncError(err);
             setSyncFailures((prev) => ({
               ...prev,
-              [accountId]: {
-                kind: classified.kind,
-                retryAfterSecs: classified.retryAfterSecs,
-                retryAtMs: computeRetryAtMs(null, classified.retryAfterSecs),
-                message: classified.message || null,
-                reconnectRequired: classified.kind === "auth_dead_token",
-              },
+              [accountId]: mergeSyncIssue(
+                prev[accountId],
+                {
+                  kind: classified.kind,
+                  retryAfterSecs: classified.retryAfterSecs,
+                  retryAtMs: computeRetryAtMs(null, classified.retryAfterSecs, nowMs),
+                  message: classified.message || null,
+                  reconnectRequired: classified.kind === "auth_dead_token",
+                },
+                nowMs,
+              ),
             }));
             const next = { ...syncProgressRef.current };
             delete next[accountId];

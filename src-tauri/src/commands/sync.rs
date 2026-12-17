@@ -426,9 +426,22 @@ async fn sync_account(
                     });
                     Ok(())
                 };
+                let mut on_checkpoint =
+                    |cursor: &str, deleted: &[String]| -> hearth_core::Result<()> {
+                        if !deleted.is_empty() {
+                            storage::upsert_fetched_threads(&state.db, &[], deleted)?;
+                        }
+                        storage::update_account_sync(
+                            &state.db,
+                            &account.id,
+                            Some(cursor),
+                            Utc::now(),
+                        )?;
+                        Ok(())
+                    };
                 let mut details = state
                     .gmail_provider
-                    .sync_progressive(account, &mut on_batch)
+                    .sync_progressive_with_checkpoint(account, &mut on_batch, &mut on_checkpoint)
                     .await?;
                 if !details.deleted_thread_ids.is_empty() {
                     storage::upsert_fetched_threads(&state.db, &[], &details.deleted_thread_ids)?;

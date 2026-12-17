@@ -146,7 +146,7 @@ describe("classifySyncError", () => {
 });
 
 describe("Sync quota, dead-token Reconnect, and write-back status UI", () => {
-  it("shows live 'Rate limited, retrying in N s' countdown without Reconnect or timeout copy", async () => {
+  it("hides transient rate limits and only shows a calm notice after a sustained 3-minute stall without progress", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
     await act(async () => {
@@ -156,7 +156,7 @@ describe("Sync quota, dead-token Reconnect, and write-back status UI", () => {
     const payload: SyncProgressEvent = {
       account_id: GMAIL_ACCOUNT.id,
       phase: "rate_limited",
-      processed: 5,
+      processed: 0,
       total: 100,
       done: false,
       updated_at: "2026-12-15T12:00:00Z",
@@ -169,15 +169,85 @@ describe("Sync quota, dead-token Reconnect, and write-back status UI", () => {
       emitEvent(HEARTH_EVENTS.SYNC_PROGRESS, payload);
     });
 
-    expect(document.body.textContent).toContain("Alex Synthetic: Rate limited, retrying in 12 s");
+    // Transient rate limits stay invisible in the Inbox banner (no scary jargon or Reconnect).
+    expect(document.body.textContent).not.toContain("Rate limited");
+    expect(document.body.textContent).not.toContain("Gmail is busy");
     expect(document.body.textContent).not.toContain("Sync failed");
-    expect(document.body.textContent).not.toContain("didn't answer");
     expect(document.querySelector(`[data-testid="inbox-reconnect-btn-${GMAIL_ACCOUNT.id}"]`)).toBeNull();
 
+    // Forward progress resets the stall timer before 3 minutes elapse.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
+      await vi.advanceTimersByTimeAsync(120_000);
     });
-    expect(document.body.textContent).toContain("Alex Synthetic: Rate limited, retrying in 9 s");
+    await act(async () => {
+      emitEvent(HEARTH_EVENTS.SYNC_PROGRESS, {
+        account_id: GMAIL_ACCOUNT.id,
+        phase: "syncing",
+        processed: 5,
+        total: 100,
+        done: false,
+        updated_at: "2026-12-15T12:02:00Z",
+      } satisfies SyncProgressEvent);
+    });
+    await act(async () => {
+      emitEvent(HEARTH_EVENTS.SYNC_PROGRESS, {
+        ...payload,
+        updated_at: "2026-12-15T12:02:00Z",
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(document.body.textContent).not.toContain("Gmail is busy");
+
+    // A retry with processed: 0 does NOT reset the stall timer; after 3 minutes the calm notice appears.
+    await act(async () => {
+      emitEvent(HEARTH_EVENTS.SYNC_PROGRESS, {
+        account_id: GMAIL_ACCOUNT.id,
+        phase: "syncing",
+        processed: 0,
+        total: 100,
+        done: false,
+        updated_at: "2026-12-15T12:04:00Z",
+      } satisfies SyncProgressEvent);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+    expect(document.body.textContent).toContain(
+      "Alex Synthetic: Gmail is busy — syncing slowly in the background",
+    );
+    expect(document.querySelector(`[data-testid="inbox-reconnect-btn-${GMAIL_ACCOUNT.id}"]`)).toBeNull();
+
+    // A rate-limit failure classified from error text (without explicit error_kind) also uses the stall timer.
+    await act(async () => {
+      emitEvent(HEARTH_EVENTS.SYNC_PROGRESS, {
+        account_id: GMAIL_ACCOUNT.id,
+        phase: "complete",
+        processed: 1,
+        done: true,
+        updated_at: "2026-12-15T12:05:05Z",
+      } satisfies SyncProgressEvent);
+    });
+    expect(document.body.textContent).not.toContain("Gmail is busy");
+
+    await act(async () => {
+      emitEvent(HEARTH_EVENTS.SYNC_PROGRESS, {
+        account_id: GMAIL_ACCOUNT.id,
+        phase: "failed",
+        processed: 0,
+        done: true,
+        updated_at: "2026-12-15T12:05:06Z",
+        error: "HTTP 429 Too Many Requests",
+      } satisfies SyncProgressEvent);
+    });
+    expect(document.body.textContent).not.toContain("Gmail is busy");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(181_000);
+    });
+    expect(document.body.textContent).toContain(
+      "Alex Synthetic: Gmail is busy — syncing slowly in the background",
+    );
   });
 
   it("shows Reconnect button for dead-token Gmail errors, launches Hearth Google sign-in #103 in place, and preserves local mail", async () => {
