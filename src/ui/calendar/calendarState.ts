@@ -92,6 +92,427 @@ export function eventOccursOnLocalDay(ev: CalendarEvent, day: Date): boolean {
   return isSameLocalDay(new Date(ev.start_at), day);
 }
 
+const DAY_MS = 86_400_000;
+const MAX_RRULE_OCCURRENCES = 2000;
+const MAX_RRULE_SCAN_DAYS = 4000;
+const WEEKDAY_MAP: Record<string, number> = {
+  SU: 0,
+  MO: 1,
+  TU: 2,
+  WE: 3,
+  TH: 4,
+  FR: 5,
+  SA: 6,
+};
+
+interface ZonedDateParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+}
+
+function getZonedDateParts(date: Date, timeZone: string): ZonedDateParts | null {
+  try {
+    const fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    const parts = fmt.formatToParts(date);
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? NaN);
+    const year = get("year");
+    const month = get("month");
+    const day = get("day");
+    const rawHour = get("hour");
+    const hour = rawHour === 24 ? 0 : rawHour;
+    const minute = get("minute");
+    const second = get("second");
+    if ([year, month, day, hour, minute, second].some(Number.isNaN)) return null;
+    return { year, month, day, hour, minute, second };
+  } catch {
+    return null;
+  }
+}
+
+function zonedPartsToUtcMs(p: ZonedDateParts, timeZone: string | null): number {
+  if (!timeZone) {
+    return new Date(p.year, p.month - 1, p.day, p.hour, p.minute, p.second).getTime();
+  }
+  const targetUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  let guess = targetUtc;
+  for (let i = 0; i < 2; i++) {
+    const cur = getZonedDateParts(new Date(guess), timeZone);
+    if (!cur) {
+      return new Date(p.year, p.month - 1, p.day, p.hour, p.minute, p.second).getTime();
+    }
+    const curUtc = Date.UTC(cur.year, cur.month - 1, cur.day, cur.hour, cur.minute, cur.second);
+    const diff = targetUtc - curUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+function formatYmdCompact(year: number, month: number, day: number): string {
+  return `${String(year).padStart(4, "0")}${String(month).padStart(2, "0")}${String(day).padStart(2, "0")}`;
+}
+
+function parseRruleUntilMs(raw: string): number | null {
+  const s = raw.trim().toUpperCase();
+  const dtMatch = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$/.exec(s);
+  if (dtMatch) {
+    const [, y, m, d, hh, mm, ss, z] = dtMatch;
+    return z
+      ? Date.UTC(+y, +m - 1, +d, +hh, +mm, +ss)
+      : new Date(+y, +m - 1, +d, +hh, +mm, +ss).getTime();
+  }
+  const dMatch = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+  if (dMatch) {
+    const [, y, m, d] = dMatch;
+    return Date.UTC(+y, +m - 1, +d, 23, 59, 59, 999);
+  }
+  return null;
+}
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function utcWeekday(year: number, month: number, day: number): number {
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+}
+
+interface ParsedByDay {
+  weekday: number;
+  ordinal: number | null;
+}
+
+function parseByDay(raw: string): ParsedByDay[] {
+  const out: ParsedByDay[] = [];
+  for (const token of raw.split(",")) {
+    const m = /^([+-]?\d+)?(SU|MO|TU|WE|TH|FR|SA)$/i.exec(token.trim());
+    if (!m) continue;
+    const weekday = WEEKDAY_MAP[m[2].toUpperCase()];
+    const ordinal = m[1] ? Number(m[1]) : null;
+    if (ordinal !== null && (Number.isNaN(ordinal) || ordinal === 0)) continue;
+    out.push({ weekday, ordinal });
+  }
+  return out;
+}
+
+/**
+ * Expands RFC 5545 recurring events (`ev.rrule`) into concrete occurrence copies
+ * falling within `[rangeStart, rangeEnd]`. Non-recurring events are passed through
+ * unchanged. Expanded copies keep the master's `id` so selecting/editing opens the
+ * underlying record cleanly; callers should key rendered nodes by `id + start_at`.
+ */
+export function expandEventsForRange(
+  events: readonly CalendarEvent[],
+  rangeStart: Date,
+  rangeEnd: Date,
+): CalendarEvent[] {
+  const rangeStartMs = rangeStart.getTime();
+  const rangeEndMs = rangeEnd.getTime();
+  if (Number.isNaN(rangeStartMs) || Number.isNaN(rangeEndMs) || rangeEndMs < rangeStartMs) {
+    return [...events];
+  }
+
+  // Index non-recurring exception rows by (calendar_id, uid) so modified instances
+  // suppress their original slot when expanding the master series.
+  const exceptionsBySeries = new Map<string, CalendarEvent[]>();
+  for (const ev of events) {
+    if (!ev.rrule && ev.uid) {
+      const key = `${ev.calendar_id}\0${ev.uid}`;
+      const list = exceptionsBySeries.get(key);
+      if (list) list.push(ev);
+      else exceptionsBySeries.set(key, [ev]);
+    }
+  }
+
+  const result: CalendarEvent[] = [];
+  for (const ev of events) {
+    const rawRrule = ev.rrule?.trim();
+    if (!rawRrule || ev.status === "cancelled") {
+      if (ev.status !== "cancelled") result.push(ev);
+      continue;
+    }
+
+    const startDate = new Date(ev.start_at);
+    const endDate = new Date(ev.end_at);
+    const startMs = startDate.getTime();
+    if (Number.isNaN(startMs)) continue;
+    const rawDuration = endDate.getTime() - startMs;
+    const durationMs =
+      !Number.isNaN(rawDuration) && rawDuration > 0
+        ? rawDuration
+        : ev.is_all_day
+          ? DAY_MS
+          : 30 * 60_000;
+
+    if (startMs > rangeEndMs) continue;
+
+    const cleaned = rawRrule.replace(/^RRULE:/i, "");
+    const ruleMap = new Map<string, string>();
+    for (const part of cleaned.split(";")) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      ruleMap.set(part.slice(0, eq).trim().toUpperCase(), part.slice(eq + 1).trim());
+    }
+
+    const freq = ruleMap.get("FREQ")?.toUpperCase();
+    if (freq !== "DAILY" && freq !== "WEEKLY" && freq !== "MONTHLY" && freq !== "YEARLY") {
+      result.push(ev);
+      continue;
+    }
+
+    const intervalRaw = Number(ruleMap.get("INTERVAL") ?? "1");
+    const interval = Number.isFinite(intervalRaw) && intervalRaw >= 1 ? Math.floor(intervalRaw) : 1;
+    const countRaw = ruleMap.has("COUNT") ? Number(ruleMap.get("COUNT")) : null;
+    const count =
+      countRaw !== null && Number.isFinite(countRaw) && countRaw >= 1
+        ? Math.min(Math.floor(countRaw), MAX_RRULE_OCCURRENCES)
+        : null;
+    const untilMs = ruleMap.has("UNTIL") ? parseRruleUntilMs(ruleMap.get("UNTIL")!) : null;
+    if (untilMs !== null && untilMs + durationMs < rangeStartMs) continue;
+
+    const byDay = ruleMap.has("BYDAY") ? parseByDay(ruleMap.get("BYDAY")!) : [];
+    const byMonthDay = ruleMap.has("BYMONTHDAY")
+      ? ruleMap
+          .get("BYMONTHDAY")!
+          .split(",")
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isFinite(n) && n !== 0)
+      : [];
+
+    const validTz =
+      !ev.is_all_day && ev.timezone?.trim() && getZonedDateParts(startDate, ev.timezone.trim())
+        ? ev.timezone.trim()
+        : null;
+    const baseParts: ZonedDateParts = ev.is_all_day
+      ? {
+          year: startDate.getUTCFullYear(),
+          month: startDate.getUTCMonth() + 1,
+          day: startDate.getUTCDate(),
+          hour: 0,
+          minute: 0,
+          second: 0,
+        }
+      : validTz
+        ? getZonedDateParts(startDate, validTz)!
+        : {
+            year: startDate.getFullYear(),
+            month: startDate.getMonth() + 1,
+            day: startDate.getDate(),
+            hour: startDate.getHours(),
+            minute: startDate.getMinutes(),
+            second: startDate.getSeconds(),
+          };
+
+    // Build set of suppressed original dates (YYYYMMDD in the event's base timezone).
+    const suppressedDates = new Set<string>();
+    const seriesExceptions = exceptionsBySeries.get(`${ev.calendar_id}\0${ev.uid}`);
+    if (seriesExceptions) {
+      for (const exc of seriesExceptions) {
+        const excPid = exc.provider_event_id ?? "";
+        const mPid = ev.provider_event_id ?? "";
+        const suffixMatch =
+          mPid && excPid.startsWith(`${mPid}_`)
+            ? /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z)?/.exec(excPid.slice(mPid.length + 1))
+            : null;
+        if (suffixMatch) {
+          const [, y, m, d, hh, mm, ss] = suffixMatch;
+          if (hh && mm && ss && !ev.is_all_day) {
+            const origDate = new Date(Date.UTC(+y, +m - 1, +d, +hh, +mm, +ss));
+            const zp = validTz ? getZonedDateParts(origDate, validTz) : null;
+            if (zp) {
+              suppressedDates.add(formatYmdCompact(zp.year, zp.month, zp.day));
+            } else {
+              suppressedDates.add(
+                formatYmdCompact(origDate.getFullYear(), origDate.getMonth() + 1, origDate.getDate()),
+              );
+            }
+          } else {
+            suppressedDates.add(`${y}${m}${d}`);
+          }
+        } else {
+          const excStart = new Date(exc.start_at);
+          if (!Number.isNaN(excStart.getTime())) {
+            const zp = ev.is_all_day
+              ? {
+                  year: excStart.getUTCFullYear(),
+                  month: excStart.getUTCMonth() + 1,
+                  day: excStart.getUTCDate(),
+                }
+              : validTz
+                ? getZonedDateParts(excStart, validTz)
+                : {
+                    year: excStart.getFullYear(),
+                    month: excStart.getMonth() + 1,
+                    day: excStart.getDate(),
+                  };
+            if (zp) suppressedDates.add(formatYmdCompact(zp.year, zp.month, zp.day));
+          }
+        }
+      }
+    }
+
+    const effectiveEndMs = untilMs !== null ? Math.min(rangeEndMs, untilMs) : rangeEndMs;
+    const startDayIndex = Math.floor(
+      Date.UTC(baseParts.year, baseParts.month - 1, baseParts.day) / DAY_MS,
+    );
+    const rangeStartDayIndex = Math.floor((rangeStartMs - durationMs - DAY_MS) / DAY_MS);
+    const rangeEndDayIndex = Math.ceil((effectiveEndMs + DAY_MS) / DAY_MS);
+    let emittedCount = 0;
+
+    const pushIfInWindow = (year: number, month: number, day: number): boolean => {
+      const occStartMs = ev.is_all_day
+        ? Date.UTC(year, month - 1, day, 0, 0, 0)
+        : zonedPartsToUtcMs(
+            { year, month, day, hour: baseParts.hour, minute: baseParts.minute, second: baseParts.second },
+            validTz,
+          );
+      if (occStartMs < startMs) return true;
+      if (untilMs !== null && occStartMs > untilMs) return false;
+      emittedCount += 1;
+      if (count !== null && emittedCount > count) return false;
+      if (occStartMs > rangeEndMs) return false;
+      if (occStartMs + durationMs >= rangeStartMs) {
+        const ymd = formatYmdCompact(year, month, day);
+        if (!suppressedDates.has(ymd)) {
+          if (occStartMs === startMs) {
+            result.push(ev);
+          } else {
+            result.push({
+              ...ev,
+              start_at: new Date(occStartMs).toISOString(),
+              end_at: new Date(occStartMs + durationMs).toISOString(),
+            });
+          }
+        }
+      }
+      return count === null || emittedCount < count;
+    };
+
+    if (freq === "DAILY") {
+      let step = 0;
+      if (count === null && rangeStartDayIndex > startDayIndex) {
+        step = Math.floor((rangeStartDayIndex - startDayIndex) / interval);
+      }
+      const allowedWeekdays = byDay.length > 0 ? new Set(byDay.map((b) => b.weekday)) : null;
+      for (let i = 0; i < MAX_RRULE_SCAN_DAYS; i++) {
+        const dIdx = startDayIndex + (step + i) * interval;
+        if (dIdx > rangeEndDayIndex) break;
+        const d = new Date(dIdx * DAY_MS);
+        if (allowedWeekdays && !allowedWeekdays.has(d.getUTCDay())) continue;
+        if (!pushIfInWindow(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate())) break;
+      }
+    } else if (freq === "WEEKLY") {
+      const wkst = WEEKDAY_MAP[ruleMap.get("WKST")?.toUpperCase() ?? "MO"] ?? 1;
+      const startDow = utcWeekday(baseParts.year, baseParts.month, baseParts.day);
+      const offsetToWkst = (startDow - wkst + 7) % 7;
+      const baseWeekStartIdx = startDayIndex - offsetToWkst;
+      const weekdays =
+        byDay.length > 0
+          ? Array.from(new Set(byDay.map((b) => b.weekday))).sort(
+              (a, b) => ((a - wkst + 7) % 7) - ((b - wkst + 7) % 7),
+            )
+          : [startDow];
+
+      let weekStep = 0;
+      if (count === null && rangeStartDayIndex > baseWeekStartIdx + 7) {
+        weekStep = Math.floor((rangeStartDayIndex - baseWeekStartIdx - 7) / (interval * 7));
+      }
+      let keepGoing = true;
+      for (let w = 0; w < 600 && keepGoing; w++) {
+        const weekStartIdx = baseWeekStartIdx + (weekStep + w) * interval * 7;
+        if (weekStartIdx > rangeEndDayIndex) break;
+        for (const wd of weekdays) {
+          const dIdx = weekStartIdx + ((wd - wkst + 7) % 7);
+          if (dIdx > rangeEndDayIndex) {
+            keepGoing = false;
+            break;
+          }
+          const d = new Date(dIdx * DAY_MS);
+          if (!pushIfInWindow(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate())) {
+            keepGoing = false;
+            break;
+          }
+        }
+      }
+    } else if (freq === "MONTHLY") {
+      const rangeStartDate = new Date(rangeStartDayIndex * DAY_MS);
+      const rsYear = rangeStartDate.getUTCFullYear();
+      const rsMonth = rangeStartDate.getUTCMonth() + 1;
+      let monthStep = 0;
+      const totalMonthDiff = (rsYear - baseParts.year) * 12 + (rsMonth - baseParts.month);
+      if (count === null && totalMonthDiff > 1) {
+        monthStep = Math.floor((totalMonthDiff - 1) / interval);
+      }
+      let keepGoing = true;
+      for (let m = 0; m < 240 && keepGoing; m++) {
+        const total = baseParts.year * 12 + (baseParts.month - 1) + (monthStep + m) * interval;
+        const year = Math.floor(total / 12);
+        const month = (total % 12) + 1;
+        const dim = daysInMonth(year, month);
+        const days = new Set<number>();
+        if (byMonthDay.length > 0) {
+          for (const md of byMonthDay) {
+            const resolved = md > 0 ? md : dim + 1 + md;
+            if (resolved >= 1 && resolved <= dim) days.add(resolved);
+          }
+        } else if (byDay.length > 0) {
+          for (const bd of byDay) {
+            const matching: number[] = [];
+            for (let day = 1; day <= dim; day++) {
+              if (utcWeekday(year, month, day) === bd.weekday) matching.push(day);
+            }
+            if (bd.ordinal === null) {
+              for (const day of matching) days.add(day);
+            } else {
+              const idx = bd.ordinal > 0 ? bd.ordinal - 1 : matching.length + bd.ordinal;
+              if (idx >= 0 && idx < matching.length) days.add(matching[idx]);
+            }
+          }
+        } else if (baseParts.day <= dim) {
+          days.add(baseParts.day);
+        }
+        const sortedDays = Array.from(days).sort((a, b) => a - b);
+        for (const day of sortedDays) {
+          if (!pushIfInWindow(year, month, day)) {
+            keepGoing = false;
+            break;
+          }
+        }
+        if (Math.floor(Date.UTC(year, month - 1, dim) / DAY_MS) > rangeEndDayIndex) break;
+      }
+    } else if (freq === "YEARLY") {
+      const rsYear = new Date(rangeStartDayIndex * DAY_MS).getUTCFullYear();
+      let yearStep = 0;
+      if (count === null && rsYear - baseParts.year > 1) {
+        yearStep = Math.floor((rsYear - baseParts.year - 1) / interval);
+      }
+      for (let y = 0; y < 100; y++) {
+        const year = baseParts.year + (yearStep + y) * interval;
+        const dim = daysInMonth(year, baseParts.month);
+        if (baseParts.day > dim) continue;
+        if (!pushIfInWindow(year, baseParts.month, baseParts.day)) break;
+        if (Math.floor(Date.UTC(year, baseParts.month - 1, baseParts.day) / DAY_MS) > rangeEndDayIndex) {
+          break;
+        }
+      }
+    }
+  }
+  return result;
+}
+
 export interface ShareTimeSlot {
   id: string;
   startIso: string;
@@ -241,6 +662,10 @@ export function formatEventDuration(startIso: string, endIso: string): string {
 
 export function formatMonthHeading(anchor: Date): string {
   return anchor.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+}
+
+export function formatMonthHeadingShort(anchor: Date): string {
+  return anchor.toLocaleDateString(undefined, { month: "short", year: "numeric" });
 }
 
 export function formatDayShortHeader(date: Date): string {

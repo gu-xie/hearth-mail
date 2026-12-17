@@ -23,6 +23,7 @@ export {
   calendarColorClass,
   eventOccursOnLocalDay,
   eventStartLocalDay,
+  expandEventsForRange,
   findConflictingEvent,
   findUpNextEvent,
   formatDayShortHeader,

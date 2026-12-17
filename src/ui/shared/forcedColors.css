@@ -1845,6 +1845,7 @@
     forced-color-adjust: none;
   }
 
+  :root .cal-inspector,
   :root .cal-upnext-pill,
   :root .cal-share-bar,
   :root .cal-quickadd-sheet,
