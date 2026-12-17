@@ -1355,5 +1355,76 @@ describe("draftSyncManager", () => {
     expect(storedPop?.gmailDraftId).toBe("gd-popout-single");
 
     mainManager.dispose();
+
+    // 5. A draft created while `pullGmailDrafts` is over the network (absent from the stale
+    //    `remote_draft_ids` snapshot) must NOT be deleted or re-uploaded as a duplicate.
+    vi.unstubAllGlobals();
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const deletedEvents: Array<{ id: string; accountId: string }> = [];
+    const mock5 = makeMockApi(initialState);
+    let resolveStalePull!: (res: PullGmailDraftsResult) => void;
+    mock5.pullGmailDrafts.mockImplementationOnce(
+      () =>
+        new Promise<PullGmailDraftsResult>((resolve) => {
+          resolveStalePull = resolve;
+        }),
+    );
+    const manager5 = createDraftSyncManager({
+      api: mock5.api,
+      enableBroadcastChannel: false,
+      onDraftDeletedInGmail: (snapshot, accountId) => {
+        deletedEvents.push({ id: snapshot.id, accountId });
+      },
+    });
+    await manager5.refreshState();
+
+    // Start pull while IndexedDB has no drafts yet.
+    const stalePullPromise = manager5.pullAccount(GMAIL_ACC_1, "focus");
+    await flushAsync();
+    expect(mock5.pullGmailDrafts).toHaveBeenCalledTimes(1);
+
+    // While pull is in flight, create and push a new draft that finishes with `gd-new-mid-pull`.
+    const midPullDraftId = newComposeId(GMAIL_ACC_1);
+    await writeLocalDraft(
+      midPullDraftId,
+      makeComposeDraft(GMAIL_ACC_1, { bodyText: "Created mid-pull" }),
+    );
+    mock5.pushGmailDraft.mockResolvedValueOnce({
+      ok: true,
+      skipped: false,
+      gmail_draft_id: "gd-new-mid-pull",
+      gmail_message_id: "gm-new-mid-pull",
+      gmail_thread_id: "gt-new-mid-pull",
+      recreated: false,
+      synced_at_ms: Date.now(),
+      encoded_size_bytes: 512,
+      error_code: null,
+      error_message: null,
+    });
+    await manager5.flushPush(midPullDraftId, "save_now");
+    expect(mock5.pushGmailDraft).toHaveBeenCalledTimes(1);
+
+    // Now the stale pull completes with an empty `remote_draft_ids` snapshot.
+    resolveStalePull({
+      ok: true,
+      skipped: false,
+      account_id: GMAIL_ACC_1,
+      remote_draft_ids: [],
+      updated_drafts: [],
+      error_code: null,
+      error_message: null,
+    });
+    const staleSummary = await stalePullPromise;
+    expect(staleSummary?.ok).toBe(true);
+    expect(staleSummary?.deletedLocally).toBe(0);
+    expect(staleSummary?.reuploadQueued).toBe(0);
+    expect(deletedEvents).toHaveLength(0);
+
+    const surviving = await readLocalDraft<ComposeLocalDraft>(midPullDraftId);
+    expect(surviving?.gmailDraftId).toBe("gd-new-mid-pull");
+    expect(surviving?.syncStatus).toBe("synced");
+    expect(mock5.pushGmailDraft).toHaveBeenCalledTimes(1);
+
+    manager5.dispose();
   });
 });

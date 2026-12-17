@@ -307,6 +307,10 @@ export function useDraftSync({
       // Fallback when the referenced thread is unavailable (or was a draft-only thread):
       // convert the reply draft in place to a compose draft preserving `gmailDraftId`,
       // sync metadata, and attachments so resuming never duplicates the draft locally or in Gmail.
+      draftSyncManager.cancelPendingForDraft(entry.id);
+      if (typeof draftSyncManager.waitForInFlightPush === "function") {
+        await draftSyncManager.waitForInFlightPush(entry.id).catch(() => {});
+      }
       const targetComposeId = showDemoData
         ? localDraftId(true, entry.accountId)
         : newComposeId(entry.accountId);
@@ -318,30 +322,40 @@ export function useDraftSync({
         setSentNotice({ message: "This draft is open in another window." });
         return;
       }
+      if (!converted.converted) {
+        // Already converted/removed (e.g. rapid double-click or deleted in another window).
+        void refreshLocalDrafts();
+        return;
+      }
       let nextAttachments = stored?.attachments ?? entry.attachments;
-      if (converted.converted) {
-        draftSyncManager.cancelPendingForDraft(entry.id);
-        if (converted.attachments && converted.attachments.length > 0) {
-          const cloned =
-            tauri && typeof hearthApi.cloneDraftAttachments === "function"
-              ? await hearthApi
-                  .cloneDraftAttachments(entry.accountId, entry.id, targetComposeId)
-                  .catch(() => [])
-              : await browserFallbackDraftAttachmentApi
-                  .cloneDraftAttachments(entry.accountId, entry.id, targetComposeId)
-                  .catch(() => []);
-          if (cloned.length > 0) {
-            await remapClonedDraftAttachments(
-              targetComposeId,
-              converted.attachments,
-              cloned,
-            ).catch(() => {});
-            const migrated = await readLocalDraft<ComposeLocalDraft>(
-              targetComposeId,
-            ).catch(() => undefined);
-            if (migrated?.attachments) {
-              nextAttachments = migrated.attachments;
-            }
+      let nextBodyHtml = stored?.bodyHtml ?? entry.bodyHtml;
+      let nextQuotedForwardHtml = stored?.quotedForwardHtml;
+      if (converted.attachments && converted.attachments.length > 0) {
+        const cloned =
+          tauri && typeof hearthApi.cloneDraftAttachments === "function"
+            ? await hearthApi
+                .cloneDraftAttachments(entry.accountId, entry.id, targetComposeId)
+                .catch(() => [])
+            : await browserFallbackDraftAttachmentApi
+                .cloneDraftAttachments(entry.accountId, entry.id, targetComposeId)
+                .catch(() => []);
+        if (cloned.length > 0) {
+          await remapClonedDraftAttachments(
+            targetComposeId,
+            converted.attachments,
+            cloned,
+          ).catch(() => {});
+          const migrated = await readLocalDraft<ComposeLocalDraft>(
+            targetComposeId,
+          ).catch(() => undefined);
+          if (migrated?.attachments) {
+            nextAttachments = migrated.attachments;
+          }
+          if (migrated?.bodyHtml !== undefined) {
+            nextBodyHtml = migrated.bodyHtml;
+          }
+          if (migrated?.quotedForwardHtml !== undefined) {
+            nextQuotedForwardHtml = migrated.quotedForwardHtml;
           }
           releaseDraftAttachmentsSafe(entry.accountId, entry.id);
         }
@@ -352,12 +366,12 @@ export function useDraftSync({
         bcc: stored?.bcc ?? entry.bccRaw,
         subject: stored?.subject ?? (entry.subject === "(No subject)" ? "" : entry.subject),
         body: stored?.body ?? entry.bodyText,
-        bodyHtml: stored?.bodyHtml ?? entry.bodyHtml,
+        bodyHtml: nextBodyHtml,
         quotedForward:
-          stored?.quotedForwardHeader && stored?.quotedForwardHtml
+          stored?.quotedForwardHeader && nextQuotedForwardHtml
             ? {
                 headerText: stored.quotedForwardHeader,
-                bodyHtml: stored.quotedForwardHtml,
+                bodyHtml: nextQuotedForwardHtml,
               }
             : null,
         notice: stored?.sendFailureNotice ?? entry.sendFailureNotice,
@@ -375,6 +389,7 @@ export function useDraftSync({
       collapsedReplies,
       notificationOpenSeq,
       releaseDraftAttachmentsSafe,
+      refreshLocalDrafts,
       setOpenThreadRequest,
       setReplyTarget,
       setComposePrefill,

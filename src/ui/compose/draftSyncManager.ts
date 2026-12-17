@@ -339,6 +339,7 @@ export interface DraftSyncManager {
   ) => Promise<boolean>;
   cancelPendingForDraft: (draftId: string) => void;
   cancelPendingForAccount: (accountId: string) => void;
+  waitForInFlightPush: (draftId: string, timeoutMs?: number) => Promise<void>;
   dispose: () => void;
 }
 
@@ -572,6 +573,22 @@ export function createDraftSyncManager(
     }, waitMs);
   }
 
+  async function waitForInFlightPush(
+    draftId: string,
+    timeoutMs = 5000,
+  ): Promise<void> {
+    const slot = pushSlots.get(draftId);
+    if (!slot?.inFlight || !slot.inFlightPromise) return;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    await Promise.race([
+      slot.inFlightPromise.catch(() => {}),
+      new Promise<void>((resolve) => {
+        timeoutId = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+    if (timeoutId !== null) clearTimeout(timeoutId);
+  }
+
   async function waitForInFlightPushesForAccount(
     accountId: string,
   ): Promise<void> {
@@ -582,7 +599,7 @@ export function createDraftSyncManager(
           slot.accountId ??
           parseDraftKeyAccountAndThread(draftId)?.accountId ??
           null;
-        if (slotAccount === accountId && slot.inFlightPromise) {
+        if (slotAccount === accountId && slot.inFlight && slot.inFlightPromise) {
           active.push(slot.inFlightPromise);
         }
       }
@@ -764,7 +781,9 @@ export function createDraftSyncManager(
       }
     })();
 
-    slot.inFlightPromise = runPromise;
+    if (slot.inFlight) {
+      slot.inFlightPromise = runPromise;
+    }
     return runPromise;
   }
 
@@ -835,18 +854,13 @@ export function createDraftSyncManager(
     // If this window already has a push in flight (e.g. creating a new Gmail draft),
     // wait briefly for it to persist `gmailDraftId` before handing off to the main window
     // so the main window never issues a duplicate `drafts.create`.
-    if (slot?.inFlightPromise) {
-      let timeoutId: ReturnType<typeof setTimeout> | null = null;
-      await Promise.race([
-        slot.inFlightPromise.catch(() => {}),
-        new Promise<void>((resolve) => {
-          timeoutId = setTimeout(resolve, 5000);
-        }),
-      ]);
-      if (timeoutId !== null) clearTimeout(timeoutId);
+    if (slot?.inFlight && slot.inFlightPromise) {
+      await waitForInFlightPush(draftId, 5000);
+      if (disposed) return;
       const latest = await readLocalDraft<ComposeLocalDraft | ReplyLocalDraft>(
         draftId,
       ).catch(() => undefined);
+      if (disposed) return;
       if (
         latest &&
         latest.gmailDraftId &&
@@ -971,7 +985,11 @@ export function createDraftSyncManager(
     }).catch(() => []);
 
     const knownDraftMessageIds: Record<string, string> = {};
+    const initialGmailIds = new Set<string>();
     for (const entry of initialRecords) {
+      if (entry.value.gmailDraftId) {
+        initialGmailIds.add(entry.value.gmailDraftId);
+      }
       if (entry.value.gmailDraftId && entry.value.lastSyncedGmailMessageId) {
         knownDraftMessageIds[entry.value.gmailDraftId] =
           entry.value.lastSyncedGmailMessageId;
@@ -1098,6 +1116,10 @@ export function createDraftSyncManager(
     for (const entry of currentRecords) {
       const linkedGmailId = entry.value.gmailDraftId;
       if (!linkedGmailId || remoteIdSet.has(linkedGmailId)) continue;
+      // Ignore drafts whose `gmailDraftId` was not yet present when this pull's
+      // `remote_draft_ids` snapshot was taken (e.g. created/recreated while the
+      // pull was in flight, or in another window).
+      if (!initialGmailIds.has(linkedGmailId)) continue;
       // Do not treat a draft with an active push in flight as deleted remotely.
       if (pushSlots.get(entry.id)?.inFlight) continue;
 
@@ -1409,6 +1431,7 @@ export function createDraftSyncManager(
     restoreDeletedDraftAndSync,
     cancelPendingForDraft,
     cancelPendingForAccount,
+    waitForInFlightPush,
     dispose,
   };
 }
