@@ -2,50 +2,36 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, reopened, synchronize]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  issues: read
-  pull-requests: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
-  require-linked-issue:
-    name: Require linked GitHub Issue
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Verify PR links a real GitHub Issue
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/check-pr-issue.mjs
-
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
     outputs:
-      run_heavy: ${{ steps.classify.outputs.run_heavy }}
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      run_heavy: ${{ steps.classify.outputs.run_heavy }}
+      run_frontend: ${{ steps.classify.outputs.run_frontend }}
+      run_rust: ${{ steps.classify.outputs.run_rust }}
+      run_windows_nsis: ${{ steps.classify.outputs.run_windows_nsis }}
+      run_bench: ${{ steps.classify.outputs.run_bench }}
     steps:
       - name: Checkout repository
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -56,25 +42,44 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
-          if [ "${EVENT_NAME}" != "pull_request" ]; then
-            echo "Event '${EVENT_NAME}' is not pull_request; defaulting to running macOS and Windows jobs."
-            echo "run_heavy=true" >> "$GITHUB_OUTPUT"
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          emit_all_true() {
+            {
+              echo "run_heavy=true"
+              echo "docs_only=false"
+              echo "run_frontend=true"
+              echo "run_rust=true"
+              echo "run_windows_nsis=true"
+              echo "run_bench=true"
+            } >> "$GITHUB_OUTPUT"
+          }
+
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            BASE_SHA="${PR_BASE_SHA}"
+            HEAD_SHA="${PR_HEAD_SHA}"
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            BASE_SHA="${PUSH_BEFORE_SHA}"
+            HEAD_SHA="${GITHUB_SHA}"
+          else
+            echo "Event '${EVENT_NAME}' is not pull_request or push; defaulting to running all CI jobs."
+            emit_all_true
             exit 0
           fi
 
           if ! node scripts/classify-ci-changes.mjs \
-            --base "${PR_BASE_SHA}" \
-            --head "${PR_HEAD_SHA}" \
+            --base "${BASE_SHA}" \
+            --head "${HEAD_SHA}" \
             --github-output "$GITHUB_OUTPUT"; then
-            echo "::warning::Change classification failed; defaulting to running macOS and Windows jobs."
-            echo "run_heavy=true" >> "$GITHUB_OUTPUT"
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Change classification failed; defaulting to running all CI jobs."
+            emit_all_true
           fi
 
-  frontend:
-    name: Frontend (typecheck, test, build)
+  frontend-build:
+    name: Frontend (typecheck & build)
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_frontend != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -97,16 +102,40 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Run frontend tests
-        run: pnpm test
-
       - name: Build production bundle
-        run: pnpm build
+        run: pnpm exec vite build
+
+  frontend-tests:
+    name: Frontend tests (${{ matrix.shard }}/3)
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_frontend != 'false') }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run frontend test shard ${{ matrix.shard }}/3
+        run: pnpm exec vitest run --pool=threads --shard=${{ matrix.shard }}/3
 
   macos-rust-and-smoke:
     name: macOS Rust & Smoke Test
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy != 'false') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.run_rust != 'false') }}
     runs-on: [self-hosted, macOS, hearth-mail-mac]
     env:
       CARGO_TARGET_DIR: /Users/guxie/src/actions-runner-hearth-mail/_shared-cargo-target
@@ -122,13 +151,11 @@ jobs:
         run: |
           rustc --version
           cargo --version
-          node --version
-          pnpm --version
 
-      - name: Install dependencies and build frontend
+      - name: Prepare placeholder frontend dist
         run: |
-          pnpm install --frozen-lockfile
-          pnpm build
+          mkdir -p dist
+          [ -f dist/index.html ] || printf '<!doctype html>\n' > dist/index.html
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -137,6 +164,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Run encryption timing benchmark
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_bench != 'false' }}
         env:
           HEARTH_BENCH_COLD_START_RUNS: "5"
           HEARTH_BENCH_SYNC_RUNS: "3"
@@ -145,17 +173,60 @@ jobs:
       - name: Run smoke test
         env:
           HEARTH_DEMO_MODE: "1"
-          HEARTH_DB_PATH: /tmp/hearth-ci-smoke.db
-          HEARTH_CONFIG_PATH: /tmp/hearth-ci-smoke.toml
+          HEARTH_DB_PATH: ${{ runner.temp }}/hearth-ci-smoke-${{ github.run_id }}.db
+          HEARTH_CONFIG_PATH: ${{ runner.temp }}/hearth-ci-smoke-${{ github.run_id }}.toml
         run: |
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
           cargo run -p hearth-mail -- --smoke-test
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
 
-  windows-rust-and-nsis:
-    name: Windows Rust & Unsigned NSIS Build
+  windows-rust-check:
+    name: Windows Rust (clippy & tests)
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_rust != 'false') }}
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-rust-debug-v1"
+          cache-on-failure: true
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Prepare placeholder frontend dist
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          if (-not (Test-Path dist\index.html)) {
+            Set-Content -Path dist\index.html -Value '<!doctype html>'
+          }
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests (nextest)
+        run: cargo nextest run --workspace --no-fail-fast
+
+      - name: Run workspace doc tests
+        run: cargo test --workspace --doc
+
+  windows-nsis-build:
+    name: Windows Unsigned NSIS Build
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_windows_nsis != 'false' || (github.event_name == 'push' && needs.changes.outputs.run_rust != 'false')) }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -171,12 +242,11 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
+          shared-key: "windows-rust-release-v1"
           cache-on-failure: true
 
       - name: Install Tauri CLI
@@ -184,31 +254,48 @@ jobs:
         with:
           tool: tauri-cli@2.13.1
 
+      - name: Cache Tauri NSIS tooling
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\tauri\NSIS
+          key: tauri-nsis-windows-v1
+
       - name: Install dependencies and build frontend
         run: |
           pnpm install --frozen-lockfile
-          pnpm build
-
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run workspace tests
-        run: cargo test --workspace
-
-      - name: Run encryption timing benchmark
-        env:
-          HEARTH_BENCH_COLD_START_RUNS: "5"
-          HEARTH_BENCH_SYNC_RUNS: "3"
-        run: cargo test -p hearth-core --release --test encryption_bench -- --ignored --nocapture
+          pnpm exec vite build
 
       - name: Build unsigned Windows NSIS bundle
         shell: pwsh
         run: |
           $cfg = Join-Path $env:RUNNER_TEMP "ci-unsigned-nsis.json"
-          [System.IO.File]::WriteAllText($cfg, '{"bundle":{"createUpdaterArtifacts":false}}')
+          [System.IO.File]::WriteAllText($cfg, '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}')
           cargo tauri build --ci --bundles nsis --no-sign --config $cfg
           $installers = @(Get-ChildItem -Path "target\release\bundle\nsis" -Filter "*-setup.exe")
           if ($installers.Count -ne 1) {
             throw "Expected exactly one unsigned NSIS setup installer in target\release\bundle\nsis, found $($installers.Count)"
           }
           Write-Host "Built unsigned NSIS installer: $($installers[0].FullName)"
+
+  windows-encryption-bench:
+    name: Windows Encryption Benchmark
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_bench != 'false') }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore release Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-rust-release-v1"
+          save-if: false
+
+      - name: Run encryption timing benchmark
+        env:
+          HEARTH_BENCH_COLD_START_RUNS: "5"
+          HEARTH_BENCH_SYNC_RUNS: "3"
+        run: cargo test -p hearth-core --release --test encryption_bench -- --ignored --nocapture

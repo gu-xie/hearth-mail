@@ -26,6 +26,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   release-macos:
@@ -586,6 +587,8 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-rust-release-v1"
 
       - name: Install Tauri CLI
         uses: taiki-e/install-action@v2
