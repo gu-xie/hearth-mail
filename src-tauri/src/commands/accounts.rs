@@ -26,13 +26,18 @@ use super::{
 
 pub fn list_accounts_with_state(state: &AppState) -> Result<Vec<AccountView>, String> {
     let accounts = state.db.list_accounts().map_err(err_str)?;
+    let account_spaces = state.db.list_account_space_ids().map_err(err_str)?;
     if state.demo_mode {
         return Ok(accounts
             .into_iter()
-            .map(|account| AccountView {
-                account,
-                reconnect_required: false,
-                reconnect_reason: None,
+            .map(|account| {
+                let space_id = account_spaces.get(&account.id).cloned().flatten();
+                AccountView {
+                    account,
+                    reconnect_required: false,
+                    reconnect_reason: None,
+                    space_id,
+                }
             })
             .collect());
     }
@@ -63,6 +68,7 @@ pub fn list_accounts_with_state(state: &AppState) -> Result<Vec<AccountView>, St
                     .unwrap_or((false, None)),
                 MailProviderKind::Outlook => (false, None),
             };
+            let space_id = account_spaces.get(&account.id).cloned().flatten();
             AccountView {
                 account,
                 reconnect_required,
@@ -71,6 +77,7 @@ pub fn list_accounts_with_state(state: &AppState) -> Result<Vec<AccountView>, St
                 } else {
                     None
                 },
+                space_id,
             }
         })
         .collect())

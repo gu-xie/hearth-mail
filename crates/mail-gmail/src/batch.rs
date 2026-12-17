@@ -27,6 +27,7 @@ pub const METADATA_SYNC_HEADERS: &[&str] = &[
     "Date",
     "Reply-To",
     "List-Unsubscribe",
+    "List-Unsubscribe-Post",
     "List-Id",
     "Precedence",
     "Auto-Submitted",

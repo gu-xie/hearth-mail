@@ -34,6 +34,7 @@ function getShortcutGroups(): ShortcutGroup[] {
         },
         { label: "Go to Inbox", keys: ["G I"] },
         { label: "Go to Drafts", keys: ["G D"] },
+        { label: "Go to Snoozed", keys: ["G B"] },
         { label: "Go to Archived", keys: ["G A"] },
         { label: "Go to Starred", keys: ["G S"] },
         { label: "All Inbox", keys: ["0"] },
@@ -44,6 +45,7 @@ function getShortcutGroups(): ShortcutGroup[] {
           keys: ["[", "]", win ? "Alt+0–4" : "⌥0–⌥4"],
         },
         { label: "Switch account", keys: [win ? "Ctrl+0–9" : "⌃0–⌃9"] },
+        { label: "Cycle space", keys: [formatShortcut({ ctrl: true, key: "`" })] },
         { label: "Search local mail", keys: win ? ["/", "Ctrl+F"] : ["/"] },
       ],
     },
@@ -51,6 +53,7 @@ function getShortcutGroups(): ShortcutGroup[] {
       title: "Triage",
       rows: [
         { label: "Archive", keys: ["E"] },
+        { label: "Snooze", keys: ["B"] },
         { label: "Trash", keys: ["Delete", "D"] },
         { label: "Move to category", keys: ["V"] },
         { label: "Star / unstar", keys: ["S"] },

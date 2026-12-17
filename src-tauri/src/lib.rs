@@ -2,6 +2,7 @@ pub mod ai_discovery;
 pub mod attachment_validation;
 pub mod attachments;
 pub mod background_send;
+pub mod classifier_lab;
 pub mod commands;
 pub mod connections_health;
 pub mod contact_sources;
@@ -19,6 +20,7 @@ pub mod mailto;
 pub mod notifications;
 pub mod onboarding;
 pub mod popout;
+pub mod profile_portability;
 pub mod repair;
 pub mod send_dispatcher;
 pub mod send_helper;
@@ -27,7 +29,9 @@ pub mod smoke;
 pub mod state;
 pub mod storage;
 pub mod sync_scheduler;
+pub mod thread_summary;
 pub mod tray;
+pub mod unsubscribe;
 pub mod updater;
 pub mod window_craft;
 pub mod window_menu;
@@ -43,6 +47,13 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "open_main_settings",
     "list_accounts",
     "list_account_tab_sources",
+    "list_spaces",
+    "create_space",
+    "update_space",
+    "delete_space",
+    "assign_account_space",
+    "get_active_space",
+    "set_active_space",
     "start_oauth_login",
     "remove_account",
     "test_imap_connection",
@@ -112,6 +123,7 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "classify_thread",
     "classify_backlog",
     "check_classifier_health",
+    "test_classify_sample",
     "list_sender_rules",
     "upsert_sender_rule",
     "delete_sender_rule",
@@ -119,8 +131,11 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "set_sender_bundle_enabled",
     "generate_draft",
     "cancel_draft_request",
+    "summarize_thread",
     "get_config",
     "save_config",
+    "export_settings_profile",
+    "import_settings_profile",
     "get_privacy_badge",
     "list_network_log",
     "set_provider_secret",
@@ -143,6 +158,7 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "clear_gmail_oauth_client",
     "open_external_url",
     "open_email_link",
+    "unsubscribe_thread",
     "discover_ai_servers",
     "get_connections_health",
     "search_contacts",
@@ -1112,6 +1128,7 @@ pub fn run() {
             commands::classify_thread,
             commands::classify_backlog,
             commands::check_classifier_health,
+            classifier_lab::test_classify_sample,
             commands::list_sender_rules,
             commands::upsert_sender_rule,
             commands::delete_sender_rule,
@@ -1119,8 +1136,11 @@ pub fn run() {
             commands::set_sender_bundle_enabled,
             commands::generate_draft,
             commands::cancel_draft_request,
+            thread_summary::summarize_thread,
             commands::get_config,
             commands::save_config,
+            profile_portability::export_settings_profile,
+            profile_portability::import_settings_profile,
             commands::get_privacy_badge,
             commands::list_network_log,
             commands::set_provider_secret,
@@ -1143,6 +1163,7 @@ pub fn run() {
             onboarding::clear_gmail_oauth_client,
             onboarding::open_external_url,
             onboarding::open_email_link,
+            unsubscribe::unsubscribe_thread,
             ai_discovery::discover_ai_servers,
             connections_health::get_connections_health,
             commands::search_contacts,
@@ -1166,6 +1187,13 @@ pub fn run() {
             commands::retry_unlock_storage,
             window_menu::set_window_menu_visible,
             window_menu::toggle_window_menu,
+            commands::list_spaces,
+            commands::create_space,
+            commands::update_space,
+            commands::delete_space,
+            commands::assign_account_space,
+            commands::get_active_space,
+            commands::set_active_space,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hearth Mail")

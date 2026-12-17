@@ -121,6 +121,7 @@ pub fn list_threads_with_state(
         .db
         .query_threads(hearth_core::db::ThreadQuery {
             account_id: query.account_id.as_deref(),
+            space_id: query.space_id.as_deref(),
             category_id: query.category_id.as_deref(),
             sub_category_id: query.sub_category_id.as_deref(),
             needs_reply: query.needs_reply,
@@ -129,6 +130,12 @@ pub fn list_threads_with_state(
             before: query.before.as_ref().map(|(time, id)| (time.as_str(), id.as_str())),
             text: query.text.as_deref(),
             sender: query.sender.as_deref(),
+            recipient: query.recipient.as_deref(),
+            subject: query.subject.as_deref(),
+            is_unread: query.is_unread,
+            is_starred: query.is_starred,
+            after: query.after.as_deref(),
+            before_date: query.before_date.as_deref(),
             has_attachments: query.has_attachments.unwrap_or(false),
         })
         .map_err(err_str)

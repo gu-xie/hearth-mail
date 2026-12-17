@@ -19,9 +19,14 @@ use super::{
 
 pub fn search_contacts_with_state(
     state: &AppState,
-    req: ContactSearchRequest,
+    mut req: ContactSearchRequest,
 ) -> Result<Vec<ContactSuggestion>, String> {
     // Privacy invariant: local SQLite lookup only; never emit network calls or log query/addresses.
+    if req.space_account_ids.is_empty() && !req.from_account_id.trim().is_empty() {
+        if let Ok(peers) = state.db.list_space_peer_account_ids(&req.from_account_id) {
+            req.space_account_ids = peers;
+        }
+    }
     state
         .db
         .search_contacts(&req)

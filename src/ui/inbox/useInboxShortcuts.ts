@@ -39,6 +39,7 @@ export type InboxShortcutAction =
   | { type: "archive" }
   | { type: "trash" }
   | { type: "open_move_picker" }
+  | { type: "open_snooze_picker" }
   | { type: "undo" }
   | { type: "reply" }
   | { type: "reply_all" }
@@ -52,6 +53,7 @@ export type InboxShortcutAction =
   | { type: "sync_now" }
   | { type: "go_inbox" }
   | { type: "go_drafts" }
+  | { type: "go_snoozed" }
   | { type: "go_archived" }
   | { type: "go_starred" }
   | { type: "switch_category"; categoryId: string }
@@ -60,7 +62,8 @@ export type InboxShortcutAction =
   | { type: "next_updates_sub_category" }
   | { type: "prev_category" }
   | { type: "next_category" }
-  | { type: "switch_account"; accountId: string };
+  | { type: "switch_account"; accountId: string }
+  | { type: "cycle_space" };
 
 interface ElementLike {
   tagName?: string;
@@ -189,6 +192,7 @@ export interface ResolveShortcutContext {
   paletteOpen: boolean;
   categories: Category[];
   accounts: Account[];
+  hasSpaces?: boolean;
   updatesSubCategoriesActive?: boolean;
   activeElement?: EventTarget | null;
   pendingChord?: PendingShortcutChord;
@@ -271,6 +275,9 @@ export function resolveInboxShortcutWithChord(
       }
       if (lower === "d") {
         return { action: { type: "go_drafts" }, nextPendingChord: null, consumed: true };
+      }
+      if (lower === "b") {
+        return { action: { type: "go_snoozed" }, nextPendingChord: null, consumed: true };
       }
       if (lower === "a") {
         return { action: { type: "go_archived" }, nextPendingChord: null, consumed: true };
@@ -383,6 +390,18 @@ export function resolveInboxShortcut(
     return { type: "open_search" };
   }
 
+  // Ctrl+` cycles Spaces (All -> Space 1 -> ... -> All); does nothing when no Spaces exist.
+  if (
+    event.ctrlKey &&
+    !event.metaKey &&
+    !hasAlt &&
+    !hasShift &&
+    (key === "`" || event.code === "Backquote")
+  ) {
+    if (!ctx.hasSpaces) return null;
+    return { type: "cycle_space" };
+  }
+
   // Superhuman-style Ctrl+0..Ctrl+9 account switching (must not conflict with Cmd+... or bare 0..5).
   // On Windows, Ctrl+Numpad0 and Ctrl+Shift+0 are reserved for Actual Size zoom reset.
   const isWindowsZoomResetChord =
@@ -478,6 +497,9 @@ export function resolveInboxShortcut(
   if (lower === "v") {
     return { type: "open_move_picker" };
   }
+  if (lower === "b") {
+    return { type: "open_snooze_picker" };
+  }
   if (lower === "z") {
     return { type: "undo" };
   }
@@ -526,6 +548,7 @@ export interface UseInboxShortcutsOptions {
   draftsViewActive?: boolean;
   categories: Category[];
   accounts: Account[];
+  hasSpaces?: boolean;
   selectedThread: Thread | null;
   updatesSubCategoriesActive?: boolean;
   onMoveSelection: (delta: 1 | -1) => void;
@@ -537,6 +560,7 @@ export interface UseInboxShortcutsOptions {
   onArchive: (thread: Thread) => void;
   onTrash?: (thread: Thread) => void;
   onOpenMovePicker?: () => void;
+  onOpenSnoozePicker?: () => void;
   onUndo: () => void;
   onReply: (thread: Thread) => void;
   onReplyAll?: (thread: Thread) => void;
@@ -548,6 +572,7 @@ export interface UseInboxShortcutsOptions {
   onSwitchCategory: (categoryId: string) => void;
   onGoInbox?: () => void;
   onGoDrafts?: () => void;
+  onGoSnoozed?: () => void;
   onGoArchived?: () => void;
   onGoStarred?: () => void;
   onSwitchUpdatesSubCategory?: (subCategoryId: string) => void;
@@ -556,6 +581,7 @@ export interface UseInboxShortcutsOptions {
   onPrevCategory?: () => void;
   onNextCategory?: () => void;
   onSwitchAccount: (accountId: string) => void;
+  onCycleSpace?: () => void;
   onTogglePalette: () => void;
   onClosePalette: () => void;
   onOpenSearch?: () => void;
@@ -573,6 +599,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     draftsViewActive = false,
     categories,
     accounts,
+    hasSpaces = false,
     selectedThread,
     updatesSubCategoriesActive = false,
     onMoveSelection,
@@ -584,6 +611,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onArchive,
     onTrash,
     onOpenMovePicker,
+    onOpenSnoozePicker,
     onUndo,
     onReply,
     onReplyAll,
@@ -595,6 +623,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onSwitchCategory,
     onGoInbox,
     onGoDrafts,
+    onGoSnoozed,
     onGoArchived,
     onGoStarred,
     onSwitchUpdatesSubCategory,
@@ -603,6 +632,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onPrevCategory,
     onNextCategory,
     onSwitchAccount,
+    onCycleSpace,
     onTogglePalette,
     onClosePalette,
     onOpenSearch,
@@ -692,6 +722,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           paletteOpen,
           categories,
           accounts,
+          hasSpaces,
           updatesSubCategoriesActive,
           activeElement: document.activeElement,
         },
@@ -788,6 +819,13 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
             onOpenMovePicker?.();
           }
           break;
+        case "open_snooze_picker":
+          if (draftsViewActive) break;
+          if (selectedThread) {
+            event.preventDefault();
+            onOpenSnoozePicker?.();
+          }
+          break;
         case "undo":
           if (draftsViewActive) break;
           event.preventDefault();
@@ -851,6 +889,10 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onGoDrafts?.();
           break;
+        case "go_snoozed":
+          event.preventDefault();
+          onGoSnoozed?.();
+          break;
         case "go_archived":
           event.preventDefault();
           onGoArchived?.();
@@ -887,6 +929,10 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onSwitchAccount(action.accountId);
           break;
+        case "cycle_space":
+          event.preventDefault();
+          onCycleSpace?.();
+          break;
       }
     };
 
@@ -898,6 +944,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     draftsViewActive,
     categories,
     accounts,
+    hasSpaces,
     selectedThread,
     updatesSubCategoriesActive,
     onMoveSelection,
@@ -909,6 +956,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onArchive,
     onTrash,
     onOpenMovePicker,
+    onOpenSnoozePicker,
     onUndo,
     onReply,
     onReplyAll,
@@ -920,6 +968,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onSwitchCategory,
     onGoInbox,
     onGoDrafts,
+    onGoSnoozed,
     onGoArchived,
     onGoStarred,
     onSwitchUpdatesSubCategory,
@@ -928,6 +977,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onPrevCategory,
     onNextCategory,
     onSwitchAccount,
+    onCycleSpace,
     onTogglePalette,
     onClosePalette,
     onOpenSearch,

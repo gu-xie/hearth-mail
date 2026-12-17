@@ -1,4 +1,4 @@
-import type { Account, Category, Thread } from "../../contracts";
+import type { Account, Category, Space, Thread } from "../../contracts";
 import {
   formatAccountShortcut,
   formatShortcut,
@@ -8,6 +8,7 @@ import {
 import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
+  ALL_SPACE_ID,
   getCategoryShortcutDigit,
   isSpamThread,
   isThreadNeedsReply,
@@ -18,7 +19,7 @@ import {
 export interface CommandPaletteItem {
   id: string;
   label: string;
-  group: "Triage" | "Navigation" | "Accounts" | "App";
+  group: "Triage" | "Navigation" | "Spaces" | "Accounts" | "App";
   hint?: string;
   keywords?: string;
   disabled?: boolean;
@@ -91,6 +92,7 @@ export interface BuildPaletteItemsOptions {
   selectedThread: Thread | null;
   categories: Category[];
   accounts: Account[];
+  spaces?: readonly Space[];
   canUndo: boolean;
   onArchive: (thread: Thread) => void;
   onTrash?: (thread: Thread) => void;
@@ -105,6 +107,9 @@ export interface BuildPaletteItemsOptions {
   onOpenAllMail?: () => void;
   onOpenSpamFolder?: () => void;
   onOpenMovePicker?: () => void;
+  onOpenSnoozePicker?: () => void;
+  onUnsnooze?: (thread: Thread) => void;
+  onOpenSnoozed?: () => void;
   onReply: (thread: Thread) => void;
   onReplyAll?: (thread: Thread) => void;
   onForward?: (thread: Thread) => void;
@@ -120,11 +125,14 @@ export interface BuildPaletteItemsOptions {
   onPrevCategory?: () => void;
   onNextCategory?: () => void;
   onSwitchAccount: (accountId: string) => void;
+  onSwitchSpace?: (spaceId: string) => void;
+  onCycleSpace?: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
   onToggleOriginalColors?: () => void;
   canToggleOriginalColors?: boolean;
   showingOriginalColors?: boolean;
+  onSummarizeThread?: () => void;
   onToggleShortcutsHud?: () => void;
   onSyncNow?: () => void;
   onResetZoom?: () => void;
@@ -232,6 +240,30 @@ export function buildCommandPaletteItems(
       disabled: !selectedThread,
       run: () => opts.onOpenMovePicker?.(),
     },
+    ...(opts.onOpenSnoozePicker
+      ? [
+          {
+            id: "snooze-thread",
+            label: selectedThread?.snoozed_until ? "Change Snooze…" : "Snooze Thread…",
+            group: "Triage" as const,
+            hint: "B",
+            keywords: "snooze later remind defer sleep",
+            disabled: !selectedThread,
+            run: () => opts.onOpenSnoozePicker?.(),
+          },
+        ]
+      : []),
+    ...(selectedThread?.snoozed_until && opts.onUnsnooze
+      ? [
+          {
+            id: "unsnooze-thread",
+            label: "Unsnooze Thread (Return to Inbox)",
+            group: "Triage" as const,
+            keywords: "unsnooze wake inbox",
+            run: () => opts.onUnsnooze?.(selectedThread),
+          },
+        ]
+      : []),
     ...(selectedThread && !isSpamThread(selectedThread) && opts.onToggleNeedsReply
       ? [
           {
@@ -242,6 +274,18 @@ export function buildCommandPaletteItems(
             group: "Triage" as const,
             keywords: "needs reply flag waiting follow up",
             run: () => opts.onToggleNeedsReply?.(selectedThread),
+          },
+        ]
+      : []),
+    ...(opts.onSummarizeThread
+      ? [
+          {
+            id: "summarize-thread",
+            label: "Summarize Selected Thread (TL;DR & Action Items)",
+            group: "Triage" as const,
+            keywords: "ai summary tldr recap action items quick reply",
+            disabled: !selectedThread,
+            run: () => opts.onSummarizeThread?.(),
           },
         ]
       : []),
@@ -357,6 +401,18 @@ export function buildCommandPaletteItems(
           },
         ]
       : []),
+    ...(opts.onOpenSnoozed
+      ? [
+          {
+            id: "folder-snoozed",
+            label: "Go to Snoozed",
+            group: "Navigation" as const,
+            hint: "G B",
+            keywords: "snoozed later deferred reminders mailbox folder",
+            run: opts.onOpenSnoozed,
+          },
+        ]
+      : []),
     ...(opts.onOpenSent
       ? [
           {
@@ -421,6 +477,36 @@ export function buildCommandPaletteItems(
             keywords: "spam junk quarantine folder mailbox",
             run: opts.onOpenSpamFolder,
           },
+        ]
+      : []),
+    ...(opts.spaces && opts.spaces.length > 0 && opts.onSwitchSpace
+      ? [
+          ...(opts.onCycleSpace
+            ? [
+                {
+                  id: "space-cycle",
+                  label: "Cycle Space",
+                  group: "Spaces" as const,
+                  hint: formatShortcut({ ctrl: true, key: "`" }),
+                  keywords: "switch space next toggle group",
+                  run: () => opts.onCycleSpace?.(),
+                },
+              ]
+            : []),
+          {
+            id: "space-all",
+            label: "Switch Space: All",
+            group: "Spaces" as const,
+            keywords: "space all accounts unified",
+            run: () => opts.onSwitchSpace?.(ALL_SPACE_ID),
+          },
+          ...opts.spaces.map((space) => ({
+            id: `space-${space.id}`,
+            label: `Switch Space: ${space.name}`,
+            group: "Spaces" as const,
+            keywords: `space group ${space.name} ${space.color_preset}`,
+            run: () => opts.onSwitchSpace?.(space.id),
+          })),
         ]
       : []),
     {

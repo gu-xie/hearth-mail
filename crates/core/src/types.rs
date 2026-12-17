@@ -1237,3 +1237,78 @@ pub struct PrivacyBadge {
     pub leaves_device: bool,
     pub is_cloud: bool,
 }
+
+/// Fixed 6-preset color identity for a Space (each verified >= 3:1 contrast on light & dark surfaces).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceColorPreset {
+    Cobalt,
+    Emerald,
+    Amber,
+    Rose,
+    Violet,
+    Teal,
+}
+
+impl SpaceColorPreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Cobalt,
+        Self::Emerald,
+        Self::Amber,
+        Self::Rose,
+        Self::Violet,
+        Self::Teal,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Cobalt => "cobalt",
+            Self::Emerald => "emerald",
+            Self::Amber => "amber",
+            Self::Rose => "rose",
+            Self::Violet => "violet",
+            Self::Teal => "teal",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "cobalt" => Some(Self::Cobalt),
+            "emerald" => Some(Self::Emerald),
+            "amber" => Some(Self::Amber),
+            "rose" => Some(Self::Rose),
+            "violet" => Some(Self::Violet),
+            "teal" => Some(Self::Teal),
+            _ => None,
+        }
+    }
+}
+
+/// Account grouping stored locally in SQLite (`spaces` table + nullable `accounts.space_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    pub id: String,
+    pub name: String,
+    pub color_preset: SpaceColorPreset,
+    pub sort_order: i64,
+    pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub account_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSpaceRequest {
+    pub name: String,
+    pub color_preset: SpaceColorPreset,
+    #[serde(default)]
+    pub account_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSpaceRequest {
+    pub id: String,
+    pub name: String,
+    pub color_preset: SpaceColorPreset,
+    #[serde(default)]
+    pub account_ids: Option<Vec<String>>,
+}

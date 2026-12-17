@@ -1571,3 +1571,104 @@ fn normal_pending_undo_emits_undone_with_reverted_false() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn spaces_commands_roundtrip_and_scope_threads() {
+    let dir = std::env::temp_dir().join(format!("hearth-spaces-cmd-{}", uuid::Uuid::new_v4()));
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let state = AppState::in_memory_for_test(secrets, dir.join("config.toml"));
+    let now = Utc::now();
+
+    for (id, email) in [
+        ("acc-a", "personal@example.com"),
+        ("acc-b", "work@example.com"),
+    ] {
+        crate::storage::upsert_account(
+            &state.db,
+            &Account {
+                id: id.to_string(),
+                provider: MailProviderKind::Gmail,
+                email: email.to_string(),
+                display_name: Some(id.to_string()),
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+    }
+    state
+        .db
+        .with_connection(|conn| {
+            let ts = now.to_rfc3339();
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, category_id, is_unread, is_starred, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('thr-a', 'acc-a', 'thr-a', 'Personal Note', 'hi', '[]', 'cat-primary', 1, 0, 0, 0, ?1, 1, ?1, ?1)",
+                rusqlite::params![ts],
+            )?;
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, category_id, is_unread, is_starred, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('thr-b', 'acc-b', 'thr-b', 'Work Roadmap', 'plan', '[]', 'cat-primary', 1, 0, 0, 0, ?1, 1, ?1, ?1)",
+                rusqlite::params![ts],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let created = create_space_with_state(
+        &state,
+        hearth_core::CreateSpaceRequest {
+            name: "Work".to_string(),
+            color_preset: hearth_core::SpaceColorPreset::Cobalt,
+            account_ids: vec!["acc-b".to_string()],
+        },
+    )
+    .unwrap();
+    assert_eq!(created.name, "Work");
+    assert_eq!(created.account_ids, vec!["acc-b"]);
+
+    let views = list_accounts_with_state(&state).unwrap();
+    assert_eq!(
+        views
+            .iter()
+            .find(|v| v.account.id == "acc-b")
+            .unwrap()
+            .space_id
+            .as_deref(),
+        Some(created.id.as_str())
+    );
+    assert_eq!(
+        views
+            .iter()
+            .find(|v| v.account.id == "acc-a")
+            .unwrap()
+            .space_id,
+        None
+    );
+
+    let scoped = list_threads_with_state(
+        &state,
+        ListThreadsRequest {
+            space_id: Some(created.id.clone()),
+            limit: Some(50),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].id, "thr-b");
+
+    set_active_space_with_state(&state, Some(created.id.clone())).unwrap();
+    assert_eq!(
+        get_active_space_with_state(&state).unwrap().as_deref(),
+        Some(created.id.as_str())
+    );
+
+    delete_space_with_state(&state, created.id).unwrap();
+    assert_eq!(get_active_space_with_state(&state).unwrap(), None);
+    assert!(list_spaces_with_state(&state).unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

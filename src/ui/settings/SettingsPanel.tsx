@@ -30,6 +30,7 @@ import {
   type DraftSyncState,
   type NetworkLogEntry,
   type SenderRule,
+  type Space,
   type UpdateCheckResult,
 } from "../../contracts";
 import { NetworkLogView } from "../privacy/NetworkLogView";
@@ -56,6 +57,7 @@ import {
   SendingSettings,
   type BackgroundSendHelperApi,
 } from "./SendingSettings";
+import { SpacesSettings, type SpacesSettingsApi } from "./SpacesSettings";
 import { UpdatesSettings } from "./UpdatesSettings";
 import {
   DEFAULT_APP_CONFIG,
@@ -68,6 +70,7 @@ import "./settings.css";
 
 export type SettingsTabId =
   | "accounts"
+  | "spaces"
   | "contacts"
   | "sending"
   | "ai"
@@ -122,6 +125,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 const ORDERED_SETTINGS_TABS: readonly NormalizedSettingsTabId[] = [
   "accounts",
+  "spaces",
   "contacts",
   "sending",
   "ai",
@@ -145,6 +149,12 @@ export interface SettingsPanelProps {
   onClose?: () => void;
   /** An account was removed in Accounts & Connections. */
   onAccountsChanged?: () => void;
+  /** Configured Spaces (account groupings) for Settings -> Spaces. */
+  spaces?: readonly Space[];
+  /** Optional Spaces API override (demo mode / tests). */
+  spacesApi?: SpacesSettingsApi;
+  /** Called whenever Spaces are created, updated, or deleted. */
+  onSpacesChanged?: () => void;
   initialReconnectAccountId?: string | null;
   onRerunSetup?: () => Promise<"opened" | "accounts">;
   onTestClassifierConnection?: (
@@ -204,6 +214,9 @@ export function SettingsPanel({
   onSave,
   onClose,
   onAccountsChanged,
+  spaces: providedSpaces,
+  spacesApi,
+  onSpacesChanged,
   initialReconnectAccountId = null,
   onRerunSetup,
   onTestClassifierConnection,
@@ -526,6 +539,12 @@ export function SettingsPanel({
           meta: String(accounts.length),
         },
         {
+          id: "spaces",
+          label: "Spaces",
+          icon: "layers",
+          meta: providedSpaces ? String(providedSpaces.length) : "0",
+        },
+        {
           id: "contacts",
           label: "Contacts",
           icon: "layers",
@@ -743,6 +762,15 @@ export function SettingsPanel({
                 draftSyncApi={draftSyncApi}
                 initialDraftSyncState={draftSyncState ?? null}
                 onDraftSyncStateChange={onDraftSyncStateChange}
+              />
+            )}
+
+            {activeTab === "spaces" && (
+              <SpacesSettings
+                accounts={accounts}
+                spaces={providedSpaces}
+                spacesApi={spacesApi}
+                onSpacesChanged={onSpacesChanged}
               />
             )}
 

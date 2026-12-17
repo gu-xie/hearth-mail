@@ -40,6 +40,8 @@ pub struct AccountTabSourceInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListThreadsRequest {
     pub account_id: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
     pub category_id: Option<String>,
     #[serde(default)]
     pub sub_category_id: Option<String>,
@@ -51,6 +53,18 @@ pub struct ListThreadsRequest {
     pub before: Option<(String, String)>,
     pub text: Option<String>,
     pub sender: Option<String>,
+    #[serde(default)]
+    pub recipient: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub is_unread: Option<bool>,
+    #[serde(default)]
+    pub is_starred: Option<bool>,
+    #[serde(default)]
+    pub after: Option<String>,
+    #[serde(default)]
+    pub before_date: Option<String>,
     pub has_attachments: Option<bool>,
 }
 
@@ -463,6 +477,8 @@ pub struct AccountView {
     pub reconnect_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconnect_reason: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

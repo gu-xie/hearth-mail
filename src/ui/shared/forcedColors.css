@@ -248,6 +248,10 @@
   :root .palette,
   :root .command-palette-overlay .command-palette,
   :root .mail-search,
+  :root .snooze-picker,
+  :root .reader-snooze-banner,
+  :root .thread-unsub-confirm,
+  :root .thread-summary-card,
   :root .move-picker,
   :root .shortcuts-hud,
   :root .thread-context-menu,
@@ -329,6 +333,8 @@
   :root .hearth-chain-empty,
   :root .hearth-test-box,
   :root .hearth-editor-box,
+  :root .hearth-profile-paste-box,
+  :root .hearth-lab-result-card,
   :root .hearth-checkbox-item,
   :root .hearth-theme-choice,
   :root .hearth-alert-banner,
@@ -439,6 +445,8 @@
   :root .mail-search-badge,
   :root .participant-chip,
   :root .thread-ai-pill,
+  :root .thread-summary-badge,
+  :root .thread-summary-reply-chip,
   :root .attachment-type-chip,
   :root .attachment-phase,
   :root .attachment-badge,
@@ -584,6 +592,12 @@
   :root .command-palette .palette-indicator,
   :root .mail-search-indicator {
     display: none !important;
+  }
+
+  :root .mail-search-highlight {
+    background-color: Mark !important;
+    color: MarkText !important;
+    forced-color-adjust: none;
   }
 
   :root .thread-row,
@@ -1597,5 +1611,56 @@
   :root .win-caption-icon {
     color: inherit;
     stroke: currentColor;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 10. Spaces (sidebar group, titlebar accent line, search scope, settings)
+   * ------------------------------------------------------------------------ */
+  :root .app-shell.has-active-space::after {
+    background-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .space-dot,
+  :root .mail-search-space-dot,
+  :root .spaces-color-swatch {
+    background-color: CanvasText !important;
+    border: 1px solid CanvasText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .nav-space-item.active .space-dot,
+  :root .mail-search-pill-space[aria-pressed="true"] .mail-search-space-dot,
+  :root .spaces-color-chip[aria-pressed="true"] .spaces-color-swatch {
+    background-color: Highlight !important;
+    border-color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .space-dot-all {
+    border-color: CanvasText !important;
+    background-color: Canvas !important;
+    forced-color-adjust: none;
+  }
+
+  :root .nav-space-item.active .space-name,
+  :root .space-topbar-tag {
+    color: CanvasText !important;
+    border-color: CanvasText !important;
+    background-color: Canvas !important;
+  }
+
+  :root .spaces-color-chip {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border: 1px solid ButtonBorder !important;
+    forced-color-adjust: none;
+  }
+
+  :root .spaces-color-chip[aria-pressed="true"] {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    forced-color-adjust: none;
   }
 }

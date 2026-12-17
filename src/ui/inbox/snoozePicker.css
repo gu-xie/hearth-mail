@@ -1,0 +1,189 @@
+.snooze-picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(14vh, calc(var(--space-12) + var(--space-8))) var(--space-4) var(--space-4);
+  background: var(--overlay-scrim);
+}
+
+.snooze-picker {
+  width: min(400px, calc(100vw - var(--space-8)));
+  border-radius: var(--radius-lg);
+  background: var(--surface-overlay);
+  backdrop-filter: var(--surface-overlay-backdrop);
+  -webkit-backdrop-filter: var(--surface-overlay-backdrop);
+  border: var(--hairline) solid var(--border-strong);
+  box-shadow: var(--specular-top), var(--shadow-window);
+  overflow: hidden;
+  outline: none;
+}
+
+.snooze-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: var(--hairline) solid var(--border-hairline);
+}
+
+.snooze-picker-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.snooze-picker-close {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1) var(--space-2);
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.snooze-picker-close:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.snooze-picker-list {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1-5);
+  gap: var(--space-0-5);
+}
+
+.snooze-picker-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy);
+}
+
+.snooze-picker-option.is-active,
+.snooze-picker-option:hover {
+  background: var(--bg-surface-hover);
+}
+
+.snooze-picker-option-label {
+  font-weight: 500;
+}
+
+.snooze-picker-option-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.snooze-picker-option-hint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.snooze-picker-custom {
+  border-top: var(--hairline) solid var(--border-hairline);
+  padding: var(--space-2) var(--space-3);
+}
+
+.snooze-picker-custom-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1-5) var(--space-2);
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.snooze-picker-custom-toggle:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.snooze-picker-custom-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+
+.snooze-picker-custom-label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.snooze-picker-custom-input {
+  width: 100%;
+  padding: var(--space-1-5) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-sm);
+}
+
+.snooze-picker-custom-error {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--danger);
+}
+
+.snooze-picker-custom-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.snooze-picker-btn {
+  padding: var(--space-1-5) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.snooze-picker-btn:hover {
+  background: var(--bg-surface-hover);
+}
+
+.snooze-picker-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast, var(--text-primary));
+}

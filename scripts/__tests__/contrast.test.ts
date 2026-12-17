@@ -162,6 +162,32 @@ it("keeps text, translucent RGBA surfaces, semantic badges, keycaps, UI controls
       }
     }
 
+    // Space identity color presets (6 presets, >= 3:1 UI & >= 4.5:1 text on dark and light surfaces)
+    for (const spaceToken of [
+      "--space-cobalt",
+      "--space-emerald",
+      "--space-amber",
+      "--space-rose",
+      "--space-violet",
+      "--space-teal",
+    ] as const) {
+      for (const bgToken of [
+        "--bg-canvas",
+        "--bg-sidebar",
+        "--bg-list",
+        "--bg-reader",
+        "--bg-surface",
+        "--bg-surface-hover",
+        "--bg-surface-active",
+        "--bg-elevated",
+      ] as const) {
+        const bg = resolveColor(tokens, bgToken, canvasBg);
+        const fg = resolveColor(tokens, spaceToken, bg);
+        expect(contrast(fg, bg), `${mode}: ${spaceToken} on ${bgToken}`).toBeGreaterThanOrEqual(3.0);
+        expect(contrast(fg, bg), `${mode}: ${spaceToken} text contrast on ${bgToken}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
     const accentBg = resolveColor(tokens, "--accent");
     const accentHoverBg = resolveColor(tokens, "--accent-hover");
     const onAccent = resolveColor(tokens, "--text-on-accent");

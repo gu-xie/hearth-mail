@@ -379,7 +379,16 @@ pub fn upsert_fetched_threads_with_new_messages(
                     is_starred = CASE WHEN ?25 = 1 THEN threads.is_starred ELSE excluded.is_starred END,
                     is_archived = CASE WHEN ?25 = 1 OR ?26 = 1 THEN threads.is_archived ELSE excluded.is_archived END,
                     is_trashed = CASE WHEN ?25 = 1 THEN threads.is_trashed ELSE excluded.is_trashed END,
-                    snoozed_until = CASE WHEN ?25 = 1 THEN threads.snoozed_until ELSE excluded.snoozed_until END,
+                    snoozed_until = CASE
+                        WHEN ?25 = 1 THEN threads.snoozed_until
+                        WHEN excluded.snoozed_until IS NOT NULL THEN excluded.snoozed_until
+                        WHEN threads.snoozed_until IS NOT NULL
+                             AND excluded.is_archived = 1
+                             AND excluded.is_trashed = 0
+                             AND excluded.message_count <= threads.message_count
+                        THEN threads.snoozed_until
+                        ELSE NULL
+                    END,
                     last_message_at = excluded.last_message_at,
                     message_count = excluded.message_count,
                     ai_confidence = COALESCE(threads.ai_confidence, excluded.ai_confidence),
@@ -550,18 +559,27 @@ pub fn upsert_fetched_threads_with_new_messages(
                     .transpose()
                     .map_err(|e| HearthError::Serialization(e.to_string()))?;
 
+                let search_text = hearth_core::extract_searchable_body(
+                    msg.body_text.as_deref(),
+                    msg.body_html.as_deref(),
+                );
+
                 tx.execute(
                     "INSERT INTO messages (
                         id, thread_id, account_id, provider_message_id,
                         from_json, to_json, cc_json, bcc_json,
-                        subject, snippet, body_text, body_html,
+                        subject, snippet, body_text, body_html, search_text,
                         sent_at, is_unread, is_draft, has_attachments, headers_json, created_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                      ON CONFLICT(id) DO UPDATE SET
                         subject = excluded.subject,
                         snippet = excluded.snippet,
                         body_text = COALESCE(excluded.body_text, messages.body_text),
                         body_html = COALESCE(excluded.body_html, messages.body_html),
+                        search_text = CASE
+                            WHEN excluded.search_text != '' THEN excluded.search_text
+                            ELSE COALESCE(messages.search_text, excluded.search_text)
+                        END,
                         is_unread = excluded.is_unread,
                         is_draft = excluded.is_draft,
                         has_attachments = excluded.has_attachments,
@@ -579,6 +597,7 @@ pub fn upsert_fetched_threads_with_new_messages(
                         msg.snippet,
                         msg.body_text,
                         msg.body_html,
+                        search_text,
                         msg.sent_at.to_rfc3339(),
                         if msg.is_unread { 1 } else { 0 },
                         if msg.is_draft { 1 } else { 0 },
@@ -1824,7 +1843,7 @@ pub fn list_locally_archived_for_repair(
                      AND q.status IN ('pending', 'in_flight')
                      AND q.op_kind = 'unarchive'
                )
-             ORDER BY t.last_message_at DESC",
+             ORDER BY t.last_message_at DESC, t.id ASC",
         )?;
         let rows = stmt.query_map(
             params![account_id, hearth_core::types::SPAM_CATEGORY_ID],
@@ -2050,18 +2069,27 @@ pub fn upsert_sent_backfill_threads(
                     .transpose()
                     .map_err(|e| HearthError::Serialization(e.to_string()))?;
 
+                let search_text = hearth_core::extract_searchable_body(
+                    msg.body_text.as_deref(),
+                    msg.body_html.as_deref(),
+                );
+
                 tx.execute(
                     "INSERT INTO messages (
                         id, thread_id, account_id, provider_message_id,
                         from_json, to_json, cc_json, bcc_json,
-                        subject, snippet, body_text, body_html,
+                        subject, snippet, body_text, body_html, search_text,
                         sent_at, is_unread, is_draft, has_attachments, headers_json, created_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                      ON CONFLICT(id) DO UPDATE SET
                         subject = excluded.subject,
                         snippet = excluded.snippet,
                         body_text = COALESCE(excluded.body_text, messages.body_text),
                         body_html = COALESCE(excluded.body_html, messages.body_html),
+                        search_text = CASE
+                            WHEN excluded.search_text != '' THEN excluded.search_text
+                            ELSE COALESCE(messages.search_text, excluded.search_text)
+                        END,
                         has_attachments = excluded.has_attachments,
                         headers_json = COALESCE(excluded.headers_json, messages.headers_json)",
                     params![
@@ -2077,6 +2105,7 @@ pub fn upsert_sent_backfill_threads(
                         msg.snippet,
                         msg.body_text,
                         msg.body_html,
+                        search_text,
                         msg.sent_at.to_rfc3339(),
                         if msg.is_unread { 1 } else { 0 },
                         if msg.is_draft { 1 } else { 0 },

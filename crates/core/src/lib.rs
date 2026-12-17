@@ -9,11 +9,14 @@ pub mod error;
 pub mod mime_builder;
 pub mod outbox;
 pub mod privacy;
+pub mod profile_portability;
+pub mod search;
 pub mod secrets;
 pub mod send_queue;
 pub mod snippet;
 pub mod traits;
 pub mod types;
+pub mod unsubscribe;
 
 pub use config::{
     app_data_dir, classifier_profile_privacy_badge, default_config_path,
@@ -46,7 +49,7 @@ pub use db::{
     inspect_schema_version_in_conn, refile_inbox_threads_for_sender_rule_conn,
     resolve_gmail_category_for_thread_conn, resolve_visible_category_id_conn,
     restore_sender_rule_conn, sent_backfill_metadata_key, set_account_tab_source_conn,
-    upsert_sender_rule_conn, Database, LATEST_MIGRATION_VERSION,
+    upsert_sender_rule_conn, Database, LATEST_MIGRATION_VERSION, METADATA_ACTIVE_SPACE_ID,
     METADATA_DRAFT_SYNC_DISCLOSURE_SHOWN, METADATA_NEEDS_V4_RECLASSIFY,
     METADATA_NEEDS_V6_RECLASSIFY, METADATA_SENT_BACKFILL_DONE_PREFIX, METADATA_SNIPPET_CLEANUP_V1,
     METADATA_SNIPPET_CLEANUP_V2,
@@ -96,6 +99,15 @@ pub use outbox::{
     NewSendIntent, SendIntent, SendIntentStatus,
 };
 pub use privacy::{classify_endpoint_privacy, offline_privacy_badge};
+pub use profile_portability::{
+    collect_referenced_keychain_items, export_settings_profile, import_settings_profile,
+    reject_secret_fields_in_toml, ExportedSettingsProfile, PortableSettingsProfile,
+    ProfilePortabilitySummary, PORTABLE_PROFILE_FILENAME, PORTABLE_PROFILE_FORMAT_VERSION,
+};
+pub use search::{
+    compile_column_query, compile_text_query, extract_searchable_body, parse_search_date_bound,
+    CompiledTextQuery,
+};
 pub use secrets::{
     imap_password_secret_key, normalize_app_password, redact_secret, InMemorySecretStore,
     KeychainSecretStore,
@@ -118,21 +130,25 @@ pub use snippet::{
     strip_css_blocks, MAX_SNIPPET_CHARS,
 };
 pub use traits::{DecisionProvider, DraftProvider, MailProvider, SecretStore};
+pub use unsubscribe::{
+    parse_unsubscribe_headers, validate_public_https_url, UnsubscribeInfo, UnsubscribeKind,
+    UnsubscribeMailto,
+};
 pub use types::{
     all_imap_presets, extract_email_domain, gmail_category_label_to_category_id,
     gmail_category_label_to_slug, imap_preset_defaults, is_needs_reply_category_ref,
     is_spam_category_ref, is_top_level_tab_ref, is_updates_sub_category_ref, matches_sender_key,
     matches_subject_pattern, normalize_sender_key, resolve_latest_gmail_category_from_messages,
-    Account, AccountTabSource, AttachmentInfo, Category, CategoryKind, DecisionRequest,
-    DecisionResponse, DecisionTaskKind, DraftReplyMode, DraftRequest, DraftResponse,
-    DraftSuggestionKind, DraftTone, EmailAddress, FetchedThread, HealthStatus, ImapAccountConfig,
-    ImapConnectionParams, ImapConnectionTestResult, ImapDiscoveredFolders, ImapPreset,
-    ImapPresetDefaults, ImapTestStep, ImapTestStepResult, ImapTlsMode, Label, LabelKind,
-    LabelScore, MailProviderKind, Message, NetworkLogEntry, NetworkLogPurpose, OpKind, OpStatus,
-    Operation, OutgoingAttachment, PrivacyBadge, PrivacyScope, ProviderHealth, SendResult,
-    SenderBundlePref,
-    SenderRule, SenderRuleSource, SiblingThreadSnapshot, SyncResult, Thread,
-    ThreadClassificationUpdate, UpsertSenderRule, UpsertSenderRuleOutcome, UserInitiatedSend,
+    Account, AccountTabSource, AttachmentInfo, Category, CategoryKind, CreateSpaceRequest,
+    DecisionRequest, DecisionResponse, DecisionTaskKind, DraftReplyMode, DraftRequest,
+    DraftResponse, DraftSuggestionKind, DraftTone, EmailAddress, FetchedThread, HealthStatus,
+    ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapDiscoveredFolders,
+    ImapPreset, ImapPresetDefaults, ImapTestStep, ImapTestStepResult, ImapTlsMode, Label,
+    LabelKind, LabelScore, MailProviderKind, Message, NetworkLogEntry, NetworkLogPurpose, OpKind,
+    OpStatus, Operation, OutgoingAttachment, PrivacyBadge, PrivacyScope, ProviderHealth,
+    SendResult, SenderBundlePref, SenderRule, SenderRuleSource, SiblingThreadSnapshot, Space,
+    SpaceColorPreset, SyncResult, Thread, ThreadClassificationUpdate, UpdateSpaceRequest,
+    UpsertSenderRule, UpsertSenderRuleOutcome, UserInitiatedSend,
     CLASSIFICATION_SOURCE_BULK_GUARD, CLASSIFICATION_SOURCE_FALLBACK,
     CLASSIFICATION_SOURCE_GMAIL_CATEGORY,
     CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_MODEL,

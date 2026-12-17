@@ -13,6 +13,7 @@ import {
   type SendQueueChangedEvent,
   type SenderBundlePref,
   type SenderRule,
+  type Space,
   type StorageStatus,
   type Thread,
 } from "../contracts";
@@ -20,6 +21,7 @@ import { BROWSER_DEMO_STORAGE_STATUS } from "../demoFallback";
 import { draftSyncManager } from "../ui/compose/draftSyncManager";
 import {
   ALL_ACCOUNT_ID,
+  ALL_SPACE_ID,
   classifySyncError,
   computeRetryAtMs,
   isSyncErrorKind,
@@ -41,6 +43,8 @@ export interface UseLiveAppEventsOptions {
   setConfigReady: React.Dispatch<React.SetStateAction<boolean>>;
   setStartupOnboardingChecked: React.Dispatch<React.SetStateAction<boolean>>;
   setAccounts: React.Dispatch<React.SetStateAction<Account[]>>;
+  setSpaces: React.Dispatch<React.SetStateAction<Space[]>>;
+  setActiveSpaceId: React.Dispatch<React.SetStateAction<string>>;
   setAccountTabSources: React.Dispatch<
     React.SetStateAction<Record<string, AccountTabSource>>
   >;
@@ -121,6 +125,8 @@ export function useLiveAppEvents({
   setConfigReady,
   setStartupOnboardingChecked,
   setAccounts,
+  setSpaces,
+  setActiveSpaceId,
   setAccountTabSources,
   setCategories,
   setLastSyncedAt,
@@ -191,6 +197,20 @@ export function useLiveAppEvents({
 
       const accountsRequest = hearthApi.listAccounts();
       void loadSpamThreads().catch(() => {});
+      void Promise.allSettled([
+        hearthApi.listSpaces?.() ?? Promise.resolve([]),
+        hearthApi.getActiveSpace?.() ?? Promise.resolve(null),
+      ]).then(([spacesRes, activeSpaceRes]) => {
+        if (!active) return;
+        if (spacesRes.status === "fulfilled" && Array.isArray(spacesRes.value)) {
+          setSpaces(spacesRes.value);
+          const persisted =
+            activeSpaceRes.status === "fulfilled" ? activeSpaceRes.value : null;
+          const valid =
+            Boolean(persisted) && spacesRes.value.some((s) => s.id === persisted);
+          setActiveSpaceId(valid && persisted ? persisted : ALL_SPACE_ID);
+        }
+      });
       void Promise.allSettled([
         accountsRequest,
         hearthApi.listCategories(),
@@ -766,6 +786,8 @@ export function useLiveAppEvents({
     setConfigReady,
     setStartupOnboardingChecked,
     setAccounts,
+    setSpaces,
+    setActiveSpaceId,
     setAccountTabSources,
     setCategories,
     setLastSyncedAt,

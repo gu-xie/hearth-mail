@@ -11,6 +11,10 @@ use hearth_core::{
 
 use crate::network_log::NetworkLogSink;
 use crate::provider::{OffDraftProvider, OpenAiCompatibleDraftProvider};
+use crate::summarize::{
+    build_summary_user_prompt, parse_summary_output, ThreadSummaryRequest, ThreadSummaryResponse,
+    SUMMARY_SYSTEM_PROMPT,
+};
 
 /// Approval hook consulted before falling back from a local/LAN drafting profile
 /// to an external cloud drafting profile (`ask_before_cloud_fallback`).
@@ -58,6 +62,7 @@ impl CloudFallbackApprover for AllowCloudFallbackApprover {
 
 struct RouterEntry {
     provider: Arc<dyn DraftProvider>,
+    openai: Option<Arc<OpenAiCompatibleDraftProvider>>,
     badge: PrivacyBadge,
     keychain_item: Option<String>,
     is_off: bool,
@@ -120,19 +125,22 @@ impl DraftRouter {
             let entry = match profile.kind {
                 DraftProfileKind::Off => RouterEntry {
                     provider: Arc::new(OffDraftProvider::new()),
+                    openai: None,
                     badge: offline_privacy_badge(),
                     keychain_item: None,
                     is_off: true,
                 },
                 DraftProfileKind::OpenaiCompatible => {
-                    let provider = OpenAiCompatibleDraftProvider::from_profile_with_http_builder(
-                        id.clone(),
-                        profile,
-                        config.drafting.timeout_ms,
-                        Arc::clone(&secrets),
-                        Arc::clone(&network_log),
-                        make_builder(),
-                    )?;
+                    let provider = Arc::new(
+                        OpenAiCompatibleDraftProvider::from_profile_with_http_builder(
+                            id.clone(),
+                            profile,
+                            config.drafting.timeout_ms,
+                            Arc::clone(&secrets),
+                            Arc::clone(&network_log),
+                            make_builder(),
+                        )?,
+                    );
                     let badge = provider.privacy_badge().clone();
                     let keychain_item = profile
                         .keychain_item
@@ -141,7 +149,8 @@ impl DraftRouter {
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string);
                     RouterEntry {
-                        provider: Arc::new(provider),
+                        provider: Arc::clone(&provider) as Arc<dyn DraftProvider>,
+                        openai: Some(provider),
                         badge,
                         keychain_item,
                         is_off: false,
@@ -253,6 +262,102 @@ impl DraftRouter {
             )));
         }
         entry.provider.draft(req).await
+    }
+
+    /// Generates a structured thread TL;DR, key points, action items, and review-only
+    /// quick replies using the configured drafting profile chain and privacy guards.
+    pub async fn summarize_thread(
+        &self,
+        req: &ThreadSummaryRequest,
+    ) -> Result<ThreadSummaryResponse> {
+        let active_entry = self.providers.get(&self.active_id).ok_or_else(|| {
+            HearthError::Config(format!(
+                "drafting.active '{}' not found in drafting.profiles",
+                self.active_id
+            ))
+        })?;
+        let active_is_cloud = active_entry.badge.is_cloud;
+        let user_prompt = build_summary_user_prompt(req);
+        let chain = self.ordered_chain();
+        let mut last_error: Option<HearthError> = None;
+
+        for (idx, profile_id) in chain.iter().enumerate() {
+            let entry = &self.providers[profile_id];
+
+            if entry.is_off {
+                if idx == 0 {
+                    last_error = Some(HearthError::Unsupported(
+                        "AI drafting is set to 'off'. Enable a local or network AI profile in Settings -> AI to summarize threads."
+                            .to_string(),
+                    ));
+                }
+                continue;
+            }
+
+            if self.local_only_mode && entry.badge.is_cloud {
+                last_error = Some(HearthError::ApprovalRequired(format!(
+                    "cloud AI profile '{profile_id}' is blocked by privacy.local_only_mode"
+                )));
+                continue;
+            }
+
+            if self.entry_missing_cloud_key(entry) {
+                last_error = Some(HearthError::SecretStore(format!(
+                    "cloud AI profile '{profile_id}' (host '{}') requires an API key before any mail text can leave this device",
+                    entry.badge.host
+                )));
+                continue;
+            }
+
+            if idx > 0 && !active_is_cloud && entry.badge.is_cloud && self.ask_before_cloud_fallback
+            {
+                let approved = self
+                    .cloud_approver
+                    .approve_cloud_fallback(&self.active_id, profile_id, &entry.badge)
+                    .await?;
+                if !approved {
+                    last_error = Some(HearthError::ApprovalRequired(format!(
+                        "cloud fallback from '{}' to '{}' ({}) requires user approval",
+                        self.active_id, profile_id, entry.badge.label
+                    )));
+                    continue;
+                }
+            }
+
+            let Some(openai) = &entry.openai else {
+                continue;
+            };
+
+            match openai
+                .complete_chat(SUMMARY_SYSTEM_PROMPT, &user_prompt, 512)
+                .await
+            {
+                Ok((raw_text, latency_ms)) => {
+                    let parsed = parse_summary_output(&raw_text);
+                    return Ok(ThreadSummaryResponse {
+                        thread_id: req.thread_id.clone(),
+                        summary: parsed.summary,
+                        key_points: parsed.key_points,
+                        action_items: parsed.action_items,
+                        quick_replies: parsed.quick_replies,
+                        provider_id: profile_id.clone(),
+                        model: openai.model().to_string(),
+                        latency_ms,
+                        leaves_device: entry.badge.leaves_device,
+                        privacy_badge: entry.badge.clone(),
+                        cached: false,
+                    });
+                }
+                Err(err) => {
+                    last_error = Some(err);
+                }
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| HearthError::Provider {
+            provider: self.active_id.clone(),
+            message: "no AI profiles succeeded for thread summary".to_string(),
+        }))
     }
 
     fn ordered_chain(&self) -> Vec<String> {

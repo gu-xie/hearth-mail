@@ -13,10 +13,15 @@ import {
   type NetworkLogEntry,
   type OpQueueItem,
   type PrivacyBadge,
+  type QuickReplySuggestion,
   type SendMessageRequest,
   type SendResult,
+  type Space,
   type StorageStatus,
   type Thread,
+  type ThreadSummaryResponse,
+  type UnsubscribeInfo,
+  type UnsubscribeResult,
 } from "./contracts";
 import {
   BROWSER_DEMO_ACCOUNTS,
@@ -47,6 +52,7 @@ import { useSelfAliases } from "./ui/compose/selfAliases";
 import { GoogleContactsReconnectBanner } from "./ui/contacts";
 import {
   ALL_ACCOUNT_ID,
+  ALL_SPACE_ID,
   DEFAULT_SPLIT_CATEGORIES,
   InboxWorkspace,
   QuitWithInFlightDialog,
@@ -78,6 +84,7 @@ import {
   SettingsPanel,
   resolveSendingDelaySeconds,
   type SettingsTabId,
+  type SpacesSettingsApi,
 } from "./ui/settings";
 import {
   resolveDarkEmailDimImages,
@@ -216,6 +223,12 @@ function MainApp() {
   const [accounts, setAccounts] = useState<Account[]>(() =>
     tauri ? [] : BROWSER_DEMO_ACCOUNTS,
   );
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [demoSpaces, setDemoSpaces] = useState<Space[]>([]);
+  const [activeSpaceId, setActiveSpaceId] = useState<string>(ALL_SPACE_ID);
+  const demoSpacesRef = useRef<Space[]>(demoSpaces);
+  demoSpacesRef.current = demoSpaces;
+  const demoSpaceSeqRef = useRef(0);
   const [accountTabSources, setAccountTabSources] = useState<
     Record<string, AccountTabSource>
   >(() => (tauri ? {} : BROWSER_DEMO_ACCOUNT_TAB_SOURCES));
@@ -228,6 +241,7 @@ function MainApp() {
   const [demoThreads, setDemoThreads] = useState<Thread[]>(() => BROWSER_DEMO_THREADS);
   const [spamThreads, setSpamThreads] = useState<Thread[]>([]);
   const [sentThreads, setSentThreads] = useState<Thread[]>([]);
+  const [snoozedThreads, setSnoozedThreads] = useState<Thread[]>([]);
 
   const [composePrefill, setComposePrefill] = useState<ComposePrefillState | null>(null);
   const [composeDraftId, setComposeDraftId] = useState("");
@@ -248,6 +262,7 @@ function MainApp() {
   const loadGeneration = useRef(0);
   const spamLoadGeneration = useRef(0);
   const sentLoadGeneration = useRef(0);
+  const snoozedLoadGeneration = useRef(0);
   const activeFolderRef = useRef<{ folder: AccountFolder; accountId: string }>({
     folder: "inbox",
     accountId: ALL_ACCOUNT_ID,
@@ -343,6 +358,25 @@ function MainApp() {
       });
     }
     return sentOnly;
+  }, []);
+
+  const loadSnoozedThreads = useCallback(async (accountId?: string | null) => {
+    const generation = ++snoozedLoadGeneration.current;
+    const rows = await hearthApi.listThreads({
+      folder: "snoozed",
+      account_id: accountId && accountId !== ALL_ACCOUNT_ID ? accountId : null,
+      limit: 100,
+    });
+    const snoozedOnly = Array.isArray(rows) ? rows.filter((t) => Boolean(t.snoozed_until)) : [];
+    if (generation === snoozedLoadGeneration.current) {
+      setSnoozedThreads((prev) => {
+        if (!accountId || accountId === ALL_ACCOUNT_ID) {
+          return snoozedOnly;
+        }
+        return [...prev.filter((t) => t.account_id !== accountId), ...snoozedOnly];
+      });
+    }
+    return snoozedOnly;
   }, []);
 
   const loadSpamThreads = useCallback(async (accountId?: string | null) => {
@@ -453,11 +487,20 @@ function MainApp() {
   const shownCategories = demoInbox ? BROWSER_DEMO_CATEGORIES : categories;
   const shownThreads = demoInbox ? demoThreads : threads;
   const combinedShownThreads = useMemo(() => {
-    if (showDemoData || (spamThreads.length === 0 && sentThreads.length === 0)) {
+    if (
+      showDemoData ||
+      (spamThreads.length === 0 && sentThreads.length === 0 && snoozedThreads.length === 0)
+    ) {
       return shownThreads;
     }
     const seen = new Set(shownThreads.map((t) => t.id));
     const extras: Thread[] = [];
+    for (const t of snoozedThreads) {
+      if (!seen.has(t.id)) {
+        seen.add(t.id);
+        extras.push(t);
+      }
+    }
     for (const t of sentThreads) {
       if (!seen.has(t.id)) {
         seen.add(t.id);
@@ -471,7 +514,7 @@ function MainApp() {
       }
     }
     return extras.length > 0 ? [...shownThreads, ...extras] : shownThreads;
-  }, [showDemoData, shownThreads, sentThreads, spamThreads]);
+  }, [showDemoData, shownThreads, snoozedThreads, sentThreads, spamThreads]);
 
   const activeClassifierId = config.classifier.active;
   const activeClassifierKind =
@@ -630,12 +673,125 @@ function MainApp() {
   });
   installAndRestartRef.current = updater.installAndRestart;
 
+  const refreshSpaces = useCallback(async () => {
+    if (!tauri) return;
+    const [spacesRes, activeRes, acctsRes] = await Promise.allSettled([
+      hearthApi.listSpaces(),
+      hearthApi.getActiveSpace(),
+      hearthApi.listAccounts(),
+    ]);
+    if (spacesRes.status === "fulfilled") {
+      setSpaces(spacesRes.value);
+      if (activeRes.status === "fulfilled") {
+        const persisted = activeRes.value;
+        const stillExists =
+          Boolean(persisted) && spacesRes.value.some((s) => s.id === persisted);
+        setActiveSpaceId(stillExists && persisted ? persisted : ALL_SPACE_ID);
+      } else {
+        setActiveSpaceId((prev) =>
+          prev !== ALL_SPACE_ID && spacesRes.value.some((s) => s.id === prev)
+            ? prev
+            : ALL_SPACE_ID,
+        );
+      }
+    }
+    if (acctsRes.status === "fulfilled") {
+      setAccounts(acctsRes.value);
+    }
+  }, [tauri]);
+
+  const handleActiveSpaceChange = useCallback(
+    (nextSpaceId: string) => {
+      const normalized =
+        nextSpaceId && nextSpaceId !== ALL_SPACE_ID ? nextSpaceId : ALL_SPACE_ID;
+      setActiveSpaceId(normalized);
+      if (!showDemoData && tauri) {
+        void hearthApi
+          .setActiveSpace(normalized === ALL_SPACE_ID ? null : normalized)
+          .catch(() => {});
+      }
+    },
+    [showDemoData, tauri],
+  );
+
+  const demoSpacesApi = useMemo<SpacesSettingsApi>(
+    () => ({
+      listSpaces: async () => [...demoSpacesRef.current],
+      createSpace: async (req) => {
+        const name = req.name.trim();
+        if (!name) throw new Error("Space name cannot be empty.");
+        if (name.toLowerCase() === "all") {
+          throw new Error('Space name "All" is reserved.');
+        }
+        const id = `demo-space-${++demoSpaceSeqRef.current}`;
+        const assigned = [...new Set(req.account_ids ?? [])];
+        const created: Space = {
+          id,
+          name,
+          color_preset: req.color_preset,
+          sort_order: demoSpacesRef.current.length,
+          created_at: new Date().toISOString(),
+          account_ids: assigned,
+        };
+        const next = [
+          ...demoSpacesRef.current.map((s) => ({
+            ...s,
+            account_ids: s.account_ids.filter((accId) => !assigned.includes(accId)),
+          })),
+          created,
+        ];
+        demoSpacesRef.current = next;
+        setDemoSpaces(next);
+        return created;
+      },
+      updateSpace: async (req) => {
+        const name = req.name.trim();
+        if (!name) throw new Error("Space name cannot be empty.");
+        if (name.toLowerCase() === "all") {
+          throw new Error('Space name "All" is reserved.');
+        }
+        const assigned = req.account_ids !== undefined ? [...new Set(req.account_ids)] : undefined;
+        let updated: Space | null = null;
+        const next = demoSpacesRef.current.map((s) => {
+          if (s.id === req.id) {
+            updated = {
+              ...s,
+              name,
+              color_preset: req.color_preset,
+              account_ids: assigned ?? s.account_ids,
+            };
+            return updated;
+          }
+          if (assigned) {
+            return {
+              ...s,
+              account_ids: s.account_ids.filter((accId) => !assigned.includes(accId)),
+            };
+          }
+          return s;
+        });
+        if (!updated) throw new Error("Space not found.");
+        demoSpacesRef.current = next;
+        setDemoSpaces(next);
+        return updated;
+      },
+      deleteSpace: async (spaceId) => {
+        const next = demoSpacesRef.current.filter((s) => s.id !== spaceId);
+        demoSpacesRef.current = next;
+        setDemoSpaces(next);
+        setActiveSpaceId((prev) => (prev === spaceId ? ALL_SPACE_ID : prev));
+      },
+    }),
+    [],
+  );
+
   const refreshInboxData = useCallback(async () => {
     if (!tauri) return;
-    const [accts, cats, list] = await Promise.allSettled([
+    const [accts, cats, list, spacesRes] = await Promise.allSettled([
       hearthApi.listAccounts(),
       hearthApi.listCategories(),
       loadInboxPages(),
+      hearthApi.listSpaces(),
     ]);
     const spamScope =
       activeFolderRef.current.folder === "spam"
@@ -659,6 +815,14 @@ function MainApp() {
       .catch(() => {});
     if (accts.status === "fulfilled") setAccounts(accts.value);
     if (cats.status === "fulfilled") setCategories(cats.value);
+    if (spacesRes.status === "fulfilled") {
+      setSpaces(spacesRes.value);
+      setActiveSpaceId((prev) =>
+        prev !== ALL_SPACE_ID && spacesRes.value.some((s) => s.id === prev)
+          ? prev
+          : ALL_SPACE_ID,
+      );
+    }
     setDataIncomplete(
       accts.status === "rejected" ||
         cats.status === "rejected" ||
@@ -896,6 +1060,8 @@ function MainApp() {
     setConfigReady,
     setStartupOnboardingChecked,
     setAccounts,
+    setSpaces,
+    setActiveSpaceId,
     setAccountTabSources,
     setCategories,
     setLastSyncedAt,
@@ -1056,6 +1222,8 @@ function MainApp() {
         }
       } else if (folder === "spam" && !showDemoData) {
         void loadSpamThreads(accountId).catch(() => {});
+      } else if (folder === "snoozed" && !showDemoData) {
+        void loadSnoozedThreads(accountId).catch(() => {});
       } else if (folder === "sent" && !showDemoData) {
         void loadSentThreads(accountId).catch(() => {});
         void refreshOutbox();
@@ -1066,9 +1234,138 @@ function MainApp() {
       refreshLocalDrafts,
       refreshScheduledSends,
       loadSpamThreads,
+      loadSnoozedThreads,
       loadSentThreads,
       refreshOutbox,
     ],
+  );
+
+  const handleUnsubscribeThread = useCallback(
+    async (
+      thread: Thread,
+      info: UnsubscribeInfo,
+    ): Promise<UnsubscribeResult> => {
+      if (!tauri || showDemoData) {
+        if (info.kind === "mailto" && info.mailto) {
+          setComposePrefill({
+            to: info.mailto.to,
+            cc: "",
+            bcc: "",
+            subject: info.mailto.subject ?? "Unsubscribe",
+            body: info.mailto.body ?? "Please unsubscribe me from this mailing list.",
+          });
+          setComposeAccountId(thread.account_id);
+          setComposeMountSeq((seq) => seq + 1);
+          setComposeOpen(true);
+          return {
+            status: "compose_mailto",
+            kind: "mailto",
+            host: info.host ?? null,
+            mailto: info.mailto,
+            http_status: null,
+          };
+        }
+        return {
+          status: info.kind === "https_link" ? "opened_browser" : "unsubscribed",
+          kind: info.kind,
+          host: info.host ?? null,
+          mailto: info.mailto ?? null,
+          http_status: info.kind === "one_click_https" ? 200 : null,
+        };
+      }
+      const res = await hearthApi.unsubscribeThread(thread.id, true);
+      if (res.status === "compose_mailto" && res.mailto) {
+        setComposePrefill({
+          to: res.mailto.to,
+          cc: "",
+          bcc: "",
+          subject: res.mailto.subject ?? "Unsubscribe",
+          body: res.mailto.body ?? "Please unsubscribe me from this mailing list.",
+        });
+        setComposeAccountId(thread.account_id);
+        setComposeMountSeq((seq) => seq + 1);
+        setComposeOpen(true);
+      }
+      return res;
+    },
+    [tauri, showDemoData],
+  );
+
+  const handleSummarizeThread = useCallback(
+    async (
+      thread: Thread,
+      forceRefresh: boolean,
+    ): Promise<ThreadSummaryResponse> => {
+      if (!tauri || showDemoData) {
+        const sender =
+          thread.participants[0]?.name || thread.participants[0]?.email || "the sender";
+        return {
+          thread_id: thread.id,
+          summary: `${thread.message_count}-message thread on "${thread.subject || "(No subject)"}" — latest from ${sender}: ${thread.snippet || "Ready for review."}`,
+          key_points: thread.snippet ? [`${sender}: ${thread.snippet}`] : [],
+          action_items: thread.needs_reply
+            ? [`Reply to ${sender} regarding "${thread.subject || "this thread"}".`]
+            : [],
+          quick_replies: [
+            {
+              label: "Sounds good",
+              body: "Thanks for the update — sounds good to me!",
+            },
+            {
+              label: "Ask for details",
+              body: "Thanks for reaching out. Could you share a bit more detail on next steps?",
+            },
+            {
+              label: "Follow up later",
+              body: "Got it, thank you! I'll review this and follow up shortly.",
+            },
+          ],
+          provider_id: "demo-local",
+          model: "local-demo",
+          latency_ms: 12,
+          leaves_device: false,
+          privacy_badge: {
+            scope: "on_this_mac",
+            label: "Stays on this device",
+            host: "127.0.0.1",
+            leaves_device: false,
+            is_cloud: false,
+          },
+          cached: false,
+        };
+      }
+      return hearthApi.summarizeThread(thread.id, forceRefresh);
+    },
+    [tauri, showDemoData],
+  );
+
+  const handleUseQuickReply = useCallback(
+    (thread: Thread, suggestion: QuickReplySuggestion) => {
+      const account = shownAccounts.find((a) => a.id === thread.account_id);
+      const selfEmail = account?.email?.toLowerCase() ?? "";
+      const recipient =
+        thread.participants.find((p) => p.email.toLowerCase() !== selfEmail) ??
+        thread.participants[0];
+      const to = recipient
+        ? recipient.name
+          ? `${recipient.name} <${recipient.email}>`
+          : recipient.email
+        : "";
+      setReplyTarget({
+        thread,
+        mode: "reply",
+        actionSeq: ++replyActionSeq.current,
+        restoredDraft: {
+          body: suggestion.body,
+          to,
+          cc: "",
+          bcc: "",
+          mode: "reply",
+          accountId: thread.account_id,
+        },
+      });
+    },
+    [shownAccounts],
   );
 
   const handleReconnectAccount = useCallback(
@@ -1187,6 +1484,11 @@ function MainApp() {
           setView("inbox");
         }}
         onAccountsChanged={() => void refreshInboxData()}
+        spaces={showDemoData ? demoSpaces : spaces}
+        spacesApi={showDemoData ? demoSpacesApi : undefined}
+        onSpacesChanged={() => {
+          if (!showDemoData) void refreshSpaces();
+        }}
         onRerunSetup={handleRerunSetup}
         updateStatus={effectiveUpdateStatus}
         updateChecking={updater.checking}
@@ -1259,6 +1561,9 @@ function MainApp() {
               categories={shownCategories}
               threads={combinedShownThreads}
               accounts={shownAccounts}
+              spaces={showDemoData ? demoSpaces : spaces}
+              activeSpaceId={activeSpaceId}
+              onActiveSpaceChange={handleActiveSpaceChange}
               accountTabSources={shownAccountTabSources}
               openThreadRequest={openThreadRequest}
               openScheduledRequest={openScheduledRequest}
@@ -1274,6 +1579,9 @@ function MainApp() {
                 config.privacy.load_remote_images_by_default
               }
               onFolderChange={handleFolderChange}
+              onUnsubscribeThread={handleUnsubscribeThread}
+              onSummarizeThread={handleSummarizeThread}
+              onUseQuickReply={handleUseQuickReply}
               isLoadingList={isLoadingList && !demoInbox}
               isSyncing={isSyncing}
               lastSyncedAt={lastSyncedAt}

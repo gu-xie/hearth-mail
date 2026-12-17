@@ -839,6 +839,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
       "sidebar-sent-nav",
       "sidebar-archived-nav",
       "sidebar-starred-nav",
+      "sidebar-snoozed-nav",
       "sidebar-spam-nav",
     ];
     const expectedLabels = [
@@ -852,6 +853,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
       "Sent",
       "Archived",
       "Starred",
+      "Snoozed",
       "Spam",
     ];
 

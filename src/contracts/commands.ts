@@ -24,6 +24,7 @@ import type {
   ContactSearchRequest,
   ContactSourcesStatus,
   ContactSuggestion,
+  CreateSpaceRequest,
   DecisionResponse,
   DefaultMailAppStatus,
   DisconnectAccountResult,
@@ -32,6 +33,7 @@ import type {
   DraftResponse,
   DraftSyncState,
   EnqueueOpRequest,
+  ExportedSettingsProfile,
   FetchedThread,
   ForgottenContact,
   GmailOAuthClientKind,
@@ -41,6 +43,7 @@ import type {
   ImapConnectionTestResult,
   ImportMessageAttachmentRequest,
   ImportMessageInlineImageRequest,
+  ImportSettingsProfileResult,
   InstallLocationStatus,
   ListThreadsRequest,
   MailProviderKind,
@@ -72,14 +75,20 @@ import type {
   SendMessageRequest,
   SendQueuedNowResult,
   SendResult,
+  Space,
   StorageStatus,
   SwitchAccountToAppPasswordRequest,
   SwitchAccountToAppPasswordResult,
   SyncResult,
+  TestClassifySampleRequest,
+  TestClassifySampleResult,
   Thread,
+  ThreadSummaryResponse,
   UndoQueuedSendResult,
+  UnsubscribeResult,
   UpdateCheckResult,
   UpdateDraftAttachmentRequest,
+  UpdateSpaceRequest,
   UpsertSenderRuleRequest,
   WhatsNewState,
 } from "./types";
@@ -89,6 +98,13 @@ export const HEARTH_COMMANDS = {
   OPEN_POPOUT: "open_popout",
   OPEN_MAIN_SETTINGS: "open_main_settings",
   LIST_ACCOUNTS: "list_accounts",
+  LIST_SPACES: "list_spaces",
+  CREATE_SPACE: "create_space",
+  UPDATE_SPACE: "update_space",
+  DELETE_SPACE: "delete_space",
+  ASSIGN_ACCOUNT_SPACE: "assign_account_space",
+  GET_ACTIVE_SPACE: "get_active_space",
+  SET_ACTIVE_SPACE: "set_active_space",
   START_OAUTH_LOGIN: "start_oauth_login",
   REMOVE_ACCOUNT: "remove_account",
   TRIGGER_SYNC: "trigger_sync",
@@ -128,10 +144,14 @@ export const HEARTH_COMMANDS = {
   CLASSIFY_THREAD: "classify_thread",
   CLASSIFY_BACKLOG: "classify_backlog",
   CHECK_CLASSIFIER_HEALTH: "check_classifier_health",
+  TEST_CLASSIFY_SAMPLE: "test_classify_sample",
   GENERATE_DRAFT: "generate_draft",
   CANCEL_DRAFT_REQUEST: "cancel_draft_request",
+  SUMMARIZE_THREAD: "summarize_thread",
   GET_CONFIG: "get_config",
   SAVE_CONFIG: "save_config",
+  EXPORT_SETTINGS_PROFILE: "export_settings_profile",
+  IMPORT_SETTINGS_PROFILE: "import_settings_profile",
   GET_PRIVACY_BADGE: "get_privacy_badge",
   LIST_NETWORK_LOG: "list_network_log",
   SET_PROVIDER_SECRET: "set_provider_secret",
@@ -154,6 +174,7 @@ export const HEARTH_COMMANDS = {
   CLEAR_GMAIL_OAUTH_CLIENT: "clear_gmail_oauth_client",
   OPEN_EXTERNAL_URL: "open_external_url",
   OPEN_EMAIL_LINK: "open_email_link",
+  UNSUBSCRIBE_THREAD: "unsubscribe_thread",
   DISCOVER_AI_SERVERS: "discover_ai_servers",
   GET_CONNECTIONS_HEALTH: "get_connections_health",
   LIST_SENDER_RULES: "list_sender_rules",
@@ -433,6 +454,13 @@ export const hearthApi = {
 
   cancelDraftRequest: (requestId: string): Promise<void> =>
     invoke(HEARTH_COMMANDS.CANCEL_DRAFT_REQUEST, { requestId }),
+
+  /** Generates a local-first TL;DR, key points, action items, and review-only quick replies for a thread. */
+  summarizeThread: (
+    threadId: string,
+    forceRefresh = false,
+  ): Promise<ThreadSummaryResponse> =>
+    invoke(HEARTH_COMMANDS.SUMMARIZE_THREAD, { threadId, forceRefresh }),
 
   getConfig: (): Promise<AppConfig> => invoke(HEARTH_COMMANDS.GET_CONFIG),
 
@@ -886,4 +914,75 @@ export const hearthApi = {
     gmailDraftId: string,
   ): Promise<boolean> =>
     invoke(HEARTH_COMMANDS.DELETE_GMAIL_DRAFT, { accountId, gmailDraftId }),
+
+  /** Lists all local Spaces in stable order, each with its assigned account IDs. */
+  listSpaces: (): Promise<Space[]> => invoke(HEARTH_COMMANDS.LIST_SPACES),
+
+  /** Creates a Space with a preset color and optional initial account assignments. */
+  createSpace: (req: CreateSpaceRequest): Promise<Space> =>
+    invoke(HEARTH_COMMANDS.CREATE_SPACE, {
+      req: {
+        name: req.name,
+        color_preset: req.color_preset,
+        account_ids: req.account_ids ?? [],
+      },
+    }),
+
+  /** Renames a Space, updates its color preset, and optionally replaces its assigned accounts. */
+  updateSpace: (req: UpdateSpaceRequest): Promise<Space> =>
+    invoke(HEARTH_COMMANDS.UPDATE_SPACE, { req }),
+
+  /** Deletes a Space, unassigning its accounts without deleting any mail. */
+  deleteSpace: (spaceId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.DELETE_SPACE, { spaceId }),
+
+  /** Assigns an account to a Space (moving it out of any previous Space) or unassigns it when null. */
+  assignAccountSpace: (
+    accountId: string,
+    spaceId: string | null,
+  ): Promise<void> =>
+    invoke(HEARTH_COMMANDS.ASSIGN_ACCOUNT_SPACE, {
+      accountId,
+      spaceId,
+    }),
+
+  /** Reads the persisted active Space ID (or null for All if unset or deleted). */
+  getActiveSpace: (): Promise<string | null> =>
+    invoke(HEARTH_COMMANDS.GET_ACTIVE_SPACE),
+
+  /** Persists the active Space ID (or clears it to All when null). */
+  setActiveSpace: (spaceId: string | null): Promise<string | null> =>
+    invoke(HEARTH_COMMANDS.SET_ACTIVE_SPACE, { spaceId }),
+
+  /** Executes a user-confirmed List-Unsubscribe action (RFC 8058 POST, browser link, or compose mailto). */
+  unsubscribeThread: (
+    threadId: string,
+    userConfirmed: boolean,
+  ): Promise<UnsubscribeResult> => {
+    if (userConfirmed !== true) {
+      return Promise.reject(
+        new Error("unsubscribeThread requires explicit userConfirmed === true"),
+      );
+    }
+    return invoke(HEARTH_COMMANDS.UNSUBSCRIBE_THREAD, {
+      threadId,
+      userConfirmed: true,
+    });
+  },
+
+  /** Exports portable settings as hearth-profile.toml without secrets (zero network calls). */
+  exportSettingsProfile: (): Promise<ExportedSettingsProfile> =>
+    invoke(HEARTH_COMMANDS.EXPORT_SETTINGS_PROFILE),
+
+  /** Imports portable settings from hearth-profile.toml, rejecting any secret fields (zero network calls). */
+  importSettingsProfile: (
+    tomlContent: string,
+  ): Promise<ImportSettingsProfileResult> =>
+    invoke(HEARTH_COMMANDS.IMPORT_SETTINGS_PROFILE, { tomlContent }),
+
+  /** Runs an ephemeral synthetic/pasted sample through one or two classifier profiles (never mutates inbox threads). */
+  testClassifySample: (
+    req: TestClassifySampleRequest,
+  ): Promise<TestClassifySampleResult> =>
+    invoke(HEARTH_COMMANDS.TEST_CLASSIFY_SAMPLE, { req }),
 };

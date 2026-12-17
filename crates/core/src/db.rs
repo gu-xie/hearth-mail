@@ -13,7 +13,8 @@ use crate::types::{
     normalize_sender_key, Account, AccountTabSource, Category, CategoryKind, EmailAddress,
     ImapAccountConfig, ImapPreset, ImapTlsMode, MailProviderKind, NetworkLogEntry,
     NetworkLogPurpose, SenderBundlePref, SenderRule, SenderRuleSource, SiblingThreadSnapshot,
-    Thread, ThreadClassificationUpdate, UpsertSenderRule, UpsertSenderRuleOutcome,
+    Space, SpaceColorPreset, Thread, ThreadClassificationUpdate, UpsertSenderRule,
+    UpsertSenderRuleOutcome,
     CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_GMAIL_CATEGORY,
     CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL,
     CLASSIFICATION_SOURCE_SENDER_RULE, FORUMS_CATEGORY_ID, IMPORTANT_CATEGORY_ID,
@@ -35,6 +36,8 @@ pub const METADATA_SNIPPET_CLEANUP_V2: &str = "snippet_cleanup_v2_done";
 pub const METADATA_SENT_BACKFILL_DONE_PREFIX: &str = "sent_backfill_done:";
 /// `app_metadata` one-way latch recording completion of the Phase 4 draft sync privacy disclosure (AC 108/109).
 pub const METADATA_DRAFT_SYNC_DISCLOSURE_SHOWN: &str = "draft_sync_disclosure_shown";
+/// `app_metadata` key recording the user's currently active Space ID across relaunches.
+pub const METADATA_ACTIVE_SPACE_ID: &str = "active_space_id";
 
 /// Returns the canonical `app_metadata` key recording Sent backfill completion for `account_id`.
 pub fn sent_backfill_metadata_key(account_id: &str) -> String {
@@ -42,7 +45,7 @@ pub fn sent_backfill_metadata_key(account_id: &str) -> String {
 }
 
 /// Highest SQLite migration version supported by this build of `hearth-core`.
-pub const LATEST_MIGRATION_VERSION: i64 = 13;
+pub const LATEST_MIGRATION_VERSION: i64 = 15;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -407,6 +410,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0013_draft_sync",
         sql: include_str!("../migrations/0013_draft_sync.sql"),
     },
+    Migration {
+        version: 14,
+        name: "0014_search_fts5_and_sort_index",
+        sql: include_str!("../migrations/0014_search_fts5_and_sort_index.sql"),
+    },
+    Migration {
+        version: 15,
+        name: "0015_spaces",
+        sql: include_str!("../migrations/0015_spaces.sql"),
+    },
 ];
 
 /// Returns the highest applied migration version recorded in `schema_migrations`,
@@ -442,12 +455,19 @@ pub struct Database {
 #[derive(Default)]
 pub struct ThreadQuery<'a> {
     pub account_id: Option<&'a str>,
+    pub space_id: Option<&'a str>,
     pub category_id: Option<&'a str>,
     pub sub_category_id: Option<&'a str>,
     pub needs_reply: Option<bool>,
     pub folder: Option<&'a str>,
     pub text: Option<&'a str>,
     pub sender: Option<&'a str>,
+    pub recipient: Option<&'a str>,
+    pub subject: Option<&'a str>,
+    pub is_unread: Option<bool>,
+    pub is_starred: Option<bool>,
+    pub after: Option<&'a str>,
+    pub before_date: Option<&'a str>,
     pub has_attachments: bool,
     pub limit: u32,
     pub before: Option<(&'a str, &'a str)>,
@@ -641,6 +661,8 @@ impl Database {
                         run_v4_data_migration(&tx)?;
                     } else if migration.version == 7 {
                         run_v6_data_migration(&tx)?;
+                    } else if migration.version == 14 {
+                        backfill_message_search_text_tx(&tx)?;
                     }
                     tx.execute(
                         "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
@@ -659,6 +681,7 @@ impl Database {
                     || migration.version == 10
                     || migration.version == 11
                     || migration.version == 13
+                    || migration.version == 15
                 {
                     let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
                     let fk_violations: Vec<String> = fk_stmt
@@ -1180,19 +1203,23 @@ impl Database {
                 },
             ),
             Some("inbox") => (
-                format!("AND t.is_archived = 0 AND NOT {spam_expr}"),
+                format!("AND t.is_archived = 0 AND t.snoozed_until IS NULL AND NOT {spam_expr}"),
                 if category_is_spam {
                     Some(SPAM_CATEGORY_ID.to_string())
                 } else {
                     effective_category_param
                 },
             ),
+            Some("snoozed") => (
+                format!("AND t.snoozed_until IS NOT NULL AND NOT {spam_expr}"),
+                effective_category_param,
+            ),
             Some("sent") => (
                 format!("AND {has_sent_expr} AND NOT {spam_expr}"),
                 effective_category_param,
             ),
             Some("archived") => (
-                format!("AND t.is_archived = 1 AND NOT {spam_expr} AND NOT {sent_only_expr}"),
+                format!("AND t.is_archived = 1 AND t.snoozed_until IS NULL AND NOT {spam_expr} AND NOT {sent_only_expr}"),
                 effective_category_param,
             ),
             Some("starred") => (
@@ -1216,37 +1243,182 @@ impl Database {
             }
         };
         let needs_reply_param: Option<i64> = effective_needs_reply.map(|b| if b { 1 } else { 0 });
+        let after_ts = query
+            .after
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(crate::search::parse_search_date_bound)
+            .transpose()?;
+        let before_date_ts = query
+            .before_date
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(crate::search::parse_search_date_bound)
+            .transpose()?;
 
-        let sql = format!(
-            "SELECT id, account_id, provider_thread_id, subject, snippet, participants_json,
-                    category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
-                    last_message_at, message_count, ai_confidence, ai_provider_id,
-                    classification_source, created_at, updated_at,
-                    sub_category_id, sub_classification_source, needs_reply, needs_reply_source
-             FROM (SELECT *,
-                     unixepoch(substr(last_message_at, 1, 19) ||
-                       CASE WHEN upper(substr(last_message_at, -1)) = 'Z' THEN 'Z'
-                            ELSE substr(last_message_at, -6) END) AS sort_seconds,
-                     CASE WHEN instr(last_message_at, '.') > 0
-                          THEN substr(substr(last_message_at, instr(last_message_at, '.') + 1,
-                            length(last_message_at) - instr(last_message_at, '.') -
-                            CASE WHEN upper(substr(last_message_at, -1)) = 'Z' THEN 1 ELSE 6 END) || '000000000', 1, 9)
-                          ELSE '000000000' END AS sort_fraction
-                   FROM threads) t
-             WHERE (?1 IS NULL OR t.account_id = ?1)
-               AND (?2 IS NULL OR t.category_id = ?2)
-               AND (?10 IS NULL OR t.sub_category_id = ?10)
-               AND (?11 IS NULL OR t.needs_reply = ?11)
-               AND t.is_trashed = 0
-               {folder_clause}
-               AND (?4 IS NULL OR instr(lower(t.subject || ' ' || t.snippet), lower(?4)) > 0 OR EXISTS
-                   (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND instr(lower(m.subject || ' ' || m.snippet || ' ' || coalesce(m.body_text, '') || ' ' || coalesce(m.body_html, '')), lower(?4)) > 0))
-               AND (?5 IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND instr(lower(m.from_json), lower(?5)) > 0))
-               AND (?6 = 0 OR EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.has_attachments = 1))
-               AND (?7 IS NULL OR (t.sort_seconds, t.sort_fraction, t.id) < (?7, ?8, ?9))
-             ORDER BY t.sort_seconds DESC, t.sort_fraction DESC, t.id DESC
-             LIMIT ?3"
+        let mut sql = format!(
+            "SELECT t.id, t.account_id, t.provider_thread_id, t.subject, t.snippet, t.participants_json,
+                    t.category_id, t.is_unread, t.is_starred, t.is_archived, t.is_trashed, t.snoozed_until,
+                    t.last_message_at, t.message_count, t.ai_confidence, t.ai_provider_id,
+                    t.classification_source, t.created_at, t.updated_at,
+                    t.sub_category_id, t.sub_classification_source, t.needs_reply, t.needs_reply_source
+             FROM threads t
+             WHERE t.is_trashed = 0
+               {folder_clause}"
         );
+        let mut bound: Vec<rusqlite::types::Value> = Vec::new();
+        let mut push_param = |val: rusqlite::types::Value| -> usize {
+            bound.push(val);
+            bound.len()
+        };
+
+        if let Some(account_id) = query.account_id {
+            let idx = push_param(rusqlite::types::Value::Text(account_id.to_string()));
+            sql.push_str(&format!(" AND t.account_id = ?{idx}"));
+        }
+        if let Some(space_id) = query.space_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let idx = push_param(rusqlite::types::Value::Text(space_id.to_string()));
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = t.account_id AND a.space_id = ?{idx})"
+            ));
+        }
+        if let Some(cat) = category_param {
+            let idx = push_param(rusqlite::types::Value::Text(cat));
+            sql.push_str(&format!(" AND t.category_id = ?{idx}"));
+        }
+        if let Some(sub_cat) = effective_sub_category_param {
+            let idx = push_param(rusqlite::types::Value::Text(sub_cat));
+            sql.push_str(&format!(" AND t.sub_category_id = ?{idx}"));
+        }
+        if let Some(nr) = needs_reply_param {
+            let idx = push_param(rusqlite::types::Value::Integer(nr));
+            sql.push_str(&format!(" AND t.needs_reply = ?{idx}"));
+        }
+        if let Some(is_unread) = query.is_unread {
+            let idx = push_param(rusqlite::types::Value::Integer(if is_unread { 1 } else { 0 }));
+            sql.push_str(&format!(" AND t.is_unread = ?{idx}"));
+        }
+        if let Some(is_starred) = query.is_starred {
+            let idx = push_param(rusqlite::types::Value::Integer(if is_starred { 1 } else { 0 }));
+            sql.push_str(&format!(" AND t.is_starred = ?{idx}"));
+        }
+        if let Some(after) = after_ts {
+            let idx = push_param(rusqlite::types::Value::Integer(after));
+            sql.push_str(&format!(" AND t.sort_seconds >= ?{idx}"));
+        }
+        if let Some(before_date) = before_date_ts {
+            let idx = push_param(rusqlite::types::Value::Integer(before_date));
+            sql.push_str(&format!(" AND t.sort_seconds < ?{idx}"));
+        }
+        if let Some(raw_text) = query.text.map(str::trim).filter(|s| !s.is_empty()) {
+            let compiled = crate::search::compile_text_query(raw_text);
+            if let Some(include_fts) = compiled.include_fts {
+                let fts_idx = push_param(rusqlite::types::Value::Text(include_fts));
+                // Primary fast path: FTS5 index across subject, snippet, cleaned body, sender,
+                // and recipients. Fallback covers header-only threads with no messages yet.
+                if compiled.fallback_terms.is_empty() {
+                    sql.push_str(&format!(
+                        " AND t.id IN (SELECT thread_id FROM messages_fts WHERE messages_fts MATCH ?{fts_idx})"
+                    ));
+                } else {
+                    let mut fallback_checks = Vec::with_capacity(compiled.fallback_terms.len());
+                    for term in &compiled.fallback_terms {
+                        let t_idx = push_param(rusqlite::types::Value::Text(term.clone()));
+                        fallback_checks.push(format!(
+                            "instr(lower(t.subject || ' ' || t.snippet), ?{t_idx}) > 0"
+                        ));
+                    }
+                    let fallback_expr = fallback_checks.join(" AND ");
+                    sql.push_str(&format!(
+                        " AND (t.id IN (SELECT thread_id FROM messages_fts WHERE messages_fts MATCH ?{fts_idx}) \
+                         OR (NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id) AND {fallback_expr}))"
+                    ));
+                }
+            } else if !compiled.fallback_terms.is_empty() {
+                for term in &compiled.fallback_terms {
+                    let t_idx = push_param(rusqlite::types::Value::Text(term.clone()));
+                    sql.push_str(&format!(
+                        " AND (instr(lower(t.subject || ' ' || t.snippet), ?{t_idx}) > 0 OR EXISTS \
+                         (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND instr(lower(m.subject || ' ' || m.snippet || ' ' || coalesce(m.search_text, m.body_text, m.body_html, '')), ?{t_idx}) > 0))"
+                    ));
+                }
+            }
+            for excl_fts in &compiled.exclude_fts {
+                let ex_idx = push_param(rusqlite::types::Value::Text(excl_fts.clone()));
+                sql.push_str(&format!(
+                    " AND t.id NOT IN (SELECT thread_id FROM messages_fts WHERE messages_fts MATCH ?{ex_idx})"
+                ));
+            }
+            for excl_term in &compiled.exclude_terms {
+                let ex_idx = push_param(rusqlite::types::Value::Text(excl_term.clone()));
+                sql.push_str(&format!(
+                    " AND (EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id) OR instr(lower(t.subject || ' ' || t.snippet), ?{ex_idx}) = 0)"
+                ));
+            }
+        }
+        if let Some(subject) = query.subject.map(str::trim).filter(|s| !s.is_empty()) {
+            let sub_lower = subject.to_lowercase();
+            let sub_idx = push_param(rusqlite::types::Value::Text(sub_lower));
+            if let Some(fts_expr) = crate::search::compile_column_query("subject", subject) {
+                let fts_idx = push_param(rusqlite::types::Value::Text(fts_expr));
+                sql.push_str(&format!(
+                    " AND (t.id IN (SELECT thread_id FROM messages_fts WHERE messages_fts MATCH ?{fts_idx}) \
+                     OR instr(lower(t.subject), ?{sub_idx}) > 0)"
+                ));
+            } else {
+                sql.push_str(&format!(" AND instr(lower(t.subject), ?{sub_idx}) > 0"));
+            }
+        }
+        if let Some(sender) = query.sender.map(str::trim).filter(|s| !s.is_empty()) {
+            let sender_lower = sender.to_lowercase();
+            let s_idx = push_param(rusqlite::types::Value::Text(sender_lower));
+            if let Some(fts_expr) = crate::search::compile_column_query("from_addr", sender) {
+                let fts_idx = push_param(rusqlite::types::Value::Text(fts_expr));
+                sql.push_str(&format!(
+                    " AND ((t.id IN (SELECT thread_id FROM messages_fts WHERE messages_fts MATCH ?{fts_idx}) \
+                      AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND instr(lower(m.from_json), ?{s_idx}) > 0)) \
+                     OR (NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id) AND instr(lower(t.participants_json), ?{s_idx}) > 0))"
+                ));
+            } else {
+                sql.push_str(&format!(
+                    " AND (EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND instr(lower(m.from_json), ?{s_idx}) > 0) \
+                     OR (NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id) AND instr(lower(t.participants_json), ?{s_idx}) > 0))"
+                ));
+            }
+        }
+        if let Some(recipient) = query.recipient.map(str::trim).filter(|s| !s.is_empty()) {
+            let recipient_lower = recipient.to_lowercase();
+            let r_idx = push_param(rusqlite::types::Value::Text(recipient_lower));
+            if let Some(fts_expr) = crate::search::compile_column_query("recipients", recipient) {
+                let fts_idx = push_param(rusqlite::types::Value::Text(fts_expr));
+                sql.push_str(&format!(
+                    " AND (t.id IN (SELECT thread_id FROM messages_fts WHERE messages_fts MATCH ?{fts_idx}) \
+                     AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND instr(lower(m.to_json || ' ' || m.cc_json || ' ' || m.bcc_json), ?{r_idx}) > 0))"
+                ));
+            } else {
+                sql.push_str(&format!(
+                    " AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND instr(lower(m.to_json || ' ' || m.cc_json || ' ' || m.bcc_json), ?{r_idx}) > 0)"
+                ));
+            }
+        }
+        if query.has_attachments {
+            sql.push_str(
+                " AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.has_attachments = 1)",
+            );
+        }
+        if let Some((sec, frac, id)) = before {
+            let sec_idx = push_param(rusqlite::types::Value::Integer(sec));
+            let frac_idx = push_param(rusqlite::types::Value::Text(frac));
+            let id_idx = push_param(rusqlite::types::Value::Text(id.to_string()));
+            sql.push_str(&format!(
+                " AND (t.sort_seconds, t.sort_fraction, t.id) < (?{sec_idx}, ?{frac_idx}, ?{id_idx})"
+            ));
+        }
+
+        let limit_idx = push_param(rusqlite::types::Value::Integer(query.limit.min(100) as i64));
+        sql.push_str(&format!(
+            " ORDER BY t.sort_seconds DESC, t.sort_fraction DESC, t.id DESC LIMIT ?{limit_idx}"
+        ));
 
         let conn = self
             .conn
@@ -1254,19 +1426,7 @@ impl Database {
             .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(
-            params![
-                query.account_id,
-                category_param,
-                query.limit.min(100) as i64,
-                query.text.filter(|s| !s.trim().is_empty()),
-                query.sender.filter(|s| !s.trim().is_empty()),
-                query.has_attachments,
-                before.as_ref().map(|v| v.0),
-                before.as_ref().map(|v| v.1.as_str()),
-                before.as_ref().map(|v| v.2),
-                effective_sub_category_param,
-                needs_reply_param,
-            ],
+            rusqlite::params_from_iter(bound.iter()),
             |row| {
                 let participants_raw: String = row.get(5)?;
                 let participants: Vec<EmailAddress> =
@@ -1316,33 +1476,76 @@ impl Database {
         drop(stmt);
 
         if !out.is_empty() {
-            let mut label_stmt = conn.prepare(
-                "SELECT DISTINCT provider_label_id FROM (
-                    SELECT l.provider_label_id
+            let placeholders = (1..=out.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label_sql = format!(
+                "SELECT DISTINCT thread_id, provider_label_id FROM (
+                    SELECT tl.thread_id AS thread_id, l.provider_label_id AS provider_label_id
                     FROM thread_labels tl
                     JOIN labels l ON l.id = tl.label_id
-                    WHERE tl.thread_id = ?1
+                    WHERE tl.thread_id IN ({placeholders})
                     UNION ALL
-                    SELECT l.provider_label_id
+                    SELECT m.thread_id AS thread_id, l.provider_label_id AS provider_label_id
                     FROM message_labels ml
                     JOIN messages m ON m.id = ml.message_id
                     JOIN labels l ON l.id = ml.label_id
-                    WHERE m.thread_id = ?1 AND upper(l.provider_label_id) = 'SENT'
+                    WHERE m.thread_id IN ({placeholders}) AND upper(l.provider_label_id) = 'SENT'
                  )
-                 ORDER BY provider_label_id ASC",
+                 ORDER BY provider_label_id ASC"
+            );
+            let mut label_stmt = conn.prepare(&label_sql)?;
+            let id_params: Vec<&str> = out.iter().map(|t| t.id.as_str()).collect();
+            let mut labels_by_thread: HashMap<String, Vec<String>> = HashMap::with_capacity(out.len());
+            let label_rows = label_stmt.query_map(
+                rusqlite::params_from_iter(id_params.iter()),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )?;
+            for lr in label_rows {
+                let (tid, lid) = lr?;
+                labels_by_thread.entry(tid).or_default().push(lid);
+            }
             for thread in &mut out {
-                let label_rows =
-                    label_stmt.query_map(params![&thread.id], |row| row.get::<_, String>(0))?;
-                let mut label_ids = Vec::new();
-                for lr in label_rows {
-                    label_ids.push(lr?);
+                if let Some(labels) = labels_by_thread.remove(&thread.id) {
+                    thread.label_ids = labels;
                 }
-                thread.label_ids = label_ids;
             }
         }
 
         Ok(out)
+    }
+
+    /// Lists `(thread_id, account_id)` pairs for non-trashed threads whose `snoozed_until`
+    /// timestamp is at or before `now`.
+    pub fn list_due_snoozed_threads(&self, now: DateTime<Utc>) -> Result<Vec<(String, String)>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, account_id, snoozed_until
+             FROM threads
+             WHERE snoozed_until IS NOT NULL
+               AND is_trashed = 0",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut due = Vec::new();
+        for row in rows {
+            let (id, account_id, snoozed_until_raw) = row?;
+            if let Ok(dt) = parse_rfc3339(&snoozed_until_raw) {
+                if dt <= now {
+                    due.push((id, account_id));
+                }
+            }
+        }
+        Ok(due)
     }
 
     pub fn insert_network_log(&self, entry: &NetworkLogEntry) -> Result<()> {
@@ -1668,6 +1871,289 @@ impl Database {
         self.with_connection(|conn| {
             conn.execute("DELETE FROM app_metadata WHERE key = ?1", params![key])?;
             Ok(())
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // Spaces (account groupings)
+    // -------------------------------------------------------------------------
+
+    /// Lists all configured Spaces in stable `sort_order ASC, created_at ASC, id ASC` order,
+    /// each populated with its assigned `account_ids` in `accounts.created_at ASC` order.
+    pub fn list_spaces(&self) -> Result<Vec<Space>> {
+        self.with_connection(list_spaces_conn)
+    }
+
+    /// Loads a single Space by ID, or `None` if it does not exist.
+    pub fn get_space(&self, space_id: &str) -> Result<Option<Space>> {
+        self.with_connection(|conn| get_space_conn(conn, space_id))
+    }
+
+    /// Returns a map of `account_id -> Option<space_id>` for all accounts.
+    pub fn list_account_space_ids(&self) -> Result<HashMap<String, Option<String>>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare("SELECT id, space_id FROM accounts")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            let mut out = HashMap::new();
+            for row in rows {
+                let (id, space_id) = row?;
+                out.insert(id, space_id);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Returns peer account IDs that share the same non-null Space as `account_id`
+    /// (excluding `account_id` itself). Returns empty when `account_id` is unassigned.
+    pub fn list_space_peer_account_ids(&self, account_id: &str) -> Result<Vec<String>> {
+        self.with_connection(|conn| {
+            let space_id: Option<String> = conn
+                .query_row(
+                    "SELECT space_id FROM accounts WHERE id = ?1",
+                    params![account_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let Some(space_id) = space_id else {
+                return Ok(Vec::new());
+            };
+            let mut stmt = conn.prepare(
+                "SELECT id FROM accounts WHERE space_id = ?1 AND id <> ?2 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![space_id, account_id], |row| row.get::<_, String>(0))?;
+            let mut peers = Vec::new();
+            for row in rows {
+                peers.push(row?);
+            }
+            Ok(peers)
+        })
+    }
+
+    /// Creates a new Space and optionally assigns accounts to it (moving any assigned account
+    /// out of its previous Space atomically).
+    pub fn create_space(
+        &self,
+        name: &str,
+        color_preset: SpaceColorPreset,
+        account_ids: &[String],
+    ) -> Result<Space> {
+        let trimmed_name = validate_space_name(name)?;
+        let id = format!("space-{}", Uuid::new_v4());
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let color_str = color_preset.as_str();
+
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let next_sort: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM spaces",
+                [],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO spaces (id, name, color_preset, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, trimmed_name, color_str, next_sort, now_str],
+            )?;
+            for acc_id in account_ids {
+                let acc_trimmed = acc_id.trim();
+                if acc_trimmed.is_empty() {
+                    continue;
+                }
+                tx.execute(
+                    "UPDATE accounts SET space_id = ?1 WHERE id = ?2",
+                    params![id, acc_trimmed],
+                )?;
+            }
+            let created = get_space_conn(&tx, &id)?.ok_or_else(|| {
+                HearthError::NotFound(format!("space '{id}' not found after insert"))
+            })?;
+            tx.commit()?;
+            Ok(created)
+        })
+    }
+
+    /// Renames a Space, updates its color preset, and when `account_ids` is `Some`,
+    /// replaces its account membership atomically (moving newly assigned accounts from any
+    /// previous Space and unassigning removed accounts).
+    pub fn update_space(
+        &self,
+        space_id: &str,
+        name: &str,
+        color_preset: SpaceColorPreset,
+        account_ids: Option<&[String]>,
+    ) -> Result<Space> {
+        let trimmed_id = space_id.trim();
+        let trimmed_name = validate_space_name(name)?;
+        let color_str = color_preset.as_str();
+
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let affected = tx.execute(
+                "UPDATE spaces SET name = ?2, color_preset = ?3 WHERE id = ?1",
+                params![trimmed_id, trimmed_name, color_str],
+            )?;
+            if affected == 0 {
+                return Err(HearthError::NotFound(format!(
+                    "space '{trimmed_id}' not found"
+                )));
+            }
+            if let Some(ids) = account_ids {
+                tx.execute(
+                    "UPDATE accounts SET space_id = NULL WHERE space_id = ?1",
+                    params![trimmed_id],
+                )?;
+                for acc_id in ids {
+                    let acc_trimmed = acc_id.trim();
+                    if acc_trimmed.is_empty() {
+                        continue;
+                    }
+                    tx.execute(
+                        "UPDATE accounts SET space_id = ?1 WHERE id = ?2",
+                        params![trimmed_id, acc_trimmed],
+                    )?;
+                }
+            }
+            let updated = get_space_conn(&tx, trimmed_id)?.ok_or_else(|| {
+                HearthError::NotFound(format!("space '{trimmed_id}' not found"))
+            })?;
+            tx.commit()?;
+            Ok(updated)
+        })
+    }
+
+    /// Deletes a Space. Assigned accounts have `space_id` set to NULL via `ON DELETE SET NULL`,
+    /// no threads or messages are touched, and `active_space_id` metadata is cleared if it
+    /// pointed to the deleted Space.
+    pub fn delete_space(&self, space_id: &str) -> Result<()> {
+        let trimmed_id = space_id.trim();
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let affected = tx.execute("DELETE FROM spaces WHERE id = ?1", params![trimmed_id])?;
+            if affected == 0 {
+                return Err(HearthError::NotFound(format!(
+                    "space '{trimmed_id}' not found"
+                )));
+            }
+            tx.execute(
+                "DELETE FROM app_metadata WHERE key = ?1 AND value = ?2",
+                params![METADATA_ACTIVE_SPACE_ID, trimmed_id],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Assigns an account to `space_id` (or unassigns it when `None`). Moving an account to
+    /// Space B automatically removes it from Space A.
+    pub fn assign_account_space(
+        &self,
+        account_id: &str,
+        space_id: Option<&str>,
+    ) -> Result<()> {
+        let acc_trimmed = account_id.trim();
+        let next_space = space_id.map(str::trim).filter(|s| !s.is_empty());
+        self.with_connection(|conn| {
+            if let Some(sid) = next_space {
+                let exists: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM spaces WHERE id = ?1",
+                        params![sid],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if exists.is_none() {
+                    return Err(HearthError::NotFound(format!("space '{sid}' not found")));
+                }
+            }
+            let affected = conn.execute(
+                "UPDATE accounts SET space_id = ?2 WHERE id = ?1",
+                params![acc_trimmed, next_space],
+            )?;
+            if affected == 0 {
+                return Err(HearthError::NotFound(format!(
+                    "account '{acc_trimmed}' not found"
+                )));
+            }
+            Ok(())
+        })
+    }
+
+    /// Reads the persisted active Space ID from `app_metadata`.
+    /// Returns `None` ("All") when unset or if the previously active Space was deleted.
+    pub fn get_active_space_id(&self) -> Result<Option<String>> {
+        self.with_connection(|conn| {
+            let saved: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM app_metadata WHERE key = ?1",
+                    params![METADATA_ACTIVE_SPACE_ID],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(space_id) = saved.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+                return Ok(None);
+            };
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM spaces WHERE id = ?1",
+                    params![space_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                Ok(Some(space_id))
+            } else {
+                // Fall back to All and clean up stale metadata.
+                let _ = conn.execute(
+                    "DELETE FROM app_metadata WHERE key = ?1",
+                    params![METADATA_ACTIVE_SPACE_ID],
+                );
+                Ok(None)
+            }
+        })
+    }
+
+    /// Persists the active Space ID (or clears it for "All" when `None` or `"all"`).
+    /// If the requested Space no longer exists, clears the preference and returns `None`.
+    pub fn set_active_space_id(&self, space_id: Option<&str>) -> Result<Option<String>> {
+        let normalized = space_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+        let now = Utc::now().to_rfc3339();
+        self.with_connection(|conn| {
+            let Some(sid) = normalized else {
+                conn.execute(
+                    "DELETE FROM app_metadata WHERE key = ?1",
+                    params![METADATA_ACTIVE_SPACE_ID],
+                )?;
+                return Ok(None);
+            };
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM spaces WHERE id = ?1",
+                    params![sid],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                conn.execute(
+                    "DELETE FROM app_metadata WHERE key = ?1",
+                    params![METADATA_ACTIVE_SPACE_ID],
+                )?;
+                return Ok(None);
+            }
+            conn.execute(
+                "INSERT INTO app_metadata (key, value, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at",
+                params![METADATA_ACTIVE_SPACE_ID, sid, now],
+            )?;
+            Ok(Some(sid.to_string()))
         })
     }
 
@@ -3169,6 +3655,46 @@ fn regenerate_stored_snippets_tx(tx: &Connection) -> Result<usize> {
     Ok(updated_rows)
 }
 
+/// Backfills `messages.search_text` with HTML-stripped visible text for any message
+/// whose `search_text` has not yet been populated (e.g. upgrading from schema v13 to v14).
+///
+/// The `trg_messages_fts_after_update` trigger automatically refreshes `messages_fts`
+/// for every updated row.
+fn backfill_message_search_text_tx(tx: &rusqlite::Transaction<'_>) -> Result<usize> {
+    let pending: Vec<(String, Option<String>, Option<String>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, body_text, body_html
+             FROM messages
+             WHERE search_text IS NULL
+               AND (body_text IS NOT NULL OR body_html IS NOT NULL)",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        let mut collected = Vec::new();
+        for row in rows {
+            collected.push(row?);
+        }
+        collected
+    };
+
+    let mut updated = 0usize;
+    let mut update_stmt = tx.prepare("UPDATE messages SET search_text = ?1 WHERE id = ?2")?;
+    for (id, body_text, body_html) in pending {
+        let cleaned = crate::search::extract_searchable_body(
+            body_text.as_deref(),
+            body_html.as_deref(),
+        );
+        update_stmt.execute(params![cleaned, id])?;
+        updated += 1;
+    }
+    Ok(updated)
+}
+
 fn map_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     let provider_str: String = row.get(1)?;
     let provider = MailProviderKind::parse(&provider_str).ok_or_else(|| {
@@ -3269,6 +3795,102 @@ fn map_imap_account_config_row(
     })
 }
 
+const MAX_SPACE_NAME_CHARS: usize = 64;
+
+fn validate_space_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(HearthError::Config("space name cannot be empty".to_string()));
+    }
+    if trimmed.eq_ignore_ascii_case("all") {
+        return Err(HearthError::Config(
+            "space name 'All' is reserved for the All view".to_string(),
+        ));
+    }
+    if trimmed.chars().count() > MAX_SPACE_NAME_CHARS {
+        return Err(HearthError::Config(format!(
+            "space name must be at most {MAX_SPACE_NAME_CHARS} characters"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn map_space_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Space> {
+    let color_str: String = row.get(2)?;
+    let color_preset = SpaceColorPreset::parse(&color_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            2,
+            rusqlite::types::Type::Text,
+            format!("unknown space color_preset '{color_str}'").into(),
+        )
+    })?;
+    let created_at_str: String = row.get(4)?;
+    Ok(Space {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        color_preset,
+        sort_order: row.get(3)?,
+        created_at: parse_rfc3339(&created_at_str)?,
+        account_ids: Vec::new(),
+    })
+}
+
+fn list_spaces_conn(conn: &Connection) -> Result<Vec<Space>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, color_preset, sort_order, created_at
+         FROM spaces
+         ORDER BY sort_order ASC, created_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([], map_space_row)?;
+    let mut spaces = Vec::new();
+    for row in rows {
+        spaces.push(row?);
+    }
+    drop(stmt);
+
+    if !spaces.is_empty() {
+        let mut by_space: HashMap<String, Vec<String>> = HashMap::new();
+        let mut acct_stmt = conn.prepare(
+            "SELECT id, space_id FROM accounts WHERE space_id IS NOT NULL ORDER BY created_at ASC",
+        )?;
+        let acct_rows = acct_stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in acct_rows {
+            let (account_id, space_id) = row?;
+            by_space.entry(space_id).or_default().push(account_id);
+        }
+        for space in &mut spaces {
+            if let Some(ids) = by_space.remove(&space.id) {
+                space.account_ids = ids;
+            }
+        }
+    }
+    Ok(spaces)
+}
+
+fn get_space_conn(conn: &Connection, space_id: &str) -> Result<Option<Space>> {
+    let mut space = conn
+        .query_row(
+            "SELECT id, name, color_preset, sort_order, created_at
+             FROM spaces
+             WHERE id = ?1",
+            params![space_id],
+            map_space_row,
+        )
+        .optional()?;
+    if let Some(ref mut s) = space {
+        let mut acct_stmt = conn.prepare(
+            "SELECT id FROM accounts WHERE space_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let acct_rows = acct_stmt.query_map(params![&s.id], |row| row.get::<_, String>(0))?;
+        for row in acct_rows {
+            s.account_ids.push(row?);
+        }
+    }
+    Ok(space)
+}
+
 fn parse_rfc3339(value: &str) -> std::result::Result<DateTime<Utc>, rusqlite::Error> {
     DateTime::parse_from_rfc3339(value)
         .map(|dt| dt.with_timezone(&Utc))
@@ -3350,7 +3972,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open in-memory db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
         assert!(!db.needs_v4_reclassify().unwrap());
         assert!(!db.needs_v6_reclassify().unwrap());
@@ -3370,6 +3992,7 @@ mod tests {
             "labels",
             "message_labels",
             "messages",
+            "messages_fts",
             "network_log",
             "op_queue",
             "schema_migrations",
@@ -3378,6 +4001,7 @@ mod tests {
             "send_queue_attachments",
             "sender_bundle_prefs",
             "sender_rules",
+            "spaces",
             "thread_labels",
             "threads",
         ] {
@@ -3394,7 +4018,7 @@ mod tests {
         db.run_migrations().expect("re-run migrations idempotently");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
 
         let categories = db.list_categories().unwrap();
@@ -3849,7 +4473,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
         assert!(db.needs_v4_reclassify().unwrap());
         assert!(db.needs_v6_reclassify().unwrap());
@@ -4157,7 +4781,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
 
         // Existing Gmail OAuth account and child rows survive intact.
@@ -4427,7 +5051,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v5 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
         assert!(db.needs_v6_reclassify().unwrap());
 
@@ -4919,7 +5543,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open fresh db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
 
         let allowlist_count: i64 = db
@@ -5058,7 +5682,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v7 -> v8 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
 
         // 1. Zero allowlist rows remain (seeded + user-added all deleted).
@@ -5128,7 +5752,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent run_migrations on reopen");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
         assert_eq!(reopened.list_sender_rules(None, None).unwrap(), rules);
         assert_eq!(read_nr(&reopened, "thr-allow-1"), (false, None));
@@ -5483,7 +6107,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v9 -> v10 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
         assert!(db.table_names().unwrap().contains(&"send_queue".to_string()));
 
@@ -5548,7 +6172,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent migrations");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -5818,7 +6442,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v11 -> v12 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
 
         let row = crate::send_queue::get_queued_send(&db, "sq-v11")
@@ -5956,7 +6580,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v12 -> v13 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
         assert!(!crate::draft_sync::is_draft_sync_disclosure_shown(&db).unwrap());
 
@@ -6003,5 +6627,497 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn fts5_search_supports_multi_term_phrases_negation_diacritics_and_strips_html() {
+        let db = Database::open_in_memory().unwrap();
+        let t1 = "2026-06-15T10:00:00Z";
+        let t2 = "2026-06-20T14:30:00Z";
+        let t3 = "2026-07-02T09:15:00Z";
+
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-1', 'gmail', 'owner@example.com', ?1, ?1)",
+                params![t1],
+            )?;
+            // Thread 1: HTML-only flight receipt with style/div noise + café diacritic.
+            let html = "<html><head><style>.wrapper { padding: 12px; color: red; }</style></head>\
+                        <body><div class=\"card\">Your receipt for the Austin flight at Café Allegro.</div></body></html>";
+            let clean_html = crate::search::extract_searchable_body(None, Some(html));
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, is_unread, is_starred, is_archived, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('t1', 'acc-1', 'pt1', 'Austin Trip Confirmation', 'Receipt for flight', '[{\"name\":\"Airline\",\"email\":\"booking@airline.example.com\"}]', 1, 1, 0, ?1, 1, ?1, ?1)",
+                params![t1],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, to_json, subject, snippet, body_html, search_text, sent_at, has_attachments, created_at)
+                 VALUES ('m1', 't1', 'acc-1', 'pm1', '{\"name\":\"Airline\",\"email\":\"booking@airline.example.com\"}', '[{\"name\":\"Travel Desk\",\"email\":\"travel@example.com\"}]', 'Austin Trip Confirmation', 'Receipt for flight', ?1, ?2, ?3, 1, ?3)",
+                params![html, clean_html, t1],
+            )?;
+
+            // Thread 2: Newsletter mentioning flight and draft.
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, is_unread, is_starred, is_archived, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('t2', 'acc-1', 'pt2', 'Weekly Flight Deals Newsletter', 'Cheap fares', '[{\"name\":\"Deals\",\"email\":\"news@deals.example.com\"}]', 0, 0, 1, ?1, 1, ?1, ?1)",
+                params![t2],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, to_json, subject, snippet, body_text, search_text, sent_at, has_attachments, created_at)
+                 VALUES ('m2', 't2', 'acc-1', 'pm2', '{\"name\":\"Deals\",\"email\":\"news@deals.example.com\"}', '[{\"email\":\"owner@example.com\"}]', 'Weekly Flight Deals Newsletter', 'Cheap fares', 'Draft newsletter with flight receipt tips', 'Draft newsletter with flight receipt tips', ?1, 0, ?1)",
+                params![t2],
+            )?;
+
+            // Thread 3: July invoice email.
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, is_unread, is_starred, is_archived, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('t3', 'acc-1', 'pt3', 'Q3 Invoice #402', 'Please remit payment', '[{\"name\":\"Billing\",\"email\":\"billing@vendor.example.com\"}]', 1, 0, 0, ?1, 1, ?1, ?1)",
+                params![t3],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, to_json, cc_json, subject, snippet, body_text, search_text, sent_at, has_attachments, created_at)
+                 VALUES ('m3', 't3', 'acc-1', 'pm3', '{\"name\":\"Billing\",\"email\":\"billing@vendor.example.com\"}', '[{\"email\":\"owner@example.com\"}]', '[{\"name\":\"Finance\",\"email\":\"finance@example.com\"}]', 'Q3 Invoice #402', 'Please remit payment', 'Quarterly invoice attached for July services.', 'Quarterly invoice attached for July services.', ?1, 1, ?1)",
+                params![t3],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let ids = |q: ThreadQuery<'_>| -> Vec<String> {
+            db.query_threads(q)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.id)
+                .collect()
+        };
+
+        // Multi-term non-contiguous AND: "flight receipt" matches both t2 and t1 (newest first).
+        assert_eq!(
+            ids(ThreadQuery { text: Some("flight receipt"), limit: 50, ..Default::default() }),
+            vec!["t2", "t1"]
+        );
+
+        // Negation: "flight -newsletter" excludes t2.
+        assert_eq!(
+            ids(ThreadQuery { text: Some("flight -newsletter"), limit: 50, ..Default::default() }),
+            vec!["t1"]
+        );
+
+        // Exact phrase: `"Austin flight"` matches t1 only.
+        assert_eq!(
+            ids(ThreadQuery { text: Some("\"Austin flight\""), limit: 50, ..Default::default() }),
+            vec!["t1"]
+        );
+
+        // Diacritic folding + prefix matching: `cafe alle` matches `Café Allegro`.
+        assert_eq!(
+            ids(ThreadQuery { text: Some("cafe alle"), limit: 50, ..Default::default() }),
+            vec!["t1"]
+        );
+
+        // HTML/CSS markup MUST NOT falsely match when search_text is populated.
+        assert!(ids(ThreadQuery { text: Some("padding"), limit: 50, ..Default::default() }).is_empty());
+        assert!(ids(ThreadQuery { text: Some("wrapper"), limit: 50, ..Default::default() }).is_empty());
+
+        // Recipient (`to:` / `cc:`) filter.
+        assert_eq!(
+            ids(ThreadQuery { recipient: Some("travel@example.com"), limit: 50, ..Default::default() }),
+            vec!["t1"]
+        );
+        assert_eq!(
+            ids(ThreadQuery { recipient: Some("finance@example.com"), limit: 50, ..Default::default() }),
+            vec!["t3"]
+        );
+
+        // Subject filter.
+        assert_eq!(
+            ids(ThreadQuery { subject: Some("invo"), limit: 50, ..Default::default() }),
+            vec!["t3"]
+        );
+
+        // Unread & Starred DB-level filters (independent of page limit).
+        assert_eq!(
+            ids(ThreadQuery { is_unread: Some(true), limit: 50, ..Default::default() }),
+            vec!["t3", "t1"]
+        );
+        assert_eq!(
+            ids(ThreadQuery { is_starred: Some(true), limit: 50, ..Default::default() }),
+            vec!["t1"]
+        );
+
+        // Date range bounds (`after` inclusive, `before_date` exclusive).
+        assert_eq!(
+            ids(ThreadQuery {
+                after: Some("2026-06-18"),
+                before_date: Some("2026-07-01"),
+                limit: 50,
+                ..Default::default()
+            }),
+            vec!["t2"]
+        );
+        assert_eq!(
+            ids(ThreadQuery {
+                after: Some("2026-07-01"),
+                limit: 50,
+                ..Default::default()
+            }),
+            vec!["t3"]
+        );
+
+        // Reserved FTS5 keywords and tricky punctuation never error.
+        let _ = db
+            .query_threads(ThreadQuery {
+                text: Some("NOT OR AND NEAR (test) C++ \"unclosed"),
+                limit: 50,
+                ..Default::default()
+            })
+            .expect("tricky FTS5 query must never error");
+    }
+
+    #[test]
+    fn indexed_sort_avoids_temp_btree_on_inbox_queries() {
+        let db = Database::open_in_memory().unwrap();
+        let plan: Vec<String> = db
+            .with_connection(|conn| {
+                let mut stmt = conn.prepare(
+                    "EXPLAIN QUERY PLAN
+                     SELECT t.id FROM threads t
+                     WHERE t.is_trashed = 0 AND t.is_archived = 0 AND t.account_id = 'acc-1' AND t.category_id = 'cat-primary'
+                     ORDER BY t.sort_seconds DESC, t.sort_fraction DESC, t.id DESC
+                     LIMIT 50",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(3))?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })
+            .unwrap();
+        let joined = plan.join(" | ");
+        assert!(
+            joined.contains("idx_threads_account_cat_sort"),
+            "expected covering sort index, got plan: {joined}"
+        );
+        assert!(
+            !joined.contains("TEMP B-TREE"),
+            "indexed sort must not require a temp B-tree: {joined}"
+        );
+    }
+
+    #[test]
+    fn migration_v13_to_v14_backfills_sort_columns_and_clean_fts_index() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "hearth-mig-v13-v14-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("v13.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+            for m in MIGRATIONS.iter().filter(|m| m.version <= 13) {
+                if m.version == 5 || m.version == 12 {
+                    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+                }
+                conn.execute_batch(m.sql).unwrap();
+                if m.version == 5 || m.version == 12 {
+                    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                }
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, '2026-12-15T00:00:00Z')",
+                    params![m.version, m.name],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-1', 'gmail', 'u@example.com', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, last_message_at, created_at, updated_at)
+                 VALUES ('thr-html', 'acc-1', 'p1', 'HTML Backfill', 'Preview', '2026-06-01T12:00:00+02:00', '2026-06-01T10:00:00Z', '2026-06-01T10:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, snippet, body_html, sent_at, created_at)
+                 VALUES ('msg-html', 'thr-html', 'acc-1', 'pm1', '{\"email\":\"s@example.com\"}', 'HTML Backfill', 'Preview', '<style>.cssnoise{color:blue}</style><div>Visible Itinerary</div>', '2026-06-01T10:00:00Z', '2026-06-01T10:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = Database::open_file(&db_path).unwrap();
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        );
+
+        // Backfilled sort_seconds matches 2026-06-01T10:00:00Z (1780308000).
+        let sort_sec: i64 = db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT sort_seconds FROM threads WHERE id = 'thr-html'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(sort_sec, 1_780_308_000);
+
+        // Visible text is indexed, CSS noise is stripped.
+        assert_eq!(
+            db.query_threads(ThreadQuery { text: Some("itinerary"), limit: 10, ..Default::default() })
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            db.query_threads(ThreadQuery { text: Some("cssnoise"), limit: 10, ..Default::default() })
+                .unwrap()
+                .is_empty()
+        );
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn migration_15_upgrades_v14_database_and_is_idempotent() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("hearth-migration-v15-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("hearth.db");
+        let now = "2026-04-16T10:00:00Z";
+
+        // 1. Build a v14 database with two existing accounts.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+            for m in MIGRATIONS.iter().filter(|m| m.version <= 14) {
+                let rebuilds = m.version == 5 || m.version == 12;
+                if rebuilds {
+                    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+                }
+                let tx = conn.unchecked_transaction().unwrap();
+                tx.execute_batch(m.sql).unwrap();
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                    params![m.version, m.name, now],
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                if rebuilds {
+                    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                }
+            }
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, display_name, created_at, updated_at)
+                 VALUES ('acc-personal', 'gmail', 'personal@example.com', 'Personal', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, display_name, created_at, updated_at)
+                 VALUES ('acc-work', 'gmail', 'work@example.com', 'Work', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+        }
+
+        // 2. Open with Database::open_file -> applies migration 15 cleanly (AC 1).
+        let db = Database::open_file(&db_path).expect("upgrade v14 -> v15 cleanly");
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        );
+        assert!(db.list_spaces().unwrap().is_empty());
+        assert_eq!(db.get_active_space_id().unwrap(), None);
+        let space_map = db.list_account_space_ids().unwrap();
+        assert_eq!(space_map.get("acc-personal"), Some(&None));
+        assert_eq!(space_map.get("acc-work"), Some(&None));
+
+        // 3. Running migrations a second time applies migration 15 once (AC 2).
+        db.run_migrations().expect("idempotent second migration pass");
+        let v15_count: i64 = db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM schema_migrations WHERE version = 15",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(v15_count, 1);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn spaces_crud_reassignment_delete_preserves_threads_and_empty_space_survives() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let now = "2026-04-16T10:00:00Z";
+        db.with_connection(|conn| {
+            for (id, email) in [
+                ("acc-1", "alice@example.com"),
+                ("acc-2", "work1@example.com"),
+                ("acc-3", "work2@example.com"),
+            ] {
+                conn.execute(
+                    "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                     VALUES (?1, 'gmail', ?2, ?3, ?3)",
+                    params![id, email, now],
+                )?;
+            }
+            for (tid, aid, subj) in [
+                ("thr-1", "acc-1", "Personal dinner review"),
+                ("thr-2", "acc-2", "Work Q4 review"),
+                ("thr-3", "acc-3", "Work sprint plan"),
+            ] {
+                conn.execute(
+                    "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, category_id, is_unread, is_starred, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                     VALUES (?1, ?2, ?1, ?3, 'snippet', '[]', 'cat-primary', 1, 0, 0, 0, ?4, 1, ?4, ?4)",
+                    params![tid, aid, subj, now],
+                )?;
+                conn.execute(
+                    "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, snippet, body_text, search_text, sent_at, created_at)
+                     VALUES (?1, ?2, ?3, ?1, '{\"email\":\"sender@example.com\"}', ?4, 'snippet', ?4, ?4, ?5, ?5)",
+                    params![format!("msg-{tid}"), tid, aid, subj, now],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        // Reject blank or reserved "All" space names.
+        assert!(db.create_space("   ", SpaceColorPreset::Cobalt, &[]).is_err());
+        assert!(db.create_space("All", SpaceColorPreset::Cobalt, &[]).is_err());
+
+        // Create Space A ("Personal") and Space B ("Work").
+        let personal = db
+            .create_space(
+                "Personal",
+                SpaceColorPreset::Emerald,
+                &["acc-1".to_string()],
+            )
+            .unwrap();
+        let work = db
+            .create_space(
+                "Work",
+                SpaceColorPreset::Cobalt,
+                &["acc-2".to_string(), "acc-3".to_string()],
+            )
+            .unwrap();
+        assert_eq!(personal.account_ids, vec!["acc-1"]);
+        assert_eq!(work.account_ids, vec!["acc-2", "acc-3"]);
+
+        // Space peers for contact ranking.
+        assert_eq!(
+            db.list_space_peer_account_ids("acc-2").unwrap(),
+            vec!["acc-3"]
+        );
+        assert!(db.list_space_peer_account_ids("acc-1").unwrap().is_empty());
+
+        // Query threads scoped by space_id (AC 11).
+        let work_threads = db
+            .query_threads(ThreadQuery {
+                space_id: Some(&work.id),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        let work_ids: Vec<&str> = work_threads.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(work_ids.len(), 2);
+        assert!(work_ids.contains(&"thr-2"));
+        assert!(work_ids.contains(&"thr-3"));
+        assert!(!work_ids.contains(&"thr-1"));
+
+        // FTS5 text search composes cleanly with space_id scoping.
+        let work_review_threads = db
+            .query_threads(ThreadQuery {
+                space_id: Some(&work.id),
+                text: Some("review"),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        let work_review_ids: Vec<&str> = work_review_threads.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(work_review_ids, vec!["thr-2"]);
+
+        // Moving acc-2 from Work to Personal removes it from Work (AC 5).
+        db.assign_account_space("acc-2", Some(&personal.id)).unwrap();
+        assert_eq!(
+            db.get_space(&personal.id).unwrap().unwrap().account_ids,
+            vec!["acc-1", "acc-2"]
+        );
+        assert_eq!(
+            db.get_space(&work.id).unwrap().unwrap().account_ids,
+            vec!["acc-3"]
+        );
+
+        // Rename + change color preset + persist active space (AC 3).
+        let renamed_work = db
+            .update_space(&work.id, "Client Work", SpaceColorPreset::Violet, None)
+            .unwrap();
+        assert_eq!(renamed_work.name, "Client Work");
+        assert_eq!(renamed_work.color_preset, SpaceColorPreset::Violet);
+        assert_eq!(renamed_work.account_ids, vec!["acc-3"]);
+
+        assert_eq!(
+            db.set_active_space_id(Some(&work.id)).unwrap(),
+            Some(work.id.clone())
+        );
+        assert_eq!(db.get_active_space_id().unwrap(), Some(work.id.clone()));
+
+        // Removing the last account in Work leaves Work empty, with 0 accounts (AC 15).
+        db.with_connection(|conn| {
+            conn.execute("DELETE FROM accounts WHERE id = 'acc-3'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let empty_work = db.get_space(&work.id).unwrap().expect("empty space stays");
+        assert!(empty_work.account_ids.is_empty());
+        let empty_work_threads = db
+            .query_threads(ThreadQuery {
+                space_id: Some(&work.id),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(empty_work_threads.is_empty());
+
+        // Deleting Personal unassigns acc-1 & acc-2, deletes NO threads, and clears active Space if active (AC 4).
+        db.set_active_space_id(Some(&personal.id)).unwrap();
+        db.delete_space(&personal.id).unwrap();
+        assert_eq!(db.get_active_space_id().unwrap(), None);
+        let map = db.list_account_space_ids().unwrap();
+        assert_eq!(map.get("acc-1"), Some(&None));
+        assert_eq!(map.get("acc-2"), Some(&None));
+        let remaining_threads = db.list_threads(None, None, 50).unwrap();
+        let remaining_ids: Vec<&str> = remaining_threads.iter().map(|t| t.id.as_str()).collect();
+        assert!(remaining_ids.contains(&"thr-1"));
+        assert!(remaining_ids.contains(&"thr-2"));
     }
 }

@@ -135,8 +135,42 @@ export interface Account {
   last_sync_at?: string | null;
   reconnect_required?: boolean;
   reconnect_reason?: string | null;
+  space_id?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export const SPACE_COLOR_PRESETS = [
+  "cobalt",
+  "emerald",
+  "amber",
+  "rose",
+  "violet",
+  "teal",
+] as const;
+
+export type SpaceColorPreset = (typeof SPACE_COLOR_PRESETS)[number];
+
+export interface Space {
+  id: string;
+  name: string;
+  color_preset: SpaceColorPreset;
+  sort_order: number;
+  created_at: string;
+  account_ids: string[];
+}
+
+export interface CreateSpaceRequest {
+  name: string;
+  color_preset: SpaceColorPreset;
+  account_ids?: string[];
+}
+
+export interface UpdateSpaceRequest {
+  id: string;
+  name: string;
+  color_preset: SpaceColorPreset;
+  account_ids?: string[];
 }
 
 export type LabelKind = "system" | "user" | "category";
@@ -463,6 +497,25 @@ export interface DraftResponse {
   body_text: string;
   latency_ms: number;
   leaves_device: boolean;
+}
+
+export interface QuickReplySuggestion {
+  label: string;
+  body: string;
+}
+
+export interface ThreadSummaryResponse {
+  thread_id: string;
+  summary: string;
+  key_points: string[];
+  action_items: string[];
+  quick_replies: QuickReplySuggestion[];
+  provider_id: string;
+  model: string;
+  latency_ms: number;
+  leaves_device: boolean;
+  privacy_badge: PrivacyBadge;
+  cached: boolean;
 }
 
 export type NetworkLogPurpose =
@@ -803,15 +856,59 @@ export interface OAuthLoginStart {
 
 export interface ListThreadsRequest {
   account_id?: string | null;
+  space_id?: string | null;
   category_id?: string | null;
   sub_category_id?: string | null;
   needs_reply?: boolean | null;
-  folder?: "inbox" | "sent" | "archived" | "starred" | "all" | "all_mail" | "spam" | null;
+  folder?:
+    | "inbox"
+    | "snoozed"
+    | "sent"
+    | "archived"
+    | "starred"
+    | "all"
+    | "all_mail"
+    | "spam"
+    | null;
   limit?: number | null;
   before?: [string, string] | null;
   text?: string | null;
   sender?: string | null;
+  recipient?: string | null;
+  subject?: string | null;
+  is_unread?: boolean | null;
+  is_starred?: boolean | null;
+  after?: string | null;
+  before_date?: string | null;
   has_attachments?: boolean | null;
+}
+
+export type UnsubscribeKind = "one_click_https" | "https_link" | "mailto";
+
+export interface UnsubscribeMailto {
+  to: string;
+  subject?: string | null;
+  body?: string | null;
+}
+
+export interface UnsubscribeInfo {
+  kind: UnsubscribeKind;
+  https_url?: string | null;
+  host?: string | null;
+  mailto?: UnsubscribeMailto | null;
+}
+
+export type UnsubscribeOutcomeStatus =
+  | "unsubscribed"
+  | "opened_browser"
+  | "compose_mailto";
+
+export interface UnsubscribeResult {
+  status: UnsubscribeOutcomeStatus;
+  kind: UnsubscribeKind;
+  host?: string | null;
+  mailto?: UnsubscribeMailto | null;
+  http_status?: number | null;
 }
 
 export interface EnqueueOpRequest {
@@ -1358,4 +1455,61 @@ export interface PullGmailDraftsResult {
   updated_drafts: PulledGmailDraft[];
   error_code?: string | null;
   error_message?: string | null;
+}
+
+/** Summary of portable settings sections exported or imported (never includes secrets). */
+export interface ProfilePortabilitySummary {
+  profile_format_version: number;
+  classifier_profiles: number;
+  drafting_profiles: number;
+  active_classifier: string;
+  active_drafting: string;
+  keychain_items_referenced: string[];
+}
+
+export interface ExportedSettingsProfile {
+  filename: string;
+  toml: string;
+  summary: ProfilePortabilitySummary;
+}
+
+export interface ImportSettingsProfileResult {
+  config: AppConfig;
+  summary: ProfilePortabilitySummary;
+}
+
+/** Request payload for the ephemeral Settings -> AI Classification test area. */
+export interface TestClassifySampleRequest {
+  from_address: string;
+  subject: string;
+  body_excerpt: string;
+  profile_id?: string | null;
+  compare_profile_id?: string | null;
+}
+
+export interface ClassifierLabProfileResult {
+  profile_id: string;
+  kind: ClassifierProfileKind;
+  model: string;
+  category: string | null;
+  sub_category?: string | null;
+  raw_label?: string | null;
+  confidence: number;
+  latency_ms: number;
+  source: string;
+  privacy_badge: PrivacyBadge;
+  leaves_device: boolean;
+  below_min_confidence: boolean;
+  scores: LabelScore[];
+  error?: string | null;
+}
+
+export interface TestClassifySampleResult {
+  primary: ClassifierLabProfileResult;
+  secondary?: ClassifierLabProfileResult | null;
+  agreed?: boolean | null;
+  latency_delta_ms?: number | null;
+  needs_reply: boolean;
+  min_confidence: number;
+  network_entries_logged: number;
 }

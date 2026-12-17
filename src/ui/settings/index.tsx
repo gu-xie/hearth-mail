@@ -55,6 +55,12 @@ export {
 } from "./SendingSettings";
 
 export {
+  SpacesSettings,
+  type SpacesSettingsApi,
+  type SpacesSettingsProps,
+} from "./SpacesSettings";
+
+export {
   UpdatesSettings,
   type UpdatesSettingsProps,
 } from "./UpdatesSettings";

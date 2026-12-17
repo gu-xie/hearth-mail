@@ -1,15 +1,22 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Account, FetchedThread, ListThreadsRequest, Thread } from "../../contracts";
+import type { Account, FetchedThread, ListThreadsRequest, Space, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { isWindows } from "../shared/platform";
 import { formatTimestamp } from "../thread/sanitize";
+import {
+  matchesDemoSearch,
+  parseSpotlightQuery,
+  splitHighlightSegments,
+} from "./searchQuery";
 import { decodeHtmlEntities } from "./VirtualizedThreadList";
 import "./mailSearch.css";
 
 interface Props {
   open?: boolean;
   accounts: Account[];
+  activeSpace?: Space | null;
+  spaceAccountIds?: readonly string[] | null;
   threads: Thread[];
   fetched?: Record<string, FetchedThread>;
   search?: (query: ListThreadsRequest) => Promise<Thread[]>;
@@ -18,67 +25,6 @@ interface Props {
   onPopout?: (thread: Thread) => void;
   onSelect: (thread: Thread) => void;
   onClose: () => void;
-}
-
-interface ParsedSpotlightQuery {
-  text: string | null;
-  sender: string | null;
-  hasAttachments: boolean;
-  archivedOnly: boolean;
-  unreadOnly: boolean;
-  starredOnly: boolean;
-}
-
-const SPOTLIGHT_TOKEN_RE = /(?:from:(?:"([^"]*)"|'([^']*)'|(\S*))|\S+)/gi;
-
-function parseSpotlightQuery(raw: string): ParsedSpotlightQuery {
-  let sender: string | null = null;
-  let hasAttachments = false;
-  let archivedOnly = false;
-  let unreadOnly = false;
-  let starredOnly = false;
-  const textTokens: string[] = [];
-
-  for (const match of raw.matchAll(SPOTLIGHT_TOKEN_RE)) {
-    const token = match[0];
-    const lower = token.toLowerCase();
-    if (lower.startsWith("from:")) {
-      const value = (match[1] ?? match[2] ?? match[3] ?? "").trim();
-      if (value) sender = value;
-      continue;
-    }
-    if (
-      lower === "has:attachment" ||
-      lower === "has:attachments" ||
-      lower === "has:file" ||
-      lower === "has:files"
-    ) {
-      hasAttachments = true;
-      continue;
-    }
-    if (lower === "is:archived" || lower === "in:archived") {
-      archivedOnly = true;
-      continue;
-    }
-    if (lower === "is:unread") {
-      unreadOnly = true;
-      continue;
-    }
-    if (lower === "is:starred") {
-      starredOnly = true;
-      continue;
-    }
-    textTokens.push(token);
-  }
-
-  return {
-    text: textTokens.length > 0 ? textTokens.join(" ") : null,
-    sender,
-    hasAttachments,
-    archivedOnly,
-    unreadOnly,
-    starredOnly,
-  };
 }
 
 function getInitials(label: string): string {
@@ -96,6 +42,8 @@ function getInitials(label: string): string {
 export function MailSearch({
   open = true,
   accounts,
+  activeSpace = null,
+  spaceAccountIds = null,
   threads,
   fetched,
   search,
@@ -108,9 +56,11 @@ export function MailSearch({
   const [present, setPresent] = useState(open);
   const [rawQuery, setRawQuery] = useState("");
   const [account, setAccount] = useState("");
+  const [spaceScopeId, setSpaceScopeId] = useState<string | null>(() => activeSpace?.id ?? null);
   const [files, setFiles] = useState(false);
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [starredOnly, setStarredOnly] = useState(false);
   const [rawResults, setRawResults] = useState<Thread[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [repeating, setRepeating] = useState(false);
@@ -162,21 +112,49 @@ export function MailSearch({
   const parsed = useMemo(() => parseSpotlightQuery(rawQuery), [rawQuery]);
   const effectiveHasAttachments = files || parsed.hasAttachments;
   const effectiveArchived = archivedOnly || parsed.archivedOnly;
-  const effectiveUnread = unreadOnly || parsed.unreadOnly;
-  const effectiveStarred = parsed.starredOnly;
+  const effectiveIsUnread = unreadOnly ? true : parsed.isUnread;
+  const effectiveStarred = starredOnly || parsed.starredOnly;
+  const effectiveFolder = effectiveArchived ? "archived" : parsed.folder;
   const hasActiveFilters =
-    rawQuery.length > 0 || account !== "" || files || archivedOnly || unreadOnly;
+    rawQuery.length > 0 ||
+    account !== "" ||
+    spaceScopeId !== null ||
+    files ||
+    archivedOnly ||
+    unreadOnly ||
+    starredOnly;
+
+  const spaceAccountSet = useMemo(
+    () => (spaceAccountIds ? new Set(spaceAccountIds) : null),
+    [spaceAccountIds],
+  );
 
   const results = useMemo(
     () =>
       rawResults.filter(
         (thread) =>
           (!effectiveArchived || thread.is_archived) &&
-          (!effectiveUnread || thread.is_unread) &&
+          (effectiveIsUnread === null || thread.is_unread === effectiveIsUnread) &&
           (!effectiveStarred || thread.is_starred),
       ),
-    [rawResults, effectiveArchived, effectiveUnread, effectiveStarred],
+    [rawResults, effectiveArchived, effectiveIsUnread, effectiveStarred],
   );
+
+  const renderHighlighted = (value: string) => {
+    const segments = splitHighlightSegments(value, parsed.highlightTerms);
+    if (segments.length === 1 && !segments[0].match) {
+      return value;
+    }
+    return segments.map((seg, i) =>
+      seg.match ? (
+        <mark key={i} className="mail-search-highlight">
+          {seg.text}
+        </mark>
+      ) : (
+        <span key={i}>{seg.text}</span>
+      ),
+    );
+  };
 
   useLayoutEffect(() => {
     if (open && !wasOpen.current) {
@@ -184,9 +162,11 @@ export function MailSearch({
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setRawQuery("");
       setAccount("");
+      setSpaceScopeId(activeSpace?.id ?? null);
       setFiles(false);
       setArchivedOnly(false);
       setUnreadOnly(false);
+      setStarredOnly(false);
       setRawResults([]);
       setActiveIndex(0);
       setRepeating(false);
@@ -201,7 +181,7 @@ export function MailSearch({
       }
     }
     wasOpen.current = open;
-  }, [open]);
+  }, [open, activeSpace?.id]);
 
   useLayoutEffect(() => {
     if (open && present) input.current?.focus();
@@ -227,46 +207,34 @@ export function MailSearch({
       const query: ListThreadsRequest = {
         text: parsed.text,
         sender: parsed.sender,
+        recipient: parsed.recipient,
+        subject: parsed.subject,
+        folder: effectiveFolder,
+        category_id: parsed.categoryId,
         account_id: account || null,
+        space_id: account ? null : spaceScopeId,
+        is_unread: effectiveIsUnread,
+        is_starred: effectiveStarred ? true : null,
+        after: parsed.after,
+        before_date: parsed.beforeDate,
         has_attachments: effectiveHasAttachments,
         limit: 100,
         before: null,
       };
       const local = () =>
-        (demoThreads ?? []).filter((thread) => {
-          const messages = demoFetched?.[thread.id]?.messages ?? [];
-          const haystack = [
-            thread.subject,
-            thread.snippet,
-            ...messages.flatMap((m) => [
-              m.subject,
-              m.snippet,
-              m.body_text ?? "",
-              m.body_html ?? "",
-            ]),
-          ]
-            .join(" ")
-            .toLowerCase();
-          const senderTargets = [
-            ...thread.participants,
-            ...messages.map((m) => m.from_addr),
-          ];
-          return (
-            !thread.is_trashed &&
-            (!account || thread.account_id === account) &&
-            (!parsed.text || haystack.includes(parsed.text.toLowerCase())) &&
-            (!parsed.sender ||
-              senderTargets.some((p) =>
-                `${p.name ?? ""} ${p.email}`
-                  .toLowerCase()
-                  .includes(parsed.sender!.toLowerCase()),
-              )) &&
-            (!effectiveHasAttachments || messages.some((m) => m.has_attachments)) &&
-            (!effectiveArchived || thread.is_archived) &&
-            (!effectiveUnread || thread.is_unread) &&
-            (!effectiveStarred || thread.is_starred)
-          );
-        });
+        (demoThreads ?? []).filter(
+          (thread) =>
+            (account !== "" ||
+              !spaceScopeId ||
+              (spaceAccountSet ? spaceAccountSet.has(thread.account_id) : false)) &&
+            matchesDemoSearch(thread, demoFetched, parsed, {
+              account,
+              hasAttachments: effectiveHasAttachments,
+              archivedOnly: effectiveArchived,
+              isUnread: effectiveIsUnread,
+              starredOnly: effectiveStarred,
+            }),
+        );
       if (!search) demoResults.current = local();
       void (search ? search(query) : Promise.resolve(demoResults.current.slice(0, 100)))
         .then((items) => {
@@ -282,7 +250,7 @@ export function MailSearch({
             setLoading(false);
           }
         });
-    }, 150);
+    }, 50);
     return () => {
       window.clearTimeout(timer);
       request.current++;
@@ -291,14 +259,22 @@ export function MailSearch({
     open,
     parsed.text,
     parsed.sender,
+    parsed.recipient,
+    parsed.subject,
+    parsed.categoryId,
+    parsed.after,
+    parsed.beforeDate,
+    effectiveFolder,
+    effectiveIsUnread,
+    effectiveStarred,
     account,
+    spaceScopeId,
+    spaceAccountSet,
     effectiveHasAttachments,
+    effectiveArchived,
     search,
     demoThreads,
     demoFetched,
-    search ? false : effectiveArchived,
-    search ? false : effectiveUnread,
-    search ? false : effectiveStarred,
   ]);
 
   useEffect(() => {
@@ -328,7 +304,16 @@ export function MailSearch({
       const query: ListThreadsRequest = {
         text: parsed.text,
         sender: parsed.sender,
+        recipient: parsed.recipient,
+        subject: parsed.subject,
+        folder: effectiveFolder,
+        category_id: parsed.categoryId,
         account_id: account || null,
+        space_id: account ? null : spaceScopeId,
+        is_unread: effectiveIsUnread,
+        is_starred: effectiveStarred ? true : null,
+        after: parsed.after,
+        before_date: parsed.beforeDate,
         has_attachments: effectiveHasAttachments,
         limit: 100,
         before: [last.last_message_at, last.id],
@@ -352,9 +337,11 @@ export function MailSearch({
   const handleClear = () => {
     setRawQuery("");
     setAccount("");
+    setSpaceScopeId(null);
     setFiles(false);
     setArchivedOnly(false);
     setUnreadOnly(false);
+    setStarredOnly(false);
     input.current?.focus();
   };
 
@@ -460,7 +447,7 @@ export function MailSearch({
               ref={input}
               type="search"
               className="mail-search-main-input"
-              placeholder="Search mail, people, or subjects…"
+              placeholder="Search mail… try from:, to:, subject:, after:, &quot;phrase&quot;, -exclude"
               value={rawQuery}
               onChange={(e) => setRawQuery(e.target.value)}
             />
@@ -489,23 +476,47 @@ export function MailSearch({
         </div>
 
         <div className="mail-search-pills" role="group" aria-label="Search filters">
-          {accounts.length > 1 && (
+          {(accounts.length > 1 || activeSpace) && (
             <>
               <button
                 type="button"
                 className="mail-search-pill"
-                aria-pressed={account === ""}
-                onClick={() => setAccount("")}
+                data-testid="mail-search-scope-all"
+                aria-pressed={account === "" && spaceScopeId === null}
+                onClick={() => {
+                  setAccount("");
+                  setSpaceScopeId(null);
+                }}
               >
                 All
               </button>
+              {activeSpace && (
+                <button
+                  type="button"
+                  className={`mail-search-pill mail-search-pill-space space-preset-${activeSpace.color_preset}`}
+                  data-testid="mail-search-scope-space"
+                  aria-pressed={account === "" && spaceScopeId === activeSpace.id}
+                  onClick={() => {
+                    setAccount("");
+                    setSpaceScopeId((prev) =>
+                      prev === activeSpace.id ? null : activeSpace.id,
+                    );
+                  }}
+                >
+                  <span className="mail-search-space-dot" aria-hidden="true" />
+                  <span>{activeSpace.name}</span>
+                </button>
+              )}
               {accounts.map((a) => (
                 <button
                   key={a.id}
                   type="button"
                   className="mail-search-pill"
                   aria-pressed={account === a.id}
-                  onClick={() => setAccount(a.id)}
+                  onClick={() => {
+                    setSpaceScopeId(null);
+                    setAccount(a.id);
+                  }}
                 >
                   {a.display_name ?? a.email}
                 </button>
@@ -538,6 +549,15 @@ export function MailSearch({
             onClick={() => setUnreadOnly((prev) => !prev)}
           >
             <span>Unread</span>
+          </button>
+          <button
+            type="button"
+            className="mail-search-pill"
+            aria-pressed={starredOnly}
+            onClick={() => setStarredOnly((prev) => !prev)}
+          >
+            <Icon name="star" size={14} />
+            <span>Starred</span>
           </button>
         </div>
 
@@ -630,7 +650,7 @@ export function MailSearch({
                         <span className="mail-search-row-sender">{senderNames}</span>
                       )}
                       <strong className="mail-search-row-subject">
-                        {decodeHtmlEntities(thread.subject) || "(No subject)"}
+                        {renderHighlighted(decodeHtmlEntities(thread.subject) || "(No subject)")}
                       </strong>
                     </span>
                     <span className="mail-search-row-right">
@@ -645,7 +665,9 @@ export function MailSearch({
                   {(thread.snippet || (accounts.length > 1 && accountEmail)) && (
                     <span className="mail-search-row-sub">
                       <span className="mail-search-row-snippet">
-                        {decodeHtmlEntities(thread.snippet) || accountEmail}
+                        {thread.snippet
+                          ? renderHighlighted(decodeHtmlEntities(thread.snippet))
+                          : accountEmail}
                       </span>
                       {accounts.length > 1 && accountEmail && thread.snippet && (
                         <span className="mail-search-row-account">{accountEmail}</span>

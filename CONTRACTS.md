@@ -51,7 +51,8 @@ Root `Cargo.toml` pre-registers all workspace members and shared `[workspace.dep
 SQLite opens with `PRAGMA foreign_keys = ON` (and `PRAGMA journal_mode = WAL` for file databases). Applied migrations are tracked in `schema_migrations(version, name, applied_at)`.
 
 ### Tables
-- `accounts(id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, created_at, updated_at)`
+- `accounts(id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, space_id, created_at, updated_at)`
+- `spaces(id, name, color_preset, sort_order, created_at)` — migration 15 (`0015_spaces.sql`); `accounts.space_id` references `spaces(id) ON DELETE SET NULL`. `color_preset` CHECK allows: `cobalt`, `emerald`, `amber`, `rose`, `violet`, `teal`.
 - `categories(id, slug, name, description, sort_order, is_system, color, icon)`
   - Seeded default split inbox categories shared across all classifier providers:
     1. `important` ("Important")
@@ -246,6 +247,13 @@ Computed strictly from the provider URL (never user-chosen):
 | Command | Rust Signature (`src-tauri/src/commands.rs`) | TS Wrapper (`src/contracts/commands.ts`) |
 |---|---|---|
 | `list_accounts` | `() -> Vec<Account>` | `hearthApi.listAccounts()` |
+| `list_spaces` | `() -> Vec<Space>` | `hearthApi.listSpaces()` |
+| `create_space` | `(req: CreateSpaceRequest) -> Space` | `hearthApi.createSpace(req)` |
+| `update_space` | `(req: UpdateSpaceRequest) -> Space` | `hearthApi.updateSpace(req)` |
+| `delete_space` | `(space_id: String) -> ()` | `hearthApi.deleteSpace(spaceId)` |
+| `assign_account_space` | `(account_id: String, space_id: Option<String>) -> ()` | `hearthApi.assignAccountSpace(accountId, spaceId)` |
+| `get_active_space` | `() -> Option<String>` | `hearthApi.getActiveSpace()` |
+| `set_active_space` | `(space_id: Option<String>) -> Option<String>` | `hearthApi.setActiveSpace(spaceId)` |
 | `start_oauth_login` | `(provider: MailProviderKind) -> OAuthLoginStart` | `hearthApi.startOAuthLogin(provider)` |
 | `remove_account` | `(account_id: String) -> ()` | `hearthApi.removeAccount(accountId)` |
 | `trigger_sync` | `(account_id: String) -> SyncResult` | `hearthApi.triggerSync(accountId)` |
@@ -264,9 +272,13 @@ Computed strictly from the provider URL (never user-chosen):
 | `list_pending_send_intents` | `() -> Vec<SendIntent>` | `hearthApi.listPendingSendIntents()` |
 | `classify_thread` | `(req: ClassifyThreadRequest) -> DecisionResponse` | `hearthApi.classifyThread(req)` |
 | `check_classifier_health` | `(profile_id: Option<String>) -> ProviderHealth` | `hearthApi.checkClassifierHealth(profileId)` |
+| `test_classify_sample` | `(req: TestClassifySampleRequest) -> TestClassifySampleResult` (`src-tauri/src/classifier_lab.rs`; ephemeral synthetic/pasted sample + side-by-side compare, zero DB mutations, logs remote calls to `network_log`) | `hearthApi.testClassifySample(req)` |
 | `generate_draft` | `(req: DraftRequest) -> DraftResponse` | `hearthApi.generateDraft(req)` |
+| `summarize_thread` | `(thread_id: String, force_refresh?: bool) -> ThreadSummaryResponse` (`src-tauri/src/thread_summary.rs`; local-first TL;DR, key points, action items, and review-only quick replies routed through `DraftRouter` with session cache and `network_log` audit) | `hearthApi.summarizeThread(threadId, forceRefresh?)` |
 | `get_config` | `() -> AppConfig` | `hearthApi.getConfig()` |
 | `save_config` | `(config: AppConfig) -> AppConfig` | `hearthApi.saveConfig(config)` |
+| `export_settings_profile` | `() -> ExportedSettingsProfile` (`src-tauri/src/profile_portability.rs`; exports `hearth-profile.toml` without secrets, zero network calls) | `hearthApi.exportSettingsProfile()` |
+| `import_settings_profile` | `(toml_content: String) -> ImportSettingsProfileResult` (`src-tauri/src/profile_portability.rs`; rejects secret fields, preserves machine-local `onboarding`/`window`/`updates`, zero network calls) | `hearthApi.importSettingsProfile(tomlContent)` |
 | `get_privacy_badge` | `(url: String) -> PrivacyBadge` | `hearthApi.getPrivacyBadge(url)` |
 | `list_network_log` | `(limit: Option<u32>) -> Vec<NetworkLogEntry>` | `hearthApi.listNetworkLog(limit)` |
 | `set_provider_secret` | `(item_key: String, value: String) -> ()` | `hearthApi.setProviderSecret(itemKey, value)` |
@@ -282,6 +294,7 @@ Computed strictly from the provider URL (never user-chosen):
 | `set_gmail_oauth_client` | `(client_id: String, client_secret: Option<String>) -> GmailOAuthClientStatus` | `hearthApi.setGmailOAuthClient(clientId, clientSecret)` |
 | `clear_gmail_oauth_client` | `() -> GmailOAuthClientStatus` | `hearthApi.clearGmailOAuthClient()` |
 | `open_external_url` | `(url: String) -> ()` (opens the default browser; `https` on `accounts.google.com`, `console.cloud.google.com`, `developers.google.com`, `support.google.com` only) | `hearthApi.openExternalUrl(url)` |
+| `unsubscribe_thread` | `(thread_id: String, user_confirmed: bool) -> UnsubscribeResult` (`src-tauri/src/unsubscribe.rs`; requires explicit confirmation, reads `List-Unsubscribe` / `List-Unsubscribe-Post` from stored messages, respects local-only mode, executes RFC 8058 HTTPS POST with `redirect::Policy::none()` logged as `external_approved`, opens validated public HTTPS link, or returns review-only `mailto` payload) | `hearthApi.unsubscribeThread(threadId, true)` |
 | `discover_ai_servers` | `(host: Option<String>) -> AiDiscoveryResult` (user-initiated only; no host = `127.0.0.1`; accepts `host`, `host:port` or a URL; refuses hosts outside loopback / RFC 1918 / `*.local`; probes 11434 `/api/tags` then `/v1/models`, and 1234, 8080, 8081, 8000 `/v1/models`, or only the given port; each probe is logged as `purpose = classify`, `provider_id = ai-discovery`) | `hearthApi.discoverAiServers(host)` |
 | `get_connections_health` | `() -> ConnectionsHealth` (offline snapshot, no network: per account `token` = `valid` / `refreshable` / `expired` / `missing` / `demo` / `unsupported`, `sync` = `never` / `recent` / `stale` (older than 30 min), `address_unknown` for legacy `"Gmail account"` placeholders, `needs_attention`, `detail`; the Gmail OAuth client status; and the active classifier / drafting profile with privacy badge, Keychain-key presence and local-only blocking) | `hearthApi.getConnectionsHealth()` |
 | `get_storage_status` | `() -> StorageStatus` (`status`: `"ready"` \| `"migrating"` \| `"locked"`, `encrypted`, `show_progress`, `message?`, `unlock_error_reason?`, `detail?`) | `hearthApi.getStorageStatus()` |
@@ -296,7 +309,7 @@ Computed strictly from the provider URL (never user-chosen):
 
 `UpdateCheckResult`: `status` (`idle` \| `up_to_date` \| `available` \| `disabled` \| `error`), `current_version`, `available_version?`, `notes?`, `pub_date?`, `checked_at?`, `error?`.
 
-`list_threads` reads only locally stored mail. It accepts optional `before` (the prior page’s final `[last_message_at, id]` pair), `limit` (capped at 100), `text`, `sender`, `account_id`, `category_id`, and `has_attachments` filters. Results are ordered by last message time and thread ID, both descending. Search includes archived mail and excludes trashed mail; results reflect only messages already synced to the local store. Text and sender filters are case-insensitive substring matches.
+`list_threads` reads only locally stored mail. It accepts optional `before` (the prior page’s final `[last_message_at, id]` pair), `limit` (capped at 100), `text`, `sender`, `recipient`, `subject`, `account_id`, `space_id`, `category_id`, `sub_category_id`, `needs_reply`, `folder`, `is_unread`, `is_starred`, `after` (`YYYY-MM-DD` or RFC3339 inclusive lower bound), `before_date` (`YYYY-MM-DD` or RFC3339 exclusive upper bound), and `has_attachments` filters. Results are ordered by indexed last message time and thread ID, both descending. Search includes archived mail (unless `folder` restricts it) and excludes trashed mail; results reflect only messages already synced to the local store. `text` queries run against the local FTS5 index (HTML-stripped visible body text, subject, snippet, sender, and recipients) supporting multi-term AND, prefix matching, `"quoted phrases"`, `-negation`, and diacritic folding.
 
 ### Events (`HEARTH_EVENTS`)
 | Event Name | Payload Type |

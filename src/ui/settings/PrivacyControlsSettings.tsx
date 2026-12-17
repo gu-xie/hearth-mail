@@ -6,9 +6,15 @@ import {
   whatLeftMyDeviceTitle,
 } from "../shared/platform";
 import { useState } from "react";
-import { hearthApi, type AppConfig } from "../../contracts";
+import {
+  hearthApi,
+  type AppConfig,
+  type ExportedSettingsProfile,
+  type ImportSettingsProfileResult,
+} from "../../contracts";
 import { PRIVACY_POLICY_URL, openPrivacyPolicy } from "../privacy/privacyBadge";
 import { stripSecretsFromConfig } from "./configUtils";
+import { ProfilePortabilityCard } from "./ProfilePortabilityCard";
 
 export interface PrivacyControlsSettingsProps {
   config: AppConfig;
@@ -21,6 +27,9 @@ export interface PrivacyControlsSettingsProps {
     exportedAt: string;
     config: AppConfig;
   }) => Promise<void> | void;
+  /** Optional hooks for portable hearth-profile.toml export/import (tests / previews). */
+  onExportProfile?: () => Promise<ExportedSettingsProfile>;
+  onImportProfile?: (tomlContent: string) => Promise<ImportSettingsProfileResult>;
 }
 
 export function PrivacyControlsSettings({
@@ -30,6 +39,8 @@ export function PrivacyControlsSettings({
   onOpenNetworkLog,
   onOpenExternalUrl,
   onExportData,
+  onExportProfile,
+  onImportProfile,
 }: PrivacyControlsSettingsProps) {
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -243,6 +254,13 @@ export function PrivacyControlsSettings({
           <Icon name="forward" size={14} />
         </button>
       </div>
+
+      <ProfilePortabilityCard
+        config={config}
+        onProfileImported={onChange}
+        onExportProfile={onExportProfile}
+        onImportProfile={onImportProfile}
+      />
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">

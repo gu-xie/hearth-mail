@@ -426,3 +426,96 @@ it("supports account, Has attachments, Archived, and Unread filter pills", async
   });
   expect(document.querySelectorAll(".mail-search-row")).toHaveLength(2);
 });
+
+it("parses to:, subject:, in:, category:, after:, before:, newer_than:, older_than:, quotes, negation, and forwards DB-level filters", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-07-15T12:00:00Z"));
+  document.body.innerHTML = '<div id="app"></div>';
+  root = createRoot(document.getElementById("app")!);
+
+  const matched = thread(10, {
+    subject: "Q3 Austin Flight Invoice",
+    snippet: "Boarding pass and receipt attached",
+    is_starred: true,
+    is_unread: false,
+  });
+  const search = vi.fn(async () => [matched]);
+
+  act(() => {
+    root.render(
+      <MailSearch
+        accounts={[]}
+        threads={[]}
+        search={search}
+        incomplete={false}
+        selectedId={null}
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(100);
+  });
+
+  const input = document.querySelector<HTMLInputElement>(".mail-search-main-input")!;
+  act(() => {
+    setInputValue(
+      input,
+      'from:billing to:finance@example.com subject:"Austin Flight" in:receipts is:read is:starred after:2026-06-01 before:2026-07-01 "boarding pass" -newsletter',
+    );
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(100);
+  });
+
+  expect(search).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      sender: "billing",
+      recipient: "finance@example.com",
+      subject: "Austin Flight",
+      category_id: "receipts",
+      is_unread: false,
+      is_starred: true,
+      after: "2026-06-01",
+      before_date: "2026-07-01",
+      text: '"boarding pass" -newsletter',
+    }),
+  );
+
+  // Matched terms are highlighted in subject/snippet.
+  const highlights = Array.from(document.querySelectorAll("mark.mail-search-highlight")).map(
+    (el) => el.textContent?.toLowerCase(),
+  );
+  expect(highlights).toContain("austin flight");
+  expect(highlights).toContain("boarding pass");
+
+  // Relative date operators `newer_than:` / `older_than:` resolve cleanly against UTC today.
+  act(() => {
+    setInputValue(input, "newer_than:7d older_than:1d invoice");
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(100);
+  });
+  expect(search).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      after: "2026-07-08",
+      before_date: "2026-07-14",
+      text: "invoice",
+    }),
+  );
+
+  // Starred filter pill forwards `is_starred: true` to DB query.
+  const starredPill = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(".mail-search-pills .mail-search-pill"),
+  ).find((btn) => btn.textContent?.trim() === "Starred")!;
+  expect(starredPill).toBeDefined();
+  act(() => {
+    starredPill.click();
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(100);
+  });
+  expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ is_starred: true }));
+});
