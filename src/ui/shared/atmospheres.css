@@ -7,10 +7,14 @@
  * untouched and Windows High Contrast cleanly overrides all decorative layers.
  */
 
+#root {
+  isolation: isolate;
+}
+
 .hearth-atmosphere-layer {
   position: fixed;
   inset: 0;
-  z-index: 0;
+  z-index: -1;
   pointer-events: none;
   overflow: hidden;
   background: var(--bg-canvas);
@@ -44,7 +48,6 @@
   transform: scale(1.03);
   transform-origin: center;
   transition: opacity 280ms var(--ease-out), filter 240ms var(--ease-out);
-  will-change: transform, opacity;
 }
 
 /* Subtle procedural contour lines for Topographic Ink (zero network assets) */
@@ -89,6 +92,7 @@
 }
 
 :root[data-atmosphere][data-ambient-motion="true"] .hearth-atmosphere-media {
+  will-change: transform;
   animation: hearthAtmosphereDrift 56s ease-in-out infinite;
 }
 
@@ -147,8 +151,7 @@
 }
 
 :root[data-atmosphere] .list-pane,
-:root[data-atmosphere] .reader-pane,
-:root[data-atmosphere] .hearth-settings-root {
+:root[data-atmosphere] .reader-pane {
   backdrop-filter: blur(var(--glass-blur)) saturate(125%);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(125%);
 }

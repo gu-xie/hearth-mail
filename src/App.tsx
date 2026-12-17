@@ -1175,8 +1175,13 @@ function MainApp() {
 
   useEffect(() => {
     const onPreview = (event: Event) => {
-      const detail = (event as CustomEvent<Required<AppearanceConfig> | null>).detail;
-      setAppearancePreview(detail ?? null);
+      const next = (event as CustomEvent<Required<AppearanceConfig> | null>).detail ?? null;
+      setAppearancePreview((prev) => {
+        if (prev === next) return prev;
+        if (!prev || !next) return next;
+        const keys = Object.keys(next) as Array<keyof Required<AppearanceConfig>>;
+        return keys.every((k) => prev[k] === next[k]) ? prev : next;
+      });
     };
     const onCustomBackdrop = () => {
       setCustomBackdropDataUrl(readCustomBackdropDataUrl());
