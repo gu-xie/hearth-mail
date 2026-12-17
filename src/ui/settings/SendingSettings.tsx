@@ -76,6 +76,9 @@ export function SendingSettings({
   const [helperBusy, setHelperBusy] = useState(false);
   const [helperError, setHelperError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [selectedSigAccountId, setSelectedSigAccountId] = useState<string>(
+    () => accounts?.[0]?.id ?? "",
+  );
 
   useEffect(() => {
     return subscribeAccountSignatures(() => {
@@ -293,9 +296,9 @@ export function SendingSettings({
         </p>
 
         <div
-          className="hearth-delay-pills hearth-section-gap"
+          className="hearth-delay-pills"
           role="group"
-          aria-label="Quick send delay presets"
+          aria-label="Delay sending"
           data-testid="sending-delay-pills"
         >
           {SEND_DELAY_OPTIONS.map((option) => {
@@ -313,46 +316,17 @@ export function SendingSettings({
               </button>
             );
           })}
-        </div>
-
-        <div className="hearth-config-grid">
-          <div className="hearth-config-field">
-            <label
-              htmlFor="sending-delay-select"
-              className="hearth-config-field-label"
+          {isCustomDelay && (
+            <button
+              type="button"
+              aria-pressed={true}
+              data-testid="sending-delay-pill-custom"
+              className="hearth-delay-pill active"
+              onClick={() => applyDelaySeconds(delaySeconds)}
             >
-              Delay sending
-            </label>
-            <select
-              id="sending-delay-select"
-              data-testid="sending-delay-select"
-              className="hearth-select"
-              value={String(delaySeconds)}
-              onChange={(e) => {
-                const nextSeconds = Number.parseInt(e.target.value, 10);
-                applyDelaySeconds(nextSeconds);
-              }}
-            >
-              {SEND_DELAY_OPTIONS.map((option) => (
-                <option key={option.value} value={String(option.value)}>
-                  {option.label}
-                </option>
-              ))}
-              {isCustomDelay && (
-                <option value={String(delaySeconds)}>
-                  {formatSendDelayLabel(delaySeconds)}
-                </option>
-              )}
-            </select>
-          </div>
-          <div className="hearth-sending-summary">
-            <Icon name="clock" size={14} />
-            <span>
-              {delaySeconds === 0
-                ? "Zero undo window — clicking Send delivers right away."
-                : `Gives you ${formatSendDelayLabel(delaySeconds)} to cancel or edit from the Outbox toast.`}
-            </span>
-          </div>
+              {formatSendDelayLabel(delaySeconds)} (custom)
+            </button>
+          )}
         </div>
       </div>
 
@@ -462,39 +436,202 @@ export function SendingSettings({
         </div>
       </div>
 
-      <div
-        className="hearth-section-card"
-        data-testid="sending-signatures-card"
-        data-setting-id="sending-signatures"
-      >
-        <div className="hearth-section-head">
-          <span className="hearth-section-title">Email signatures</span>
-          <span className="hearth-badge hearth-badge-neutral">
-            Stored on this {effectiveDeviceNoun}
-          </span>
-        </div>
+      {(() => {
+        const accountList = accounts ?? [];
+        const activeSigCount = accountList.filter(
+          (a) => (signatures[a.id] ?? "").trim().length > 0,
+        ).length;
+        const selectedSigAccount =
+          accountList.length > 0
+            ? accountList.find((a) => a.id === selectedSigAccountId) ?? accountList[0]
+            : null;
+        const sigValue = selectedSigAccount
+          ? signatures[selectedSigAccount.id] ?? ""
+          : "";
+        const trimmedSig = sigValue.trim();
+        const hasSig = trimmedSig.length > 0;
+        const sigHasDivider =
+          trimmedSig === "--" ||
+          trimmedSig.startsWith("--\n") ||
+          trimmedSig.startsWith("-- \n");
+        const donorAccounts = selectedSigAccount
+          ? accountList.filter(
+              (a) =>
+                a.id !== selectedSigAccount.id &&
+                (signatures[a.id] ?? "").trim().length > 0,
+            )
+          : [];
+        const fieldId = selectedSigAccount
+          ? `sending-signature-${selectedSigAccount.id}`
+          : "sending-signature";
 
-        <p className="hearth-section-copy">
-          Automatically insert a signature at the bottom of new messages and
-          replies. You can edit or remove it in the composer like normal text.
-        </p>
+        return (
+          <div
+            className="hearth-section-card"
+            data-testid="sending-signatures-card"
+            data-setting-id="sending-signatures"
+          >
+            <div className="hearth-section-head">
+              <span className="hearth-section-title">Email signatures</span>
+              <div className="hearth-signature-actions">
+                {accountList.length > 0 && (
+                  <span
+                    className={`hearth-badge ${
+                      activeSigCount > 0 ? "badge-mac" : "hearth-badge-neutral"
+                    } hearth-tabular`}
+                  >
+                    {activeSigCount} of {accountList.length} active
+                  </span>
+                )}
+                <span className="hearth-badge hearth-badge-neutral">
+                  Stored on this {effectiveDeviceNoun}
+                </span>
+              </div>
+            </div>
 
-        {accounts && accounts.length > 0 ? (
-          <div className="hearth-config-grid">
-            {accounts.map((account) => {
-              const sigValue = signatures[account.id] ?? "";
-              const hasSig = sigValue.trim().length > 0;
-              const fieldId = `sending-signature-${account.id}`;
-              const label = account.display_name
-                ? `${account.display_name} (${account.email})`
-                : account.email;
-              return (
-                <div key={account.id} className="hearth-config-field hearth-signature-card">
-                  <div className="hearth-signature-head">
-                    <label htmlFor={fieldId} className="hearth-config-field-label">
-                      {label}
-                    </label>
-                    <div className="hearth-signature-actions">
+            <p className="hearth-section-copy">
+              Automatically insert a signature at the bottom of new messages and
+              replies. You can edit or remove it in the composer like normal
+              text.
+            </p>
+
+            {selectedSigAccount ? (
+              <>
+                <div
+                  className="hearth-sig-tabs"
+                  role="tablist"
+                  aria-label="Accounts for email signatures"
+                  data-testid="sending-signature-tabs"
+                >
+                  {accountList.map((account) => {
+                    const isSelected = account.id === selectedSigAccount.id;
+                    const acctHasSig =
+                      (signatures[account.id] ?? "").trim().length > 0;
+                    return (
+                      <button
+                        key={account.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        data-testid={`sending-signature-account-${account.id}`}
+                        className={`hearth-sig-tab${isSelected ? " active" : ""}`}
+                        onClick={() => setSelectedSigAccountId(account.id)}
+                      >
+                        <span
+                          className={`hearth-sig-dot${
+                            acctHasSig ? " is-active" : ""
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="hearth-sig-tab-email">
+                          {account.email}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="hearth-sig-workspace" role="tabpanel">
+                  <div className="hearth-sig-editor-pane">
+                    <div className="hearth-sig-pane-head">
+                      <label
+                        htmlFor={fieldId}
+                        className="hearth-sig-account-title"
+                      >
+                        <span>
+                          {selectedSigAccount.display_name ||
+                            selectedSigAccount.email}
+                        </span>
+                        {selectedSigAccount.display_name && (
+                          <span className="hearth-sig-email-sub">
+                            {selectedSigAccount.email}
+                          </span>
+                        )}
+                      </label>
+                      <div className="hearth-signature-actions">
+                        {donorAccounts.length === 1 && (
+                          <button
+                            type="button"
+                            className="hearth-btn small"
+                            data-testid="sending-signature-copy-from"
+                            onClick={() =>
+                              handleSignatureChange(
+                                selectedSigAccount.id,
+                                signatures[donorAccounts[0].id] ?? "",
+                              )
+                            }
+                          >
+                            Copy from{" "}
+                            {donorAccounts[0].display_name ||
+                              donorAccounts[0].email}
+                          </button>
+                        )}
+                        {donorAccounts.length > 1 && (
+                          <select
+                            aria-label="Copy signature from another account"
+                            data-testid="sending-signature-copy-from"
+                            className="hearth-select hearth-sig-copy-select"
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                handleSignatureChange(
+                                  selectedSigAccount.id,
+                                  signatures[e.target.value] ?? "",
+                                );
+                              }
+                            }}
+                          >
+                            <option value="">Copy from…</option>
+                            {donorAccounts.map((donor) => (
+                              <option key={donor.id} value={donor.id}>
+                                {donor.display_name || donor.email}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        {hasSig && (
+                          <button
+                            type="button"
+                            className="hearth-btn small"
+                            data-testid={`sending-signature-clear-${selectedSigAccount.id}`}
+                            onClick={() =>
+                              handleSignatureChange(selectedSigAccount.id, "")
+                            }
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <textarea
+                      id={fieldId}
+                      data-testid={`sending-signature-input-${selectedSigAccount.id}`}
+                      className="hearth-textarea hearth-sig-textarea"
+                      rows={4}
+                      placeholder={"Best,\nAlex"}
+                      value={sigValue}
+                      onChange={(e) =>
+                        handleSignatureChange(
+                          selectedSigAccount.id,
+                          e.target.value,
+                        )
+                      }
+                    />
+                    <span className="hearth-sig-hint">
+                      Added automatically below a -- divider unless you already
+                      include one.
+                    </span>
+                  </div>
+
+                  <div
+                    className="hearth-sig-preview-pane"
+                    data-testid={`sending-signature-preview-pane-${selectedSigAccount.id}`}
+                  >
+                    <div className="hearth-sig-preview-chrome">
+                      <span className="hearth-signature-preview-label">
+                        Live preview
+                      </span>
                       <span
                         className={`hearth-badge ${
                           hasSig ? "badge-mac" : "hearth-badge-neutral"
@@ -502,49 +639,58 @@ export function SendingSettings({
                       >
                         {hasSig ? "Active" : "None"}
                       </span>
-                      {hasSig && (
-                        <button
-                          type="button"
-                          className="hearth-btn small"
-                          data-testid={`sending-signature-clear-${account.id}`}
-                          onClick={() => handleSignatureChange(account.id, "")}
+                    </div>
+                    <div className="hearth-sig-mail-mock">
+                      <div className="hearth-sig-mail-from">
+                        <span className="hearth-sig-mail-from-label">From</span>
+                        <span className="hearth-sig-mail-from-val">
+                          {selectedSigAccount.display_name
+                            ? `${selectedSigAccount.display_name} <${selectedSigAccount.email}>`
+                            : selectedSigAccount.email}
+                        </span>
+                      </div>
+                      <div
+                        className="hearth-sig-mail-body-lines"
+                        aria-hidden="true"
+                      >
+                        <div className="hearth-sig-mail-skeleton" />
+                        <div className="hearth-sig-mail-skeleton is-short" />
+                      </div>
+                      {hasSig ? (
+                        <div
+                          className="hearth-sig-mail-footer"
+                          data-testid={`sending-signature-preview-${selectedSigAccount.id}`}
                         >
-                          Clear
-                        </button>
+                          {!sigHasDivider && (
+                            <div className="hearth-sig-mail-sep" aria-hidden="true">
+                              --
+                            </div>
+                          )}
+                          <pre className="hearth-signature-preview-body">
+                            {trimmedSig}
+                          </pre>
+                        </div>
+                      ) : (
+                        <p
+                          className="hearth-sig-mail-empty"
+                          data-testid={`sending-signature-empty-${selectedSigAccount.id}`}
+                        >
+                          No signature will be appended for this account.
+                        </p>
                       )}
                     </div>
                   </div>
-                  <textarea
-                    id={fieldId}
-                    data-testid={`sending-signature-input-${account.id}`}
-                    className="hearth-textarea"
-                    rows={3}
-                    placeholder="No signature (leave blank to omit)"
-                    value={sigValue}
-                    onChange={(e) =>
-                      handleSignatureChange(account.id, e.target.value)
-                    }
-                  />
-                  {hasSig && (
-                    <div
-                      className="hearth-signature-preview"
-                      data-testid={`sending-signature-preview-${account.id}`}
-                    >
-                      <span className="hearth-signature-preview-label">Preview</span>
-                      <pre className="hearth-signature-preview-body">{`-- \n${sigValue.trim()}`}</pre>
-                    </div>
-                  )}
                 </div>
-              );
-            })}
+              </>
+            ) : (
+              <p className="hearth-section-copy">
+                Connect an account in Accounts &amp; Connections to configure
+                per-account signatures.
+              </p>
+            )}
           </div>
-        ) : (
-          <p className="hearth-section-copy">
-            Connect an account in Accounts &amp; Connections to configure
-            per-account signatures.
-          </p>
-        )}
-      </div>
+        );
+      })()}
     </div>
   );
 }

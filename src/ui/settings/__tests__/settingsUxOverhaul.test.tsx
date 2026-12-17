@@ -459,15 +459,27 @@ describe("Settings UX Overhaul", () => {
     ).toBe("true");
   });
 
-  it("syncs quick-delay pills and select, and shows signature preview + clear in SendingSettings", () => {
+  it("renders delay pills without redundant dropdown and supports account-switched signatures workspace with copy-from and live preview", () => {
+    const twoAccounts: Account[] = [
+      ...SAMPLE_ACCOUNTS,
+      {
+        id: "acc-2",
+        provider: "imap",
+        email: "sam@studio.example.com",
+        display_name: "Sam Studio",
+        created_at: "2026-12-14T09:05:00Z",
+        updated_at: "2026-12-14T09:05:00Z",
+      },
+    ];
     setAccountSignature("acc-1", "Best,\nAlex");
+    setAccountSignature("acc-2", "");
 
     function Controlled() {
       const [cfg, setCfg] = useState<AppConfig>(DEFAULT_APP_CONFIG);
       return (
         <SendingSettings
           config={cfg}
-          accounts={SAMPLE_ACCOUNTS}
+          accounts={twoAccounts}
           onChange={setCfg}
         />
       );
@@ -477,6 +489,10 @@ describe("Settings UX Overhaul", () => {
       root.render(<Controlled />);
     });
 
+    expect(
+      container.querySelector('[data-testid="sending-delay-select"]'),
+    ).toBeNull();
+
     const pill60 = container.querySelector<HTMLButtonElement>(
       '[data-testid="sending-delay-pill-60"]',
     )!;
@@ -484,18 +500,46 @@ describe("Settings UX Overhaul", () => {
       pill60.click();
     });
     expect(pill60.getAttribute("aria-pressed")).toBe("true");
-    expect(
-      container.querySelector<HTMLSelectElement>(
-        '[data-testid="sending-delay-select"]',
-      )?.value,
-    ).toBe("60");
 
-    const preview = container.querySelector(
+    const preview1 = container.querySelector(
       '[data-testid="sending-signature-preview-acc-1"]',
     )!;
-    expect(preview).not.toBeNull();
-    expect(preview.textContent).toContain("Best,");
+    expect(preview1).not.toBeNull();
+    expect(preview1.textContent).toContain("Best,");
 
+    // Switch to acc-2, verify empty preview, then Copy from acc-1
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="sending-signature-account-acc-2"]',
+        )!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-testid="sending-signature-empty-acc-2"]'),
+    ).not.toBeNull();
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="sending-signature-copy-from"]',
+        )!
+        .click();
+    });
+    const preview2 = container.querySelector(
+      '[data-testid="sending-signature-preview-acc-2"]',
+    )!;
+    expect(preview2).not.toBeNull();
+    expect(preview2.textContent).toContain("Best,");
+
+    // Switch back to acc-1 and Clear, verifying empty state appears
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="sending-signature-account-acc-1"]',
+        )!
+        .click();
+    });
     act(() => {
       container
         .querySelector<HTMLButtonElement>(
@@ -506,6 +550,12 @@ describe("Settings UX Overhaul", () => {
     expect(
       container.querySelector('[data-testid="sending-signature-preview-acc-1"]'),
     ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="sending-signature-empty-acc-1"]'),
+    ).not.toBeNull();
+
+    setAccountSignature("acc-1", "");
+    setAccountSignature("acc-2", "");
     clearAccountLocalDrafts("acc-1");
   });
 

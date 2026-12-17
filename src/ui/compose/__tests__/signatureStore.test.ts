@@ -166,14 +166,19 @@ describe("signatureStore and SendingSettings signature UI", () => {
       );
     });
 
+    const workTab = host.querySelector<HTMLButtonElement>(
+      '[data-testid="sending-signature-account-acc-work"]',
+    )!;
+    const personalTab = host.querySelector<HTMLButtonElement>(
+      '[data-testid="sending-signature-account-acc-personal"]',
+    )!;
+    expect(workTab).not.toBeNull();
+    expect(personalTab).not.toBeNull();
+
     const workInput = host.querySelector<HTMLTextAreaElement>(
       '[data-testid="sending-signature-input-acc-work"]',
     )!;
-    const personalInput = host.querySelector<HTMLTextAreaElement>(
-      '[data-testid="sending-signature-input-acc-personal"]',
-    )!;
     expect(workInput).not.toBeNull();
-    expect(personalInput).not.toBeNull();
 
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(
@@ -183,6 +188,15 @@ describe("signatureStore and SendingSettings signature UI", () => {
       setter?.call(workInput, "Alex Chen\nEngineering");
       workInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
+
+    act(() => {
+      personalTab.click();
+    });
+    const personalInput = host.querySelector<HTMLTextAreaElement>(
+      '[data-testid="sending-signature-input-acc-personal"]',
+    )!;
+    expect(personalInput).not.toBeNull();
+    expect(personalInput.value).toBe("");
 
     expect(getAccountSignature("acc-work")).toBe("Alex Chen\nEngineering");
     expect(getAccountSignature("acc-personal")).toBe("");

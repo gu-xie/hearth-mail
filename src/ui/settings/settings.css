@@ -2316,6 +2316,7 @@ details[open] > .hearth-disclosure-body {
   .hearth-theme-choice,
   .hearth-density-choice,
   .hearth-delay-pill,
+  .hearth-sig-tab,
   .hearth-posture-tile,
   .hearth-segmented-btn,
   .hearth-dark-email-clear,
@@ -2838,32 +2839,93 @@ details[open] > .hearth-disclosure-body {
   font-weight: 600;
 }
 
-.hearth-sending-summary {
-  display: flex;
+/* Signatures Switcher + Split Editor & Mini-Email Preview */
+.hearth-signature-actions {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2-5) var(--space-3);
-  border-radius: var(--radius-md);
-  border: var(--hairline) solid var(--border-hairline);
-  background: var(--bg-surface);
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-  line-height: var(--leading-normal);
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
 }
 
-.hearth-sending-summary .hearth-icon {
-  color: var(--text-muted);
+.hearth-sig-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  margin: var(--space-2) 0 var(--space-3);
+}
+
+.hearth-sig-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: var(--space-1-5) var(--space-3);
+  border-radius: var(--radius-pill);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-sig-tab:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.hearth-sig-tab.active {
+  background: var(--bg-surface-active);
+  border-color: var(--accent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.hearth-sig-tab-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hearth-sig-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-round);
+  background: var(--text-muted);
+  opacity: 0.45;
   flex-shrink: 0;
 }
 
-/* Signatures Header + Live Preview */
-.hearth-signature-card {
+.hearth-sig-dot.is-active {
+  background: var(--green);
+  opacity: 1;
+}
+
+.hearth-sig-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: var(--space-3);
+  align-items: stretch;
+}
+
+.hearth-sig-editor-pane,
+.hearth-sig-preview-pane {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  min-width: 0;
 }
 
-.hearth-signature-head {
+.hearth-sig-pane-head,
+.hearth-sig-preview-chrome {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2871,21 +2933,40 @@ details[open] > .hearth-disclosure-body {
   flex-wrap: wrap;
 }
 
-.hearth-signature-head .hearth-config-field-label {
-  margin-bottom: 0;
+.hearth-sig-account-title {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
 }
 
-.hearth-signature-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
+.hearth-sig-email-sub {
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--text-muted);
 }
 
-.hearth-signature-preview {
-  padding: var(--space-2) var(--space-2-5);
-  border-radius: var(--radius-sm);
-  border: var(--hairline) solid var(--border-hairline);
-  background: var(--bg-reader);
+.hearth-sig-copy-select {
+  width: auto;
+  min-width: 0;
+  max-width: 170px;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.hearth-sig-textarea {
+  flex: 1;
+  min-height: 92px;
+  resize: vertical;
+}
+
+.hearth-sig-hint {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  line-height: var(--leading-normal);
 }
 
 .hearth-signature-preview-label {
@@ -2894,6 +2975,71 @@ details[open] > .hearth-disclosure-body {
   font-weight: 600;
   letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.hearth-sig-mail-mock {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-reader);
+}
+
+.hearth-sig-mail-from {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: var(--hairline) solid var(--border-hairline);
+  font-size: var(--text-sm);
+  min-width: 0;
+}
+
+.hearth-sig-mail-from-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.hearth-sig-mail-from-val {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hearth-sig-mail-body-lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.hearth-sig-mail-skeleton {
+  height: 7px;
+  width: 88%;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  opacity: 0.45;
+}
+
+.hearth-sig-mail-skeleton.is-short {
+  width: 62%;
+}
+
+.hearth-sig-mail-footer {
+  margin-top: var(--space-1);
+}
+
+.hearth-sig-mail-sep {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
   color: var(--text-muted);
   margin-bottom: var(--space-1);
 }
@@ -2905,6 +3051,19 @@ details[open] > .hearth-disclosure-body {
   color: var(--text-secondary);
   white-space: pre-wrap;
   line-height: var(--leading-normal);
+}
+
+.hearth-sig-mail-empty {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+@media (max-width: 720px) {
+  .hearth-sig-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Classifier Confidence Slider */

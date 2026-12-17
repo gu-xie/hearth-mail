@@ -48,7 +48,7 @@ describe("SendingSettings and send-delay config defaults (Product Decision #3)",
     expect(validateAppConfig(legacyConfig)).toEqual([]);
   });
 
-  it("renders all 6 delay options, defaults legacy config to 10 s, and persists selected delay", async () => {
+  it("renders all 6 delay pills without a redundant select, defaults legacy config to 10 s, and persists selected delay", async () => {
     const legacyConfig: AppConfig = { ...DEFAULT_APP_CONFIG };
     delete legacyConfig.sending;
 
@@ -77,34 +77,26 @@ describe("SendingSettings and send-delay config defaults (Product Decision #3)",
     expect(generalGroup).toBeDefined();
     expect(generalGroup.textContent).toContain("Sending");
 
-    const select = container.querySelector<HTMLSelectElement>(
-      '[data-testid="sending-delay-select"]',
-    )!;
-    expect(select).not.toBeNull();
-    expect(select.value).toBe("10");
+    expect(
+      container.querySelector('[data-testid="sending-delay-select"]'),
+    ).toBeNull();
 
-    const renderedOptions = Array.from(select.options).map((opt) => ({
-      value: Number(opt.value),
-      label: opt.textContent,
-    }));
-    expect(renderedOptions).toEqual([
-      { value: 0, label: "Off" },
-      { value: 5, label: "5 s" },
-      { value: 10, label: "10 s" },
-      { value: 30, label: "30 s" },
-      { value: 60, label: "1 min" },
-      { value: 300, label: "5 min" },
-    ]);
+    const pillValues = [0, 5, 10, 30, 60, 300] as const;
+    const expectedLabels = ["Off", "5 s", "10 s", "30 s", "1 min", "5 min"];
+    const pills = pillValues.map(
+      (v) =>
+        container.querySelector<HTMLButtonElement>(
+          `[data-testid="sending-delay-pill-${v}"]`,
+        )!,
+    );
+    expect(pills.every((p) => p !== null)).toBe(true);
+    expect(pills.map((p) => p.textContent)).toEqual(expectedLabels);
+    expect(pills[2].getAttribute("aria-pressed")).toBe("true");
     expect(SEND_DELAY_OPTIONS).toHaveLength(6);
 
-    // Select 30 s and verify it persists via saveConfig/onSave
+    // Select 30 s pill and verify it persists via saveConfig/onSave
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLSelectElement.prototype,
-        "value",
-      )?.set;
-      setter?.call(select, "30");
-      select.dispatchEvent(new Event("change", { bubbles: true }));
+      pills[3].click();
     });
 
     expect(onConfigChange).toHaveBeenCalledWith(
@@ -119,7 +111,7 @@ describe("SendingSettings and send-delay config defaults (Product Decision #3)",
     );
   });
 
-  it("updates to Off (0) cleanly in standalone SendingSettings", () => {
+  it("updates to Off (0) cleanly in standalone SendingSettings and renders custom config delays as a custom pill", () => {
     const onChange = vi.fn();
     act(() => {
       root.render(
@@ -127,18 +119,19 @@ describe("SendingSettings and send-delay config defaults (Product Decision #3)",
       );
     });
 
-    const select = container.querySelector<HTMLSelectElement>(
-      '[data-testid="sending-delay-select"]',
+    expect(
+      container.querySelector('[data-testid="sending-delay-select"]'),
+    ).toBeNull();
+    const pill10 = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sending-delay-pill-10"]',
     )!;
-    expect(select.value).toBe("10");
+    expect(pill10.getAttribute("aria-pressed")).toBe("true");
 
+    const pill0 = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sending-delay-pill-0"]',
+    )!;
     act(() => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLSelectElement.prototype,
-        "value",
-      )?.set;
-      setter?.call(select, "0");
-      select.dispatchEvent(new Event("change", { bubbles: true }));
+      pill0.click();
     });
 
     expect(onChange).toHaveBeenCalledWith(
@@ -146,5 +139,23 @@ describe("SendingSettings and send-delay config defaults (Product Decision #3)",
         sending: expect.objectContaining({ delay_seconds: 0 }),
       }),
     );
+
+    const customConfig: AppConfig = {
+      ...DEFAULT_APP_CONFIG,
+      sending: {
+        ...DEFAULT_APP_CONFIG.sending!,
+        delay_seconds: 45,
+      },
+    };
+    act(() => {
+      root.render(<SendingSettings config={customConfig} onChange={onChange} />);
+    });
+
+    const customPill = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sending-delay-pill-custom"]',
+    )!;
+    expect(customPill).not.toBeNull();
+    expect(customPill.getAttribute("aria-pressed")).toBe("true");
+    expect(customPill.textContent).toBe("45 s (custom)");
   });
 });

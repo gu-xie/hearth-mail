@@ -341,7 +341,9 @@
   :root .hearth-delay-pill,
   :root .hearth-posture-tile,
   :root .hearth-summary-strip,
-  :root .hearth-signature-preview,
+  :root .hearth-sig-editor-pane,
+  :root .hearth-sig-preview-pane,
+  :root .hearth-sig-mail-mock,
   :root .hearth-spaces-preview,
   :root .hearth-reset-confirm,
   :root .hearth-sending-summary,
@@ -662,6 +664,7 @@
   :root .hearth-settings-tab.active,
   :root .hearth-ai-tab.active,
   :root .hearth-delay-pill.active,
+  :root .hearth-sig-tab.active,
   :root .hearth-settings-search-item.is-highlighted,
   :root .hearth-settings-search-item:hover,
   :root .hearth-filter-btn.active,
@@ -1705,10 +1708,35 @@
     box-shadow: none !important;
   }
 
-  :root .hearth-delay-pill:not(.active) {
+  :root .hearth-delay-pill:not(.active),
+  :root .hearth-sig-tab:not(.active) {
     background-color: ButtonFace !important;
     color: ButtonText !important;
     border: 1px solid ButtonBorder !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-sig-dot {
+    background-color: ButtonText !important;
+    opacity: 0.6;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-sig-tab:not(.active) .hearth-sig-dot.is-active {
+    background-color: Highlight !important;
+    opacity: 1;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-sig-tab.active .hearth-sig-dot {
+    background-color: HighlightText !important;
+    opacity: 1;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-sig-mail-skeleton {
+    background-color: CanvasText !important;
+    opacity: 0.5;
     forced-color-adjust: none;
   }
 
