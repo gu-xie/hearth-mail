@@ -1,10 +1,18 @@
 import type {
+  AccentHarmony,
   AppConfig,
+  AppearanceConfig,
   ClassifierProfile,
   DarkEmailMode,
   DarkEmailSenderPref,
   DraftProfile,
+  EmailPaper,
+  GlassFrost,
   LayoutDensity,
+  PaneStyle,
+  ReadingFont,
+  ReadingMeasure,
+  ReadingSpacing,
   ThemeMode,
 } from "../../contracts";
 import {
@@ -91,6 +99,25 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     dark_email_mode: "needed",
     dark_email_dim_images: false,
     dark_email_sender_prefs: {},
+    appearance: {
+      preset: "default",
+      frost: "frosted",
+      blur: 50,
+      scrim: 45,
+      accent: "auto",
+      pane_style: "seamless",
+      solar_drift: false,
+      daily_rotation: false,
+      ambient_motion: true,
+      inbox_zero_reveal: true,
+      email_paper: "auto",
+      reading_font: "sans",
+      reading_spacing: "cozy",
+      reading_measure: "comfortable",
+      paper_grain: false,
+      focus_desk: false,
+      custom_accent_hue: null,
+    },
   },
   privacy: {
     local_only_mode: false,
@@ -159,6 +186,128 @@ export function resolveKeepRunningInTray(
   config?: Pick<AppConfig, "window"> | null,
 ): boolean {
   return config?.window?.keep_running_in_tray ?? true;
+}
+
+export const DEFAULT_APPEARANCE_CONFIG: Required<AppearanceConfig> = {
+  preset: "default",
+  frost: "frosted",
+  blur: 50,
+  scrim: 45,
+  accent: "auto",
+  pane_style: "seamless",
+  solar_drift: false,
+  daily_rotation: false,
+  ambient_motion: true,
+  inbox_zero_reveal: true,
+  email_paper: "auto",
+  reading_font: "sans",
+  reading_spacing: "cozy",
+  reading_measure: "comfortable",
+  paper_grain: false,
+  focus_desk: false,
+  custom_accent_hue: null,
+};
+
+const VALID_FROSTS: readonly GlassFrost[] = ["crystal", "frosted", "solid"];
+const VALID_PANE_STYLES: readonly PaneStyle[] = ["seamless", "framed"];
+const VALID_ACCENTS: readonly AccentHarmony[] = [
+  "auto",
+  "neutral",
+  "pine",
+  "terracotta",
+  "slate",
+  "amber",
+  "lavender",
+  "rose",
+];
+const VALID_EMAIL_PAPERS: readonly EmailPaper[] = [
+  "auto",
+  "white",
+  "newsprint",
+  "slate",
+  "match",
+  "frosted",
+];
+const VALID_READING_FONTS: readonly ReadingFont[] = ["sans", "serif", "mono"];
+const VALID_READING_SPACINGS: readonly ReadingSpacing[] = ["compact", "cozy", "book"];
+const VALID_READING_MEASURES: readonly ReadingMeasure[] = [
+  "narrow",
+  "comfortable",
+  "wide",
+];
+
+function clampPercent(value: unknown, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function normalizeEnum<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  if (typeof value === "string") {
+    const lowered = value.trim().toLowerCase() as T;
+    if (allowed.includes(lowered)) return lowered;
+  }
+  return fallback;
+}
+
+export function resolveAppearanceConfig(
+  config?: Pick<AppConfig, "layout"> | null,
+): Required<AppearanceConfig> {
+  const raw = config?.layout?.appearance;
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_APPEARANCE_CONFIG };
+  }
+  const presetRaw =
+    typeof raw.preset === "string" && raw.preset.trim()
+      ? raw.preset.trim().toLowerCase()
+      : DEFAULT_APPEARANCE_CONFIG.preset;
+  const hueRaw = raw.custom_accent_hue;
+  const custom_accent_hue =
+    typeof hueRaw === "number" && Number.isFinite(hueRaw)
+      ? ((Math.round(hueRaw) % 360) + 360) % 360
+      : null;
+  return {
+    preset: presetRaw,
+    frost: normalizeEnum(raw.frost, VALID_FROSTS, DEFAULT_APPEARANCE_CONFIG.frost),
+    blur: clampPercent(raw.blur, DEFAULT_APPEARANCE_CONFIG.blur),
+    scrim: clampPercent(raw.scrim, DEFAULT_APPEARANCE_CONFIG.scrim),
+    accent: normalizeEnum(raw.accent, VALID_ACCENTS, DEFAULT_APPEARANCE_CONFIG.accent),
+    pane_style: normalizeEnum(
+      raw.pane_style,
+      VALID_PANE_STYLES,
+      DEFAULT_APPEARANCE_CONFIG.pane_style,
+    ),
+    solar_drift: raw.solar_drift === true,
+    daily_rotation: raw.daily_rotation === true,
+    ambient_motion: raw.ambient_motion !== false,
+    inbox_zero_reveal: raw.inbox_zero_reveal !== false,
+    email_paper: normalizeEnum(
+      raw.email_paper,
+      VALID_EMAIL_PAPERS,
+      DEFAULT_APPEARANCE_CONFIG.email_paper,
+    ),
+    reading_font: normalizeEnum(
+      raw.reading_font,
+      VALID_READING_FONTS,
+      DEFAULT_APPEARANCE_CONFIG.reading_font,
+    ),
+    reading_spacing: normalizeEnum(
+      raw.reading_spacing,
+      VALID_READING_SPACINGS,
+      DEFAULT_APPEARANCE_CONFIG.reading_spacing,
+    ),
+    reading_measure: normalizeEnum(
+      raw.reading_measure,
+      VALID_READING_MEASURES,
+      DEFAULT_APPEARANCE_CONFIG.reading_measure,
+    ),
+    paper_grain: raw.paper_grain === true,
+    focus_desk: raw.focus_desk === true,
+    custom_accent_hue,
+  };
 }
 
 export const DEFAULT_DARK_EMAIL_MODE: DarkEmailMode = "needed";
@@ -399,6 +548,7 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
       dark_email_mode: resolveDarkEmailMode(config),
       dark_email_dim_images: resolveDarkEmailDimImages(config),
       dark_email_sender_prefs: resolveDarkEmailSenderPrefs(config),
+      appearance: resolveAppearanceConfig(config),
     },
     privacy: {
       local_only_mode: config.privacy.local_only_mode,

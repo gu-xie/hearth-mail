@@ -433,3 +433,39 @@
     0 1px 2px 0 rgba(60, 64, 67, 0.3),
     0 1px 3px 1px rgba(60, 64, 67, 0.15);
 }
+
+/* Atmospheres & Paper & Ink calibrated translucency and reading rhythm tokens */
+:root {
+  --leading-compact: 1.42;
+  --leading-book: 1.76;
+  --atmo-sidebar-dark-crystal: rgba(14, 16, 20, 0.40);
+  --atmo-list-dark-crystal: rgba(14, 16, 20, 0.58);
+  --atmo-reader-dark-crystal: rgba(16, 18, 23, 0.66);
+  --atmo-sidebar-dark-frosted: rgba(16, 18, 22, 0.54);
+  --atmo-list-dark-frosted: rgba(14, 16, 20, 0.72);
+  --atmo-reader-dark-frosted: rgba(17, 19, 24, 0.78);
+  --atmo-sidebar-dark-solid: rgba(18, 20, 24, 0.90);
+  --atmo-list-dark-solid: rgba(15, 17, 20, 0.95);
+  --atmo-reader-dark-solid: rgba(18, 20, 24, 0.96);
+  --atmo-sidebar-dark-opaque: #16181c;
+  --atmo-list-dark-opaque: #111317;
+  --atmo-reader-dark-opaque: #15181d;
+  --atmo-paper-frosted-dark: rgba(20, 23, 28, 0.78);
+  --atmo-paper-frosted-light: rgba(255, 255, 255, 0.72);
+  --atmo-focus-scrim-dark: rgba(8, 10, 14, 0.72);
+  --atmo-focus-scrim-light: rgba(20, 24, 32, 0.44);
+  --atmo-swatch-ring: rgba(255, 255, 255, 0.25);
+  --atmo-check-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  --atmo-sidebar-light-crystal: rgba(246, 248, 252, 0.44);
+  --atmo-list-light-crystal: rgba(250, 252, 254, 0.62);
+  --atmo-reader-light-crystal: rgba(253, 254, 255, 0.70);
+  --atmo-sidebar-light-frosted: rgba(244, 246, 250, 0.56);
+  --atmo-list-light-frosted: rgba(250, 251, 253, 0.76);
+  --atmo-reader-light-frosted: rgba(253, 254, 255, 0.82);
+  --atmo-sidebar-light-solid: rgba(242, 244, 248, 0.90);
+  --atmo-list-light-solid: rgba(250, 251, 253, 0.96);
+  --atmo-reader-light-solid: rgba(255, 255, 255, 0.97);
+  --atmo-sidebar-light-opaque: #f0f2f6;
+  --atmo-list-light-opaque: #fafbfc;
+  --atmo-reader-light-opaque: #ffffff;
+}
