@@ -21,6 +21,7 @@
       </a>
       <nav class="site-nav" aria-label="Primary">
         <a href="/#keyboard">Features</a>
+        <a href="/#calendar" class="nav-hide-sm">Calendar</a>
         <a href="/#privacy" class="nav-hide-sm">Privacy</a>
         <a href="https://github.com/gu-xie/hearth-mail" class="nav-hide-sm">GitHub</a>
         <a class="nav-cta" href="https://github.com/gu-xie/hearth-mail/releases/latest">Download</a>
@@ -172,6 +173,46 @@
               <div class="scanner-foot"><span>Also checks LM Studio (1234) and vLLM (8000)</span><span>Public hosts refused</span></div>
             </div>
           </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-tight" id="calendar" aria-labelledby="calendar-title">
+      <div class="container">
+        <div class="section-head center">
+          <p class="section-kicker">Built-in Calendar</p>
+          <h2 class="section-heading" id="calendar-title">Your schedule, right beside your inbox.</h2>
+          <p class="section-sub">Switch between Mail and Calendar in one keystroke, peek at your day while triaging mail, paint open slots to share, and sync directly via CalDAV&mdash;all stored in your encrypted local database.</p>
+        </div>
+
+        <figure class="hero-shot calendar-showcase-shot">
+          <picture>
+            <source srcset="/assets/hearth-calendar.png" media="(prefers-color-scheme: dark)" width="2560" height="1560">
+            <img src="/assets/hearth-calendar-light.png" alt="Hearth Mail Calendar workspace with synthetic demo events: Week view, dual timezone gutter (PT and CST), Mini Month calendar, Up-Next Join pill, Event Inspector with local Meeting Prep from recent mail, and local-only Private Notes." width="2560" height="1560" loading="lazy">
+          </picture>
+        </figure>
+
+        <div class="calendar-showcase-split">
+          <figure class="hero-shot calendar-peek-shot">
+            <picture>
+              <source srcset="/assets/hearth-calendar-peek.png" media="(prefers-color-scheme: dark)" width="2560" height="1560">
+              <img src="/assets/hearth-calendar-peek-light.png" alt="Hearth Mail inbox with the collapsible right-hand Calendar Peek rail open beside an email thread, showing today's schedule, Email-to-Timeblock, and Propose times." width="2560" height="1560" loading="lazy">
+            </picture>
+          </figure>
+          <div class="calendar-showcase-cards">
+            <article class="card">
+              <h3>Calendar Peek &amp; Mail Bridges</h3>
+              <p>Press <kbd>P</kbd> inside Mail to check your day without losing your thread, RSVP to inline <kbd>.ics</kbd> invites with live local conflict detection, timeblock any email with <kbd>T</kbd>, and run zero-network local Meeting Prep right in the Event Inspector.</p>
+            </article>
+            <article class="card">
+              <h3>Quick Add &amp; Share Times</h3>
+              <p>Type natural language locally with <kbd>C</kbd> (&ldquo;Design Sync tomorrow 2&ndash;3pm @ Studio B&rdquo;), or press <kbd>S</kbd> to paint free slots on the grid with optional tentative holds and insert clean availability straight into Compose.</p>
+            </article>
+            <article class="card">
+              <h3>Local-first &amp; Direct CalDAV</h3>
+              <p>Works completely offline with encrypted SQLCipher storage and local-only Private Notes. Optionally sync iCloud, Fastmail, Nextcloud, or custom HTTPS CalDAV directly from Settings &rarr; Calendar&mdash;app passwords stay in Keychain / Credential Manager and every request is logged.</p>
+            </article>
+          </div>
         </div>
       </div>
     </section>
