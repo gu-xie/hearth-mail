@@ -2536,35 +2536,6 @@ export function CalendarWorkspace({
           </div>
         </div>
 
-        {/* Mail | Calendar Mode Switcher */}
-        <div className="sidebar-mode-switch-wrap">
-          <div className="sidebar-mode-switch" role="tablist" aria-label="Workspace mode">
-            <button
-              type="button"
-              role="tab"
-              aria-selected="false"
-              className="cal-mode-btn"
-              data-testid="mode-switch-mail"
-              onClick={onSwitchToMail}
-              title={win ? "Mail (G I)" : "Mail (⌘1 · G I)"}
-            >
-              <Icon name="mail" size={14} />
-              <span>Mail</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected="true"
-              className="cal-mode-btn active"
-              data-testid="mode-switch-calendar"
-              title={win ? "Calendar (G C)" : "Calendar (⌘2 · G C)"}
-            >
-              <Icon name="calendar" size={14} />
-              <span>Calendar</span>
-            </button>
-          </div>
-        </div>
-
         {/* Primary CTA */}
         <div className="sidebar-top-actions">
           <button
@@ -2817,6 +2788,35 @@ export function CalendarWorkspace({
               )}
             </>
           )}
+        </div>
+
+        {/* Mail | Calendar Mode Switcher */}
+        <div className="sidebar-mode-switch-wrap">
+          <div className="sidebar-mode-switch" role="tablist" aria-label="Workspace mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              className="cal-mode-btn"
+              data-testid="mode-switch-mail"
+              onClick={onSwitchToMail}
+              title={win ? "Mail (G I)" : "Mail (⌘1 · G I)"}
+            >
+              <Icon name="mail" size={14} />
+              <span>Mail</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              className="cal-mode-btn active"
+              data-testid="mode-switch-calendar"
+              title={win ? "Calendar (G C)" : "Calendar (⌘2 · G C)"}
+            >
+              <Icon name="calendar" size={14} />
+              <span>Calendar</span>
+            </button>
+          </div>
         </div>
 
         {/* Shared Sidebar Footer */}

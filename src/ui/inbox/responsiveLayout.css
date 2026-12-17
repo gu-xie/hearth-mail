@@ -19,6 +19,8 @@
 }
 .app-shell[data-sidebar="rail"] .sidebar-scroll { scrollbar-width: none; -ms-overflow-style: none; }
 .app-shell[data-sidebar="rail"] .sidebar-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.app-shell[data-sidebar="rail"] .sidebar-mode-switch-wrap { padding: var(--space-1-5); }
+.app-shell[data-sidebar="rail"] .sidebar-mode-switch { grid-template-columns: 1fr; }
 .app-shell[data-sidebar="rail"] .sidebar-footer { flex-direction: column; align-items: center; }
 .app-shell[data-sidebar="rail"] .sidebar-footer-utils { flex-direction: column; }
 .app-shell[data-sidebar="rail"] .settings-launch-btn { flex: none; width: 32px; justify-content: center; padding: 0; }
@@ -28,6 +30,7 @@
 .app-shell[data-sidebar="rail"] .nav-item > .count-pill,
 .app-shell[data-sidebar="rail"] .btn-compose-left > span,
 .app-shell[data-sidebar="rail"] .btn-compose .kbd,
+.app-shell[data-sidebar="rail"] .cal-mode-btn > span,
 .app-shell[data-sidebar="rail"] .settings-launch-btn .nav-item-left > span,
 .app-shell[data-sidebar="rail"] .settings-launch-btn > .kbd {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: calc(-1 * var(--hairline));

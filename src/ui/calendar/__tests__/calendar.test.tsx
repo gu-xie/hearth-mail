@@ -1729,4 +1729,31 @@ describe("CalendarWorkspace UI", () => {
     });
     expect(container.querySelectorAll('[data-testid="cal-share-slot"]').length).toBe(0);
   });
+
+  it("places the Mail/Calendar switcher directly above the Settings footer in Calendar view", async () => {
+    const api = createStubApi();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={[]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    const switcher = container.querySelector<HTMLElement>(".sidebar-mode-switch-wrap")!;
+    const footer = container.querySelector<HTMLElement>(".sidebar-footer")!;
+    expect(switcher).toBeTruthy();
+    expect(switcher.nextElementSibling).toBe(footer);
+  });
 });
