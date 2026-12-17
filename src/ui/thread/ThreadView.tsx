@@ -101,6 +101,7 @@ export interface ThreadViewProps {
   onMessageAction?: (thread: Thread, message: Message, mode: ReplyMode) => void;
   onToggleStar?: (thread: Thread) => void;
   onToggleUnread?: (thread: Thread) => void;
+  onToggleNeedsReply?: (thread: Thread) => void;
   /** Optional control(s) folded into the leading edge of the unified 44px toolbar. */
   leadingToolbar?: ReactNode;
   /** Optional banner rendered at the top of the reader scroll region below the 44px toolbar. */
@@ -280,6 +281,7 @@ export function ThreadView({
   onMessageAction,
   onToggleStar,
   onToggleUnread,
+  onToggleNeedsReply,
   leadingToolbar,
   topBanner,
   aiPrivacyBadge,
@@ -1259,11 +1261,29 @@ export function ThreadView({
                   )}
                 </div>
               )}
-              {showNeedsReplyChip && (
-                <span className="thread-ai-pill needs-reply-pill" data-testid="reader-needs-reply-badge">
-                  Needs Reply
-                </span>
-              )}
+              {showNeedsReplyChip &&
+                (onToggleNeedsReply ? (
+                  <button
+                    type="button"
+                    className="thread-ai-pill needs-reply-pill needs-reply-pill-btn"
+                    data-testid="reader-needs-reply-badge"
+                    title="Remove Needs Reply"
+                    aria-label="Remove Needs Reply"
+                    onClick={() => onToggleNeedsReply(activeThread)}
+                  >
+                    <span>Needs Reply</span>
+                    <span className="needs-reply-pill-dismiss" aria-hidden="true">
+                      ×
+                    </span>
+                  </button>
+                ) : (
+                  <span
+                    className="thread-ai-pill needs-reply-pill"
+                    data-testid="reader-needs-reply-badge"
+                  >
+                    Needs Reply
+                  </span>
+                ))}
               {unsubscribeInfo && onUnsubscribe && !isSpamThread && (
                 <button
                   type="button"

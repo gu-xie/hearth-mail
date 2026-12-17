@@ -50,6 +50,25 @@ pub fn validate_send_request(req: SendMessageRequest) -> Result<UserInitiatedSen
     )
 }
 
+fn clear_needs_reply_and_emit(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account_id: &str,
+    thread_ref: Option<&str>,
+    provider_thread_id: Option<&str>,
+) {
+    if let Ok(Some((local_tid, category_id))) =
+        storage::clear_needs_reply_on_reply(&state.db, account_id, thread_ref, provider_thread_id)
+    {
+        sink.on_thread_updated(hearth_ops::ThreadUpdatedEvent {
+            account_id: account_id.to_string(),
+            thread_id: local_tid,
+            category_id,
+            reason: "replied".to_string(),
+        });
+    }
+}
+
 fn is_smtp_permanent_5xx(message: &str) -> bool {
     if !message.contains("SMTP") {
         return false;
@@ -279,6 +298,15 @@ pub async fn send_message_with_sink_detailed(
         },
     ) {
         Ok(BeginSendIntentOutcome::AlreadySent(intent)) => {
+            if confirmed.thread_id.is_some() {
+                clear_needs_reply_and_emit(
+                    state,
+                    sink,
+                    &confirmed.account_id,
+                    confirmed.thread_id.as_deref(),
+                    intent.thread_id.as_deref(),
+                );
+            }
             return SendExecutionOutcome::Sent(SendResult {
                 provider_message_id: intent
                     .provider_message_id
@@ -351,6 +379,20 @@ pub async fn send_message_with_sink_detailed(
                 &confirmed.bcc,
                 result.sent_at,
             );
+            if confirmed.thread_id.is_some() {
+                let provider_tid = result.provider_thread_id.trim();
+                clear_needs_reply_and_emit(
+                    state,
+                    sink,
+                    &confirmed.account_id,
+                    confirmed.thread_id.as_deref(),
+                    if provider_tid.is_empty() {
+                        None
+                    } else {
+                        Some(provider_tid)
+                    },
+                );
+            }
             crate::draft_sync::cleanup_sent_gmail_draft_best_effort(
                 state,
                 sink,

@@ -1040,4 +1040,45 @@ describe("ThreadView keyboard navigation", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("renders reader Needs Reply pill as a dismiss button when onToggleNeedsReply is provided and static span otherwise", async () => {
+    const flagged: FetchedThread = {
+      ...SAMPLE_FETCHED_THREAD,
+      thread: {
+        ...SAMPLE_FETCHED_THREAD.thread,
+        needs_reply: true,
+        needs_reply_source: "rule",
+      },
+    };
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const onToggleNeedsReply = vi.fn();
+
+    try {
+      await act(async () => {
+        root.render(<ThreadView thread={flagged} />);
+      });
+      const staticPill = host.querySelector('[data-testid="reader-needs-reply-badge"]');
+      expect(staticPill?.tagName).toBe("SPAN");
+
+      await act(async () => {
+        root.render(<ThreadView thread={flagged} onToggleNeedsReply={onToggleNeedsReply} />);
+      });
+      const btn = host.querySelector('[data-testid="reader-needs-reply-badge"]') as HTMLButtonElement | null;
+      expect(btn?.tagName).toBe("BUTTON");
+      expect(btn?.getAttribute("aria-label")).toBe("Remove Needs Reply");
+
+      await act(async () => {
+        btn?.click();
+      });
+      expect(onToggleNeedsReply).toHaveBeenCalledTimes(1);
+      expect(onToggleNeedsReply).toHaveBeenCalledWith(flagged.thread);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
 });

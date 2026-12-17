@@ -78,6 +78,9 @@ pub const CLASSIFICATION_SOURCE_BULK_GUARD: &str = "bulk_guard";
 pub const CLASSIFICATION_SOURCE_MODEL: &str = "model";
 pub const CLASSIFICATION_SOURCE_GMAIL_SPAM: &str = "gmail_spam";
 pub const CLASSIFICATION_SOURCE_FALLBACK: &str = "fallback";
+/// Auto-cleared `needs_reply` provenance after the user replies (in-app or synced).
+/// Intentionally distinct from `manual` so a newer incoming reply can re-flag the thread.
+pub const CLASSIFICATION_SOURCE_REPLIED: &str = "replied";
 
 /// Returns `true` when `value` refers to the built-in Spam category (`cat-spam` or `spam`).
 pub fn is_spam_category_ref(value: &str) -> bool {

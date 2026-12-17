@@ -297,6 +297,23 @@ pub async fn resolve_unknown_send_row(
             SendIntentStatus::Sent => {
                 let _ = mark_sent(&state.db, &row.id);
                 if let Ok(payload) = row.parse_payload() {
+                    if payload.thread_id.is_some() {
+                        if let Ok(Some((local_tid, category_id))) =
+                            crate::storage::clear_needs_reply_on_reply(
+                                &state.db,
+                                &row.account_id,
+                                payload.thread_id.as_deref(),
+                                None,
+                            )
+                        {
+                            sink.on_thread_updated(hearth_ops::ThreadUpdatedEvent {
+                                account_id: row.account_id.clone(),
+                                thread_id: local_tid,
+                                category_id,
+                                reason: "replied".to_string(),
+                            });
+                        }
+                    }
                     if let Some(ref draft_id) = payload.gmail_draft_id {
                         if let Ok(account) = crate::storage::get_account(&state.db, &row.account_id)
                         {

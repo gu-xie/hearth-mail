@@ -216,7 +216,8 @@ export type ClassificationSource =
   | "rule"
   | "model"
   | "gmail_spam"
-  | "fallback";
+  | "fallback"
+  | "replied";
 
 export type SenderRuleSource = "correction";
 

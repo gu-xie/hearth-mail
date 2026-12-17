@@ -1324,11 +1324,29 @@ function MainApp() {
   );
 
   const handleSendMessage = useCallback(
-    (req: SendMessageRequest, idempotencyKey?: string): Promise<SendResult> => {
-      if (!showDemoData) {
-        return hearthApi.sendMessage(req, idempotencyKey);
+    async (req: SendMessageRequest, idempotencyKey?: string): Promise<SendResult> => {
+      const result = !showDemoData
+        ? await hearthApi.sendMessage(req, idempotencyKey)
+        : await browserFallbackSendMessage(req);
+      const replyThreadId = req.thread_id?.trim();
+      if (replyThreadId) {
+        setThreads((prev) => {
+          let changed = false;
+          const next = prev.map((t) => {
+            if (
+              t.needs_reply &&
+              (t.id === replyThreadId ||
+                (t.account_id === req.account_id && t.provider_thread_id === replyThreadId))
+            ) {
+              changed = true;
+              return { ...t, needs_reply: false, needs_reply_source: "replied" as const };
+            }
+            return t;
+          });
+          return changed ? next : prev;
+        });
       }
-      return browserFallbackSendMessage(req);
+      return result;
     },
     [showDemoData],
   );
@@ -2317,7 +2335,15 @@ function MainApp() {
                           : curr,
                       );
                       setReplyTarget(null);
-                      showSentNotice();
+                      if (targetMode !== "forward" && ctx.thread.needs_reply) {
+                        setSentNotice({
+                          message: showDemoData
+                            ? "Demo only · Removed from Needs Reply"
+                            : "Message sent · Removed from Needs Reply",
+                        });
+                      } else {
+                        showSentNotice();
+                      }
                     }}
                     draftSyncState={showDemoData ? null : draftSync.state}
                     onScheduleDraftSyncPush={(id) =>

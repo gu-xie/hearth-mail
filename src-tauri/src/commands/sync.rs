@@ -14,9 +14,9 @@ use crate::state::AppState;
 use crate::storage;
 
 use super::{
-    classify_backlog_with_sink, emit_new_network_logs, err_str, run_v4_reclassify_if_needed,
-    run_v6_reclassify_if_needed, AccountConnectionCheck, ClassifyBacklogRequest, HearthEventSink,
-    NoopEventSink, TauriEventSink,
+    classify_backlog_with_sink, emit_new_network_logs, err_str, reconcile_needs_reply_for_threads,
+    run_v4_reclassify_if_needed, run_v6_reclassify_if_needed, AccountConnectionCheck,
+    ClassifyBacklogRequest, HearthEventSink, NoopEventSink, TauriEventSink,
 };
 
 pub fn handle_imap_auth_failure(
@@ -270,6 +270,30 @@ pub async fn trigger_sync_with_sink(
                     true,
                 )
                 .await;
+
+                // Deterministically reconcile `needs_reply` on threads that received new
+                // non-draft messages (e.g. re-flag when someone replies back after we replied).
+                let incoming_thread_ids: Vec<String> = done
+                    .new_notification_candidates
+                    .iter()
+                    .filter(|c| {
+                        !c.is_draft
+                            && !c
+                                .message_label_ids
+                                .iter()
+                                .any(|l| l.eq_ignore_ascii_case("DRAFT"))
+                            && !c.sender_email.eq_ignore_ascii_case(&account.email)
+                    })
+                    .map(|c| c.thread_id.clone())
+                    .collect();
+                if !incoming_thread_ids.is_empty() {
+                    reconcile_needs_reply_for_threads(
+                        state,
+                        sink.as_ref(),
+                        &account.id,
+                        &incoming_thread_ids,
+                    );
+                }
             }
 
             dispatch_sync_notifications(
