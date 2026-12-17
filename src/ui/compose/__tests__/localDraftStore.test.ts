@@ -7,6 +7,8 @@ import {
   acquireDraft,
   areDraftContentsEquivalent,
   computeNormalizedDraftContentHash,
+  convertReplyDraftToComposeDraft,
+  deduplicateAccountGmailDrafts,
   deleteLocalDraft,
   draftIdForAccount,
   listAllLocalDrafts,
@@ -465,6 +467,153 @@ it("exposes saveStatus, lastSavedAt, saveNow(), and conflictDetected on useLocal
   }
 });
 
+it("matches normalized hashes across stripped inline image filename and quoted-forward wrapper, deduplicates shared gmailDraftIds, and converts reply drafts in place without duplicating", async () => {
+  setup();
+
+  // 1. Inline image hash matches after Gmail push strips `data-hearth-filename`.
+  const localImgHash = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Inline chart",
+    bodyText: "See chart",
+    bodyHtml:
+      '<p>See chart</p><img data-hearth-attachment-id="att-1" data-hearth-cid="cid-1@hearth" data-hearth-filename="chart.png" alt="Chart" width="320">',
+  });
+  const pulledImgHash = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Inline chart",
+    bodyText: "See chart",
+    bodyHtml:
+      '<p>See chart</p><img data-hearth-attachment-id="att-9" data-hearth-cid="cid-1@hearth" alt="Chart" width="320">',
+  });
+  expect(localImgHash).toBe(pulledImgHash);
+
+  // 2. Quoted-forward wrapper matches between separate local fields and pulled combined HTML.
+  const localFwdHash = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Fwd: Notes",
+    bodyText: "FYI",
+    bodyHtml: "<p><strong>FYI</strong></p>",
+    quotedForwardHtml: "<blockquote>Original note</blockquote>",
+  });
+  const pulledFwdHash = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Fwd: Notes",
+    bodyText: "FYI",
+    bodyHtml:
+      '<p><strong>FYI</strong></p>\n<div data-hearth-quoted-forward="true"><blockquote>Original note</blockquote></div>',
+  });
+  expect(localFwdHash).toBe(pulledFwdHash);
+
+  // 3. Deduplicating local drafts that share the same gmailDraftId keeps the leased/dirty/newest copy.
+  const dupOld = newComposeId("acct-dedup");
+  const dupNew = newComposeId("acct-dedup");
+  const dupLeased = newComposeId("acct-dedup");
+  await writeLocalDraft<ComposeLocalDraft>(dupOld, {
+    accountId: "acct-dedup",
+    toRaw: "sam@example.com",
+    ccRaw: "",
+    bccRaw: "",
+    subject: "Shared draft",
+    bodyText: "Older copy",
+    tone: "concise",
+    instruction: "",
+    updatedAt: 1_000,
+    gmailDraftId: "gd-shared-1",
+    lastSyncedGmailMessageId: "gm-1",
+    localDirtySinceSync: false,
+    syncStatus: "synced",
+  });
+  await writeLocalDraft<ComposeLocalDraft>(dupNew, {
+    accountId: "acct-dedup",
+    toRaw: "sam@example.com",
+    ccRaw: "",
+    bccRaw: "",
+    subject: "Shared draft",
+    bodyText: "Newer copy",
+    tone: "concise",
+    instruction: "",
+    updatedAt: 5_000,
+    gmailDraftId: "gd-shared-1",
+    lastSyncedGmailMessageId: "gm-1",
+    localDirtySinceSync: false,
+    syncStatus: "synced",
+  });
+  await writeLocalDraft<ComposeLocalDraft>(dupLeased, {
+    accountId: "acct-dedup",
+    toRaw: "sam@example.com",
+    ccRaw: "",
+    bccRaw: "",
+    subject: "Shared draft",
+    bodyText: "Open in editor",
+    tone: "concise",
+    instruction: "",
+    updatedAt: 2_000,
+    gmailDraftId: "gd-shared-1",
+    lastSyncedGmailMessageId: "gm-1",
+    localDirtySinceSync: false,
+    syncStatus: "synced",
+  });
+  await acquireDraft(dupLeased, "active-editor");
+
+  const removed = await deduplicateAccountGmailDrafts("acct-dedup");
+  expect(removed.sort()).toEqual([dupOld, dupNew].sort());
+  const remaining = await listAllLocalDrafts(["acct-dedup"]);
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0].id).toBe(dupLeased);
+
+  // 4. Converting a reply draft to a compose draft removes the reply key and preserves gmailDraftId + attachments.
+  const replyId = localDraftId(false, "acct-conv", "acct-conv:thr-draft-only");
+  const targetComposeId = newComposeId("acct-conv");
+  await writeLocalDraft<ReplyLocalDraft>(replyId, {
+    accountId: "acct-conv",
+    to: "sam@example.com",
+    cc: "cc@example.com",
+    bcc: "",
+    subject: "Saved in Gmail",
+    body: "Hello from Gmail",
+    bodyHtml: "<p>Hello from Gmail</p>",
+    mode: "reply",
+    tone: "concise",
+    instruction: "",
+    updatedAt: 9_000,
+    gmailDraftId: "gd-from-gmail",
+    lastSyncedGmailMessageId: "gm-from-gmail",
+    lastSyncedAtMs: 9_000,
+    lastSyncedContentHash: "deadbeef12345678",
+    localDirtySinceSync: false,
+    syncStatus: "synced",
+    attachments: [
+      {
+        id: "att-1",
+        filename: "spec.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 2048,
+        encodedSizeBytes: 3000,
+        inline: false,
+      },
+    ],
+  });
+
+  const conv = await convertReplyDraftToComposeDraft(replyId, targetComposeId);
+  expect(conv.converted).toBe(true);
+  expect(conv.draftId).toBe(targetComposeId);
+  expect(conv.attachments).toHaveLength(1);
+
+  // Original reply key is gone and only the single converted compose draft exists.
+  expect(await readLocalDraft(replyId)).toBeUndefined();
+  const convertedRecord = await readLocalDraft<ComposeLocalDraft>(targetComposeId);
+  expect(convertedRecord?.gmailDraftId).toBe("gd-from-gmail");
+  expect(convertedRecord?.lastSyncedGmailMessageId).toBe("gm-from-gmail");
+  expect(convertedRecord?.syncStatus).toBe("synced");
+  expect(convertedRecord?.toRaw).toBe("sam@example.com");
+  expect(convertedRecord?.ccRaw).toBe("cc@example.com");
+  expect(convertedRecord?.subject).toBe("Saved in Gmail");
+  expect(convertedRecord?.bodyText).toBe("Hello from Gmail");
+  const convList = await listAllLocalDrafts(["acct-conv"]);
+  expect(convList).toHaveLength(1);
+  expect(convList[0].id).toBe(targetComposeId);
+});
+
 it("computes normalized draft content hashes ignoring recipient ordering/case, plain HTML wrappers, and ephemeral image IDs", () => {
   const hashA = computeNormalizedDraftContentHash({
     toRaw: "Bob <BOB@EXAMPLE.COM>, alice@example.com",
@@ -799,4 +948,151 @@ it("handles Gmail conflict resolution (keep_this, keep_other, keep_both), delete
     act(() => root.unmount());
     host.remove();
   }
+});
+
+it("matches normalized hashes across stripped inline image filename and quoted-forward wrapper, deduplicates shared gmailDraftIds, and converts reply drafts in place without duplicating", async () => {
+  setup();
+
+  // 1. Inline image hash matches after Gmail push strips `data-hearth-filename`.
+  const localImgHash = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Inline chart",
+    bodyText: "See chart",
+    bodyHtml:
+      '<p>See chart</p><img data-hearth-attachment-id="att-1" data-hearth-cid="cid-1@hearth" data-hearth-filename="chart.png" alt="Chart" width="320">',
+  });
+  const pulledImgHash = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Inline chart",
+    bodyText: "See chart",
+    bodyHtml:
+      '<p>See chart</p><img data-hearth-attachment-id="att-9" data-hearth-cid="cid-1@hearth" alt="Chart" width="320">',
+  });
+  expect(localImgHash).toBe(pulledImgHash);
+
+  // 2. Quoted-forward wrapper matches between separate local fields and pulled combined HTML.
+  const localFwdHash = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Fwd: Notes",
+    bodyText: "FYI",
+    bodyHtml: "<p><strong>FYI</strong></p>",
+    quotedForwardHtml: "<blockquote>Original note</blockquote>",
+  });
+  const pulledFwdHash = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Fwd: Notes",
+    bodyText: "FYI",
+    bodyHtml:
+      '<p><strong>FYI</strong></p>\n<div data-hearth-quoted-forward="true"><blockquote>Original note</blockquote></div>',
+  });
+  expect(localFwdHash).toBe(pulledFwdHash);
+
+  // 3. Deduplicating local drafts that share the same gmailDraftId keeps the leased/dirty/newest copy.
+  const dupOld = newComposeId("acct-dedup");
+  const dupNew = newComposeId("acct-dedup");
+  const dupLeased = newComposeId("acct-dedup");
+  await writeLocalDraft<ComposeLocalDraft>(dupOld, {
+    accountId: "acct-dedup",
+    toRaw: "sam@example.com",
+    ccRaw: "",
+    bccRaw: "",
+    subject: "Shared draft",
+    bodyText: "Older copy",
+    tone: "concise",
+    instruction: "",
+    updatedAt: 1_000,
+    gmailDraftId: "gd-shared-1",
+    lastSyncedGmailMessageId: "gm-1",
+    localDirtySinceSync: false,
+    syncStatus: "synced",
+  });
+  await writeLocalDraft<ComposeLocalDraft>(dupNew, {
+    accountId: "acct-dedup",
+    toRaw: "sam@example.com",
+    ccRaw: "",
+    bccRaw: "",
+    subject: "Shared draft",
+    bodyText: "Newer copy",
+    tone: "concise",
+    instruction: "",
+    updatedAt: 5_000,
+    gmailDraftId: "gd-shared-1",
+    lastSyncedGmailMessageId: "gm-1",
+    localDirtySinceSync: false,
+    syncStatus: "synced",
+  });
+  await writeLocalDraft<ComposeLocalDraft>(dupLeased, {
+    accountId: "acct-dedup",
+    toRaw: "sam@example.com",
+    ccRaw: "",
+    bccRaw: "",
+    subject: "Shared draft",
+    bodyText: "Open in editor",
+    tone: "concise",
+    instruction: "",
+    updatedAt: 2_000,
+    gmailDraftId: "gd-shared-1",
+    lastSyncedGmailMessageId: "gm-1",
+    localDirtySinceSync: false,
+    syncStatus: "synced",
+  });
+  await acquireDraft(dupLeased, "active-editor");
+
+  const removed = await deduplicateAccountGmailDrafts("acct-dedup");
+  expect(removed.sort()).toEqual([dupOld, dupNew].sort());
+  const remaining = await listAllLocalDrafts(["acct-dedup"]);
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0].id).toBe(dupLeased);
+
+  // 4. Converting a reply draft to a compose draft removes the reply key and preserves gmailDraftId + attachments.
+  const replyId = localDraftId(false, "acct-conv", "acct-conv:thr-draft-only");
+  const targetComposeId = newComposeId("acct-conv");
+  await writeLocalDraft<ReplyLocalDraft>(replyId, {
+    accountId: "acct-conv",
+    to: "sam@example.com",
+    cc: "cc@example.com",
+    bcc: "",
+    subject: "Saved in Gmail",
+    body: "Hello from Gmail",
+    bodyHtml: "<p>Hello from Gmail</p>",
+    mode: "reply",
+    tone: "concise",
+    instruction: "",
+    updatedAt: 9_000,
+    gmailDraftId: "gd-from-gmail",
+    lastSyncedGmailMessageId: "gm-from-gmail",
+    lastSyncedAtMs: 9_000,
+    lastSyncedContentHash: "deadbeef12345678",
+    localDirtySinceSync: false,
+    syncStatus: "synced",
+    attachments: [
+      {
+        id: "att-1",
+        filename: "spec.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 2048,
+        encodedSizeBytes: 3000,
+        inline: false,
+      },
+    ],
+  });
+
+  const conv = await convertReplyDraftToComposeDraft(replyId, targetComposeId);
+  expect(conv.converted).toBe(true);
+  expect(conv.draftId).toBe(targetComposeId);
+  expect(conv.attachments).toHaveLength(1);
+
+  // Original reply key is gone and only the single converted compose draft exists.
+  expect(await readLocalDraft(replyId)).toBeUndefined();
+  const convertedRecord = await readLocalDraft<ComposeLocalDraft>(targetComposeId);
+  expect(convertedRecord?.gmailDraftId).toBe("gd-from-gmail");
+  expect(convertedRecord?.lastSyncedGmailMessageId).toBe("gm-from-gmail");
+  expect(convertedRecord?.syncStatus).toBe("synced");
+  expect(convertedRecord?.toRaw).toBe("sam@example.com");
+  expect(convertedRecord?.ccRaw).toBe("cc@example.com");
+  expect(convertedRecord?.subject).toBe("Saved in Gmail");
+  expect(convertedRecord?.bodyText).toBe("Hello from Gmail");
+  const convList = await listAllLocalDrafts(["acct-conv"]);
+  expect(convList).toHaveLength(1);
+  expect(convList[0].id).toBe(targetComposeId);
 });

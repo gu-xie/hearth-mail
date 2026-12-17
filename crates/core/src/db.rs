@@ -1271,6 +1271,7 @@ impl Database {
             .map(crate::search::parse_search_date_bound)
             .transpose()?;
 
+        let draft_only_expr = "(EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id) AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_draft = 0))";
         let mut sql = format!(
             "SELECT t.id, t.account_id, t.provider_thread_id, t.subject, t.snippet, t.participants_json,
                     t.category_id, t.is_unread, t.is_starred, t.is_archived, t.is_trashed, t.snoozed_until,
@@ -1281,6 +1282,7 @@ impl Database {
                     t.sub_category_id, t.sub_classification_source, t.needs_reply, t.needs_reply_source
              FROM threads t
              WHERE t.is_trashed = 0
+               AND NOT {draft_only_expr}
                {folder_clause}"
         );
         let mut bound: Vec<rusqlite::types::Value> = Vec::new();
@@ -7396,5 +7398,79 @@ mod tests {
         assert_eq!(by_id.get("thr-dup"), Some(&2));
         assert_eq!(by_id.get("thr-under"), Some(&3));
         assert_eq!(by_id.get("thr-stub"), Some(&3));
+    }
+
+    #[test]
+    fn list_threads_excludes_draft_only_threads_from_mail_folders() {
+        let db = Database::open_in_memory().unwrap();
+        let now = Utc::now().to_rfc3339();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-draft-filter', 'gmail', 'alex@example.com', ?1, ?1)",
+                params![now],
+            )?;
+            // Draft-only thread (archived, like Gmail sync creates for a saved compose draft).
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, is_archived, last_message_at, message_count, created_at, updated_at)
+                 VALUES
+                   ('thr-draft-only', 'acc-draft-filter', 'g-draft-1', 'Unsent draft', 'Draft body', '[]', 1, ?1, 1, ?1, ?1),
+                   ('thr-real-archived', 'acc-draft-filter', 'g-arch-1', 'Archived note', 'Real body', '[]', 1, ?1, 1, ?1, ?1),
+                   ('thr-real-with-draft', 'acc-draft-filter', 'g-inbox-1', 'Active convo', 'Hello', '[]', 0, ?1, 2, ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, body_text, sent_at, is_draft, created_at)
+                 VALUES
+                   ('m-d1', 'thr-draft-only', 'acc-draft-filter', 'pm-d1', '{\"email\":\"alex@example.com\"}', 'Unsent draft', 'Draft body', ?1, 1, ?1),
+                   ('m-a1', 'thr-real-archived', 'acc-draft-filter', 'pm-a1', '{\"email\":\"sam@example.com\"}', 'Archived note', 'Real body', ?1, 0, ?1),
+                   ('m-i1', 'thr-real-with-draft', 'acc-draft-filter', 'pm-i1', '{\"email\":\"sam@example.com\"}', 'Active convo', 'Hello', ?1, 0, ?1),
+                   ('m-i2', 'thr-real-with-draft', 'acc-draft-filter', 'pm-i2', '{\"email\":\"alex@example.com\"}', 'Re: Active convo', 'Draft reply', ?1, 1, ?1)",
+                params![now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        for folder in [None, Some("all_mail"), Some("archived"), Some("inbox")] {
+            let threads = db
+                .query_threads(ThreadQuery {
+                    account_id: Some("acc-draft-filter"),
+                    folder,
+                    limit: 50,
+                    ..ThreadQuery::default()
+                })
+                .unwrap();
+            assert!(
+                !threads.iter().any(|t| t.id == "thr-draft-only"),
+                "draft-only thread leaked into folder {folder:?}"
+            );
+        }
+
+        let archived = db
+            .query_threads(ThreadQuery {
+                account_id: Some("acc-draft-filter"),
+                folder: Some("archived"),
+                limit: 50,
+                ..ThreadQuery::default()
+            })
+            .unwrap();
+        assert_eq!(
+            archived.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["thr-real-archived"]
+        );
+
+        let inbox = db
+            .query_threads(ThreadQuery {
+                account_id: Some("acc-draft-filter"),
+                folder: Some("inbox"),
+                limit: 50,
+                ..ThreadQuery::default()
+            })
+            .unwrap();
+        assert_eq!(
+            inbox.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["thr-real-with-draft"]
+        );
     }
 }

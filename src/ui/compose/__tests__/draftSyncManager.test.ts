@@ -1139,4 +1139,221 @@ describe("draftSyncManager", () => {
     mainManager.dispose();
     directManager.dispose();
   });
+
+  it("prevents duplicate Gmail drafts across concurrent pushes, push-vs-pull races, pre-existing duplicates, and pop-out close during in-flight create", async () => {
+    const initialState: DraftSyncState = {
+      disclosure_shown: true,
+      accounts: makeAccounts({ gmail1Enabled: true }),
+    };
+
+    // 1. Concurrent flushPush calls for an unlinked draft only issue a single drafts.create.
+    let resolveFirstPush!: (res: PushGmailDraftResult) => void;
+    const mock1 = makeMockApi(initialState);
+    mock1.pushGmailDraft.mockImplementationOnce(
+      () =>
+        new Promise<PushGmailDraftResult>((resolve) => {
+          resolveFirstPush = resolve;
+        }),
+    );
+    const manager1 = createDraftSyncManager({
+      api: mock1.api,
+      enableBroadcastChannel: false,
+    });
+    await manager1.refreshState();
+
+    const raceDraftId = newComposeId(GMAIL_ACC_1);
+    await writeLocalDraft(
+      raceDraftId,
+      makeComposeDraft(GMAIL_ACC_1, { bodyText: "Concurrent save" }),
+    );
+
+    const pA = manager1.flushPush(raceDraftId, "save_now");
+    const pB = manager1.flushPush(raceDraftId, "close");
+
+    // 2. While that initial create push is still in flight, user edits AND a pullAccount fires.
+    //    The pull must wait for the in-flight push to persist `gmailDraftId` so it never inserts
+    //    a duplicate local copy for the same remote draft.
+    let pulledKnownIds: Record<string, string> | null = null;
+    mock1.pullGmailDrafts.mockImplementationOnce(async (req) => {
+      pulledKnownIds = { ...req.known_draft_message_ids };
+      return {
+        ok: true,
+        skipped: false,
+        account_id: req.account_id,
+        remote_draft_ids: ["gd-race-1"],
+        updated_drafts:
+          req.known_draft_message_ids["gd-race-1"] === "gm-race-1"
+            ? []
+            : [
+                {
+                  gmail_draft_id: "gd-race-1",
+                  gmail_message_id: "gm-race-1",
+                  to: [{ email: "sam@example.com" }],
+                  cc: [],
+                  bcc: [],
+                  subject: "Project update",
+                  body_text: "Concurrent save",
+                  body_html: "<p>Concurrent save</p>",
+                  updated_at_ms: Date.now(),
+                  storage_draft_id: "gmail-pull-race",
+                  attachments: [],
+                },
+              ],
+        error_code: null,
+        error_message: null,
+      };
+    });
+
+    await flushAsync();
+    // Only ONE create request was dispatched despite two simultaneous flushPush calls.
+    expect(mock1.pushGmailDraft).toHaveBeenCalledTimes(1);
+
+    const pullPromise = manager1.pullAccount(GMAIL_ACC_1, "focus");
+    await flushAsync();
+    // Pull has not hit the network yet while push is in flight.
+    expect(mock1.pullGmailDrafts).toHaveBeenCalledTimes(0);
+
+    // User types more text while the first create push is still in flight.
+    await writeLocalDraft(
+      raceDraftId,
+      makeComposeDraft(GMAIL_ACC_1, { bodyText: "Concurrent save + extra typing" }),
+    );
+
+    resolveFirstPush({
+      ok: true,
+      skipped: false,
+      gmail_draft_id: "gd-race-1",
+      gmail_message_id: "gm-race-1",
+      gmail_thread_id: "gt-race-1",
+      recreated: false,
+      synced_at_ms: Date.now(),
+      encoded_size_bytes: 1024,
+      error_code: null,
+      error_message: null,
+    });
+
+    await Promise.all([pA, pB, pullPromise]);
+    expect(mock1.pullGmailDrafts).toHaveBeenCalledTimes(1);
+    expect(pulledKnownIds).toEqual({ "gd-race-1": "gm-race-1" });
+
+    const draftsAfterRace = await listAllLocalDrafts([GMAIL_ACC_1]);
+    expect(draftsAfterRace).toHaveLength(1);
+    expect(draftsAfterRace[0].id).toBe(raceDraftId);
+    expect(draftsAfterRace[0].gmailDraftId).toBe("gd-race-1");
+
+    // 3. Pre-existing duplicate local rows sharing the same gmailDraftId are pruned on pull.
+    const dupCopyId = newComposeId(GMAIL_ACC_1);
+    await writeLocalDraft(
+      dupCopyId,
+      makeComposeDraft(GMAIL_ACC_1, {
+        bodyText: "Stale duplicate copy",
+        updatedAt: 100,
+        gmailDraftId: "gd-race-1",
+        lastSyncedGmailMessageId: "gm-race-1",
+        localDirtySinceSync: false,
+        syncStatus: "synced",
+      }),
+    );
+    expect(await listAllLocalDrafts([GMAIL_ACC_1])).toHaveLength(2);
+
+    mock1.pullGmailDrafts.mockResolvedValueOnce({
+      ok: true,
+      skipped: false,
+      account_id: GMAIL_ACC_1,
+      remote_draft_ids: ["gd-race-1"],
+      updated_drafts: [],
+      error_code: null,
+      error_message: null,
+    });
+    await manager1.pullAccount(GMAIL_ACC_1, "open_drafts");
+    const draftsAfterDedup = await listAllLocalDrafts([GMAIL_ACC_1]);
+    expect(draftsAfterDedup).toHaveLength(1);
+    expect(draftsAfterDedup[0].id).toBe(raceDraftId);
+    expect(mock1.releaseDraftAttachments).toHaveBeenCalledWith(GMAIL_ACC_1, dupCopyId);
+    manager1.dispose();
+
+    // 4. Pop-out close during an in-flight create awaits completion and skips redundant main-window broadcast.
+    const channels = new Map<string, Set<MockChannel>>();
+    class MockChannel {
+      name: string;
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      constructor(name: string) {
+        this.name = name;
+        let set = channels.get(name);
+        if (!set) {
+          set = new Set();
+          channels.set(name, set);
+        }
+        set.add(this);
+      }
+      postMessage(data: unknown): void {
+        for (const peer of channels.get(this.name) ?? []) {
+          if (peer !== this) peer.onmessage?.({ data });
+        }
+      }
+      close(): void {
+        channels.get(this.name)?.delete(this);
+      }
+    }
+    vi.stubGlobal("BroadcastChannel", MockChannel as unknown as typeof BroadcastChannel);
+
+    const mainMock = makeMockApi(initialState);
+    const popoutMock = makeMockApi(initialState);
+    let resolvePopoutCreate!: (res: PushGmailDraftResult) => void;
+    popoutMock.pushGmailDraft.mockImplementationOnce(
+      () =>
+        new Promise<PushGmailDraftResult>((resolve) => {
+          resolvePopoutCreate = resolve;
+        }),
+    );
+
+    const mainManager = createDraftSyncManager({
+      api: mainMock.api,
+      enableBroadcastChannel: true,
+    });
+    const popoutManager = createDraftSyncManager({
+      api: popoutMock.api,
+      enableBroadcastChannel: true,
+    });
+    await mainManager.refreshState();
+    await popoutManager.refreshState();
+
+    const popDraftId = newComposeId(GMAIL_ACC_1);
+    await writeLocalDraft(
+      popDraftId,
+      makeComposeDraft(GMAIL_ACC_1, { bodyText: "Popout initial draft" }),
+    );
+
+    const inFlightCreate = popoutManager.flushPush(popDraftId, "save_now");
+    await flushAsync();
+    expect(popoutMock.pushGmailDraft).toHaveBeenCalledTimes(1);
+
+    const closeFlush = popoutManager.flushPushOnWindowClose(popDraftId);
+    await flushAsync();
+    // Main window must NOT have created a second draft while popout create is still in flight.
+    expect(mainMock.pushGmailDraft).toHaveBeenCalledTimes(0);
+
+    resolvePopoutCreate({
+      ok: true,
+      skipped: false,
+      gmail_draft_id: "gd-popout-single",
+      gmail_message_id: "gm-popout-single",
+      gmail_thread_id: "gt-popout-single",
+      recreated: false,
+      synced_at_ms: Date.now(),
+      encoded_size_bytes: 512,
+      error_code: null,
+      error_message: null,
+    });
+    await Promise.all([inFlightCreate, closeFlush]);
+    popoutManager.dispose();
+    await flushAsync();
+
+    // Already clean and linked -> main window did not issue a duplicate create!
+    expect(mainMock.pushGmailDraft).toHaveBeenCalledTimes(0);
+    const storedPop = await readLocalDraft<ComposeLocalDraft>(popDraftId);
+    expect(storedPop?.gmailDraftId).toBe("gd-popout-single");
+
+    mainManager.dispose();
+  });
 });
