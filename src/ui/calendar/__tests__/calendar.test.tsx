@@ -213,6 +213,7 @@ afterEach(() => {
   }
   container?.remove();
   container = null;
+  localStorage.removeItem("hearth.calendar.hourHeight");
 });
 
 function setNativeInputValue(input: HTMLInputElement, value: string) {
@@ -1169,5 +1170,352 @@ describe("CalendarWorkspace UI", () => {
     expect(container.querySelector('[data-testid="cal-ctx-open"]')).toBeTruthy();
     expect(container.querySelector('[data-testid="cal-ctx-duplicate"]')).toBeNull();
     expect(container.querySelector('[data-testid="cal-ctx-delete"]')).toBeNull();
+  });
+
+  it("resizes writable timed events by dragging top/bottom edges, snaps to 15 min, and cancels on Escape", async () => {
+    const api = createStubApi();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={[SAMPLE_EVENTS[0]]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    const dayCols = container.querySelector(".cal-day-columns") as HTMLElement;
+    vi.spyOn(dayCols, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 100,
+      right: 700,
+      bottom: 910,
+      width: 700,
+      height: 810,
+      x: 0,
+      y: 100,
+      toJSON: () => {},
+    });
+
+    // Default non-dense hourHeightPx is 54px -> 27px = 30 min
+    const bottomHandle = container.querySelector(
+      '[data-testid="cal-resize-bottom-ev-1"]',
+    ) as HTMLElement;
+    expect(bottomHandle).toBeTruthy();
+
+    await act(async () => {
+      bottomHandle.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 50, clientY: 316, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { button: 0, clientX: 50, clientY: 343, bubbles: true }),
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="cal-event-ev-1"]')?.classList.contains("is-resizing"),
+    ).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { button: 0, clientX: 50, clientY: 343, bubbles: true }),
+      );
+    });
+
+    const origStart = new Date(SAMPLE_EVENTS[0].start_at).getTime();
+    const origEnd = new Date(SAMPLE_EVENTS[0].end_at).getTime();
+    expect(api.updateEvent).toHaveBeenCalledTimes(1);
+    expect(api.updateEvent).toHaveBeenCalledWith({
+      id: "ev-1",
+      start_at: new Date(origStart).toISOString(),
+      end_at: new Date(origEnd + 30 * 60_000).toISOString(),
+    });
+
+    // Drag top handle up 15 min (13.5px -> 14px) and cancel with Escape -> no updateEvent call
+    const topHandle = container.querySelector(
+      '[data-testid="cal-resize-top-ev-1"]',
+    ) as HTMLElement;
+    await act(async () => {
+      topHandle.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 50, clientY: 262, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { button: 0, clientX: 50, clientY: 248, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { button: 0, clientX: 50, clientY: 248, bubbles: true }),
+      );
+    });
+    expect(api.updateEvent).toHaveBeenCalledTimes(1);
+
+    // Read-only calendar omits resize handles
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={[{ ...SAMPLE_CALENDARS[0], is_read_only: true }]}
+          events={[SAMPLE_EVENTS[0]]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="cal-resize-bottom-ev-1"]')).toBeNull();
+    expect(container.querySelector('[data-testid="cal-resize-top-ev-1"]')).toBeNull();
+  });
+
+  it("zooms calendar vertical hour height on Cmd/Ctrl + wheel, persists in localStorage, and resets via pill", async () => {
+    const api = createStubApi();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={[]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    const stage = container.querySelector(".cal-stage") as HTMLElement;
+    const gridScroll = container.querySelector(".cal-grid-scroll") as HTMLElement;
+    expect(stage.style.getPropertyValue("--cal-hour-height")).toBe("54px");
+    expect(container.querySelector('[data-testid="cal-zoom-reset-btn"]')).toBeNull();
+
+    const wheelEv = new WheelEvent("wheel", {
+      deltaY: -120,
+      ctrlKey: true,
+      clientY: 200,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      gridScroll.dispatchEvent(wheelEv);
+    });
+    expect(wheelEv.defaultPrevented).toBe(true);
+    const zoomed = parseInt(stage.style.getPropertyValue("--cal-hour-height"), 10);
+    expect(zoomed).toBeGreaterThan(54);
+    expect(localStorage.getItem("hearth.calendar.hourHeight")).toBe(String(zoomed));
+
+    const resetBtn = container.querySelector(
+      '[data-testid="cal-zoom-reset-btn"]',
+    ) as HTMLButtonElement;
+    expect(resetBtn).toBeTruthy();
+    await act(async () => {
+      resetBtn.click();
+    });
+    expect(stage.style.getPropertyValue("--cal-hour-height")).toBe("54px");
+    expect(localStorage.getItem("hearth.calendar.hourHeight")).toBeNull();
+    expect(container.querySelector('[data-testid="cal-zoom-reset-btn"]')).toBeNull();
+  });
+
+  it("paints a Share Times slot by dragging and resizes it via edge handle without deleting on click", async () => {
+    const api = createStubApi();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={[]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    // Enable Share Times mode
+    const shareBtn = container.querySelector(
+      '[data-testid="cal-share-times-btn"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      shareBtn.click();
+    });
+
+    const dayCols = container.querySelector(".cal-day-columns") as HTMLElement;
+    vi.spyOn(dayCols, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 100,
+      right: 700,
+      bottom: 910,
+      width: 700,
+      height: 810,
+      x: 0,
+      y: 100,
+      toJSON: () => {},
+    });
+
+    // Drag across 2 hours (108px) starting at 9:00 AM (2 * 54 = 108px below top=100 -> clientY=208)
+    const firstSlot = container.querySelector(".cal-hour-slot") as HTMLElement;
+    await act(async () => {
+      firstSlot.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 40, clientY: 208, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { button: 0, clientX: 40, clientY: 316, bubbles: true }),
+      );
+    });
+    expect(container.querySelector('[data-testid="cal-share-preview"]')).toBeTruthy();
+    // Simulate pointerup immediately followed by the browser's trailing click in the same task
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { button: 0, clientX: 40, clientY: 316, bubbles: true }),
+      );
+      firstSlot.click();
+    });
+
+    const slots = container.querySelectorAll('[data-testid="cal-share-slot"]');
+    expect(slots.length).toBe(1);
+    expect(slots[0].textContent).toMatch(/9(:00)?\s*AM/i);
+    expect(slots[0].textContent).toMatch(/11(:00)?\s*AM/i);
+
+    // Drag bottom resize handle down 1 hour (54px) and simulate trailing click on slot
+    const existingSlot = slots[0] as HTMLButtonElement;
+    const resizeBottom = container.querySelector(
+      '[data-testid="cal-share-resize-bottom"]',
+    ) as HTMLElement;
+    await act(async () => {
+      resizeBottom.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 40, clientY: 316, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { button: 0, clientX: 40, clientY: 370, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { button: 0, clientX: 40, clientY: 370, bubbles: true }),
+      );
+      existingSlot.click();
+    });
+    const afterSlots = container.querySelectorAll('[data-testid="cal-share-slot"]');
+    expect(afterSlots.length).toBe(1);
+    expect(afterSlots[0].textContent).toMatch(/12(:00)?\s*PM/i);
+  });
+
+  it("anchors the Event Inspector beside the clicked event, flips left near the right edge, and keeps Coming Up docked", async () => {
+    const api = createStubApi();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={[SAMPLE_EVENTS[0]]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    const stage = container.querySelector(".cal-stage") as HTMLElement;
+    Object.defineProperty(stage, "clientWidth", { value: 1000, configurable: true });
+    Object.defineProperty(stage, "clientHeight", { value: 700, configurable: true });
+    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 700,
+      width: 1000,
+      height: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    const ev1 = container.querySelector('[data-testid="cal-event-ev-1"]') as HTMLElement;
+    const evRectSpy = vi.spyOn(ev1, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      top: 200,
+      right: 220,
+      bottom: 260,
+      width: 120,
+      height: 60,
+      x: 100,
+      y: 200,
+      toJSON: () => {},
+    });
+
+    await act(async () => {
+      ev1.click();
+    });
+    let inspector = container.querySelector('[data-testid="cal-inspector"]') as HTMLElement;
+    expect(inspector.classList.contains("is-anchored")).toBe(true);
+    expect(inspector.classList.contains("is-side-right")).toBe(true);
+
+    // Move event near right edge -> flips to left side
+    evRectSpy.mockReturnValue({
+      left: 820,
+      top: 200,
+      right: 960,
+      bottom: 260,
+      width: 140,
+      height: 60,
+      x: 820,
+      y: 200,
+      toJSON: () => {},
+    });
+    await act(async () => {
+      ev1.click();
+    });
+    inspector = container.querySelector('[data-testid="cal-inspector"]') as HTMLElement;
+    expect(inspector.classList.contains("is-anchored")).toBe(true);
+    expect(inspector.classList.contains("is-side-left")).toBe(true);
+
+    // Close and open Coming Up via topbar toggle -> stays docked (no .is-anchored)
+    await act(async () => {
+      (container!.querySelector('button[aria-label="Close inspector"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (
+        container!.querySelector('button[aria-label="Toggle event inspector"]') as HTMLButtonElement
+      ).click();
+    });
+    inspector = container.querySelector('[data-testid="cal-inspector"]') as HTMLElement;
+    expect(inspector).toBeTruthy();
+    expect(inspector.classList.contains("is-anchored")).toBe(false);
   });
 });

@@ -896,6 +896,81 @@
   animation: cal-event-drop var(--dur-context) var(--ease-spring);
 }
 
+.cal-event.is-resizing,
+.cal-share-slot.is-resizing {
+  z-index: 25;
+  box-shadow: var(--specular-top), var(--shadow-popover);
+}
+
+.cal-resize-handle {
+  position: absolute;
+  left: var(--space-1);
+  right: var(--space-1);
+  height: var(--space-1-5);
+  cursor: ns-resize;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.cal-resize-handle.is-top {
+  top: 0;
+}
+
+.cal-resize-handle.is-bottom {
+  bottom: 0;
+}
+
+.cal-resize-handle::after {
+  content: "";
+  width: var(--space-6);
+  height: var(--focus-width);
+  border-radius: var(--radius-pill);
+  background: currentColor;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-snappy);
+}
+
+.cal-event:hover .cal-resize-handle::after,
+.cal-event.is-selected .cal-resize-handle::after,
+.cal-event.is-resizing .cal-resize-handle::after,
+.cal-share-slot:hover .cal-resize-handle::after,
+.cal-share-slot.is-resizing .cal-resize-handle::after {
+  opacity: 0.45;
+}
+
+.cal-resize-handle:hover::after {
+  opacity: 0.85;
+}
+
+.cal-share-slot.is-preview {
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+.cal-zoom-pill {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  z-index: 28;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-pill);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  box-shadow: var(--specular-top), var(--shadow-popover);
+  cursor: pointer;
+}
+
+.cal-zoom-pill:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
 .cal-day-columns.is-dragging-active {
   user-select: none;
   -webkit-user-select: none;
@@ -990,7 +1065,8 @@
     animation: none;
   }
 
-  .cal-event.is-just-dropped {
+  .cal-event.is-just-dropped,
+  .cal-inspector.is-anchored {
     animation: none;
   }
 }
@@ -1264,6 +1340,33 @@
   flex-direction: column;
   overflow: hidden;
   min-height: 0;
+}
+
+@keyframes cal-inspector-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.cal-inspector.is-anchored {
+  animation: cal-inspector-pop var(--dur-mid) var(--ease-spring) both;
+}
+
+.cal-inspector.is-anchored.is-side-right {
+  transform-origin: left top;
+}
+
+.cal-inspector.is-anchored.is-side-left {
+  transform-origin: right top;
+}
+
+.cal-inspector.is-anchored.is-side-center {
+  transform-origin: center top;
 }
 
 .cal-inspector-topbar {

@@ -128,6 +128,9 @@ export interface CalendarWorkspaceProps {
 const DRAFT_EVENT_ID = "__hearth_draft_event__";
 const DRAG_THRESHOLD_PX = 5;
 const SNAP_MINUTES = 15;
+const MIN_HOUR_HEIGHT_PX = 30;
+const MAX_HOUR_HEIGHT_PX = 120;
+const HOUR_HEIGHT_STORAGE_KEY = "hearth.calendar.hourHeight";
 
 interface EventDragState {
   event: CalendarEvent;
@@ -142,6 +145,46 @@ interface EventDragState {
   started: boolean;
   targetDayIndex: number;
   targetStartMinutes: number;
+}
+
+interface EventResizeState {
+  event: CalendarEvent;
+  edge: "top" | "bottom";
+  masterStartMs: number;
+  masterEndMs: number;
+  origStartMs: number;
+  origEndMs: number;
+  origStartMinutes: number;
+  origEndMinutes: number;
+  pointerId: number;
+  startClientY: number;
+  startRectTop: number;
+  started: boolean;
+  nextStartMinutes: number;
+  nextEndMinutes: number;
+}
+
+interface ShareDragState {
+  mode: "create" | "resize-top" | "resize-bottom";
+  slotId: string | null;
+  dayIndex: number;
+  day: Date;
+  anchorMinutes: number;
+  origStartMinutes: number;
+  origEndMinutes: number;
+  startMinutes: number;
+  endMinutes: number;
+  pointerId: number;
+  startClientY: number;
+  startRectTop: number;
+  started: boolean;
+}
+
+interface InspectorAnchorRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
 }
 
 interface CalendarUndoAction {
@@ -241,6 +284,32 @@ export function CalendarWorkspace({
   >({});
   const [dragState, setDragState] = useState<EventDragState | null>(null);
   const dragStateRef = useRef<EventDragState | null>(null);
+  const [resizeState, setResizeState] = useState<EventResizeState | null>(null);
+  const resizeStateRef = useRef<EventResizeState | null>(null);
+  const [shareDragState, setShareDragState] = useState<ShareDragState | null>(null);
+  const shareDragStateRef = useRef<ShareDragState | null>(null);
+  const [inspectorAnchor, setInspectorAnchor] = useState<InspectorAnchorRect | null>(null);
+  const [inspectorPos, setInspectorPos] = useState<{
+    left: number;
+    top: number;
+    side: "right" | "left" | "center";
+  } | null>(null);
+  const stageRef = useRef<HTMLElement | null>(null);
+  const gridScrollRef = useRef<HTMLDivElement | null>(null);
+  const inspectorRef = useRef<HTMLElement | null>(null);
+  const [customHourHeightPx, setCustomHourHeightPx] = useState<number | null>(() => {
+    try {
+      const raw = localStorage.getItem(HOUR_HEIGHT_STORAGE_KEY);
+      if (!raw) return null;
+      const n = Number(raw);
+      return Number.isFinite(n)
+        ? Math.max(MIN_HOUR_HEIGHT_PX, Math.min(MAX_HOUR_HEIGHT_PX, Math.round(n)))
+        : null;
+    } catch {
+      return null;
+    }
+  });
+  const pendingScrollAnchorRef = useRef<{ pointerOffsetY: number; gridRatioY: number } | null>(null);
   const [justDroppedEventId, setJustDroppedEventId] = useState<string | null>(null);
   const dropAnimTimerRef = useRef<number | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -375,6 +444,8 @@ export function CalendarWorkspace({
       setPrivateNoteDraft("");
       setSelectedEventId((prev) => (prev === DRAFT_EVENT_ID ? null : prev));
       setInspectorOpen(false);
+      setInspectorAnchor(null);
+      setInspectorPos(null);
     }
   }, [draftEvent, viewMode, shareMode]);
 
@@ -623,7 +694,68 @@ export function CalendarWorkspace({
     [anchorDate],
   );
 
-  const hourHeightPx = dense ? 42 : 54;
+  const defaultHourHeightPx = dense ? 42 : 54;
+  const hourHeightPx = customHourHeightPx ?? defaultHourHeightPx;
+  const hourHeightRef = useRef(hourHeightPx);
+  hourHeightRef.current = hourHeightPx;
+  const isTimeGrid = viewMode !== "month" && viewMode !== "agenda";
+
+  // Anchor vertical scroll around pointer Y when Cmd/Ctrl + wheel zooms hour height.
+  useLayoutEffect(() => {
+    const anchor = pendingScrollAnchorRef.current;
+    const el = gridScrollRef.current;
+    if (!anchor || !el) return;
+    pendingScrollAnchorRef.current = null;
+    const totalNextHeight = hourHeightPx * (GRID_END_HOUR - GRID_START_HOUR);
+    el.scrollTop = Math.max(0, anchor.gridRatioY * totalNextHeight - anchor.pointerOffsetY);
+  }, [hourHeightPx]);
+
+  useEffect(() => {
+    const el = gridScrollRef.current;
+    if (!el || !isTimeGrid) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const scale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 480 : 1;
+      const dy = e.deltaY * scale;
+      if (dy === 0) return;
+      const prev = hourHeightRef.current;
+      const next = Math.max(
+        MIN_HOUR_HEIGHT_PX,
+        Math.min(MAX_HOUR_HEIGHT_PX, Math.round(prev * Math.exp(-dy * 0.0025))),
+      );
+      if (next === prev) return;
+      const rect = el.getBoundingClientRect();
+      const pointerOffsetY = e.clientY - rect.top;
+      const totalPrevHeight = prev * (GRID_END_HOUR - GRID_START_HOUR);
+      if (totalPrevHeight > 0) {
+        pendingScrollAnchorRef.current = {
+          pointerOffsetY,
+          gridRatioY: (el.scrollTop + pointerOffsetY) / totalPrevHeight,
+        };
+      }
+      hourHeightRef.current = next;
+      setCustomHourHeightPx(next);
+      try {
+        localStorage.setItem(HOUR_HEIGHT_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors in restricted environments.
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [isTimeGrid]);
+
+  const handleResetZoom = useCallback(() => {
+    pendingScrollAnchorRef.current = null;
+    setCustomHourHeightPx(null);
+    try {
+      localStorage.removeItem(HOUR_HEIGHT_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
   const hours = useMemo(
     () =>
       Array.from(
@@ -750,8 +882,37 @@ export function CalendarWorkspace({
     setSelectedEventId((prev) => (prev === DRAFT_EVENT_ID ? null : prev));
     if (closeInspector) {
       setInspectorOpen(false);
+      setInspectorAnchor(null);
+      setInspectorPos(null);
     }
   }, []);
+
+  const captureStageAnchor = useCallback((el?: HTMLElement | null): InspectorAnchorRect | null => {
+    const stage = stageRef.current;
+    if (!el || !stage) return null;
+    const stageRect = stage.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0 || elRect.width <= 0 || elRect.height <= 0) {
+      return null;
+    }
+    return {
+      left: elRect.left - stageRect.left,
+      top: elRect.top - stageRect.top,
+      right: elRect.right - stageRect.left,
+      bottom: elRect.bottom - stageRect.top,
+    };
+  }, []);
+
+  const openInspectorForEvent = useCallback(
+    (eventId: string, anchorEl?: HTMLElement | null) => {
+      const anchor = captureStageAnchor(anchorEl);
+      setInspectorAnchor(anchor);
+      if (!anchor) setInspectorPos(null);
+      setSelectedEventId(eventId);
+      setInspectorOpen(true);
+    },
+    [captureStageAnchor],
+  );
 
   const handleCommitDraft = useCallback(async () => {
     if (!draftEvent || slotCreateInFlightRef.current) return;
@@ -1048,7 +1209,7 @@ export function CalendarWorkspace({
   );
 
   const handleGridSlotClick = useCallback(
-    (day: Date, hour: number) => {
+    (day: Date, hour: number, anchorEl?: HTMLElement | null) => {
       if (suppressNextEventClickRef.current) {
         suppressNextEventClickRef.current = false;
         return;
@@ -1101,10 +1262,9 @@ export function CalendarWorkspace({
       setEditingTitle("");
       setPrivateNoteDraft("");
       setPrivateNoteSaved(false);
-      setSelectedEventId(DRAFT_EVENT_ID);
-      setInspectorOpen(true);
+      openInspectorForEvent(DRAFT_EVENT_ID, anchorEl);
     },
-    [shareMode, calendars, visibleCalendarIds, localTzIana, showToast],
+    [shareMode, calendars, visibleCalendarIds, localTzIana, showToast, openInspectorForEvent],
   );
 
   // Discard an unsaved slot-click draft whenever the user clicks outside the floating popup.
@@ -1112,7 +1272,7 @@ export function CalendarWorkspace({
   useEffect(() => {
     if (!hasDraft) return;
     const onPointerDownOutside = (e: PointerEvent) => {
-      if (dragStateRef.current?.started) return;
+      if (dragStateRef.current?.started || resizeStateRef.current?.started) return;
       const raw = e.target as Node | null;
       const el = raw instanceof Element ? raw : raw?.parentElement ?? null;
       if (
@@ -1135,6 +1295,8 @@ export function CalendarWorkspace({
       setSelectedEventId((prev) => (prev === DRAFT_EVENT_ID ? null : prev));
       if (!clickingAnotherTarget) {
         setInspectorOpen(false);
+        setInspectorAnchor(null);
+        setInspectorPos(null);
       }
     };
     document.addEventListener("pointerdown", onPointerDownOutside);
@@ -1177,7 +1339,12 @@ export function CalendarWorkspace({
       };
       if (dragCleanupRef.current) {
         dragCleanupRef.current();
+        dragStateRef.current = null;
+        resizeStateRef.current = null;
+        shareDragStateRef.current = null;
         setDragState(null);
+        setResizeState(null);
+        setShareDragState(null);
       }
       dragStateRef.current = initial;
 
@@ -1201,6 +1368,14 @@ export function CalendarWorkspace({
         const started = true;
         if (!cur.started) {
           document.body.style.cursor = "grabbing";
+          setContextMenu(null);
+          if (cur.event.id !== DRAFT_EVENT_ID) {
+            setInspectorOpen((open) => (open && selectedEventId === cur.event.id ? false : open));
+            if (selectedEventId === cur.event.id) {
+              setInspectorAnchor(null);
+              setInspectorPos(null);
+            }
+          }
         }
         const rect = dayColumnsRef.current?.getBoundingClientRect();
         let nextDayIdx = cur.targetDayIndex;
@@ -1400,7 +1575,451 @@ export function CalendarWorkspace({
       onEventsChanged,
       showToast,
       formatErrorMessage,
+      selectedEventId,
     ],
+  );
+
+  const handleEventResizePointerDown = useCallback(
+    (
+      e: ReactPointerEvent<HTMLSpanElement>,
+      occurrence: CalendarEvent,
+      edge: "top" | "bottom",
+      isReadOnly: boolean,
+    ) => {
+      if (e.button !== 0 || shareMode || isReadOnly || occurrence.is_all_day) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const master =
+        occurrence.id === DRAFT_EVENT_ID
+          ? occurrence
+          : (allEvents.find((ev) => ev.id === occurrence.id) ?? occurrence);
+      const origStart = new Date(occurrence.start_at);
+      const origEnd = new Date(occurrence.end_at);
+      const origStartMinutes = origStart.getHours() * 60 + origStart.getMinutes();
+      const durationMinutes = Math.max(
+        SNAP_MINUTES,
+        Math.round((origEnd.getTime() - origStart.getTime()) / 60_000),
+      );
+      const origEndMinutes = origStartMinutes + durationMinutes;
+      const startRectTop = dayColumnsRef.current?.getBoundingClientRect().top ?? 0;
+
+      if (dragCleanupRef.current) {
+        dragCleanupRef.current();
+        dragStateRef.current = null;
+        resizeStateRef.current = null;
+        shareDragStateRef.current = null;
+        setDragState(null);
+        setResizeState(null);
+        setShareDragState(null);
+      }
+
+      const initial: EventResizeState = {
+        event: occurrence,
+        edge,
+        masterStartMs: new Date(master.start_at).getTime(),
+        masterEndMs: new Date(master.end_at).getTime(),
+        origStartMs: origStart.getTime(),
+        origEndMs: origEnd.getTime(),
+        origStartMinutes,
+        origEndMinutes,
+        pointerId: e.pointerId,
+        startClientY: e.clientY,
+        startRectTop,
+        started: false,
+        nextStartMinutes: origStartMinutes,
+        nextEndMinutes: origEndMinutes,
+      };
+      resizeStateRef.current = initial;
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("keydown", onKeyDown, true);
+        document.body.style.cursor = "";
+        if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
+      };
+      dragCleanupRef.current = cleanup;
+
+      const onMove = (ev: PointerEvent) => {
+        const cur = resizeStateRef.current;
+        if (!cur || ev.pointerId !== cur.pointerId) return;
+        if (!cur.started && Math.abs(ev.clientY - cur.startClientY) < 2) return;
+        if (!cur.started) {
+          document.body.style.cursor = "ns-resize";
+          setContextMenu(null);
+        }
+        const rect = dayColumnsRef.current?.getBoundingClientRect();
+        const deltaY =
+          ev.clientY - (rect?.top ?? cur.startRectTop) - (cur.startClientY - cur.startRectTop);
+        const deltaMin =
+          Math.round(((deltaY / hourHeightRef.current) * 60) / SNAP_MINUTES) * SNAP_MINUTES;
+        const minMin = GRID_START_HOUR * 60;
+        const maxMin = GRID_END_HOUR * 60;
+        let nextStartMinutes = cur.origStartMinutes;
+        let nextEndMinutes = cur.origEndMinutes;
+        if (cur.edge === "top") {
+          nextStartMinutes = Math.max(
+            minMin,
+            Math.min(cur.origEndMinutes - SNAP_MINUTES, cur.origStartMinutes + deltaMin),
+          );
+        } else {
+          nextEndMinutes = Math.min(
+            maxMin,
+            Math.max(cur.origStartMinutes + SNAP_MINUTES, cur.origEndMinutes + deltaMin),
+          );
+        }
+        const updated: EventResizeState = {
+          ...cur,
+          started: true,
+          nextStartMinutes,
+          nextEndMinutes,
+        };
+        resizeStateRef.current = updated;
+        setResizeState(updated);
+      };
+
+      const onCancel = () => {
+        const wasStarted = Boolean(resizeStateRef.current?.started);
+        resizeStateRef.current = null;
+        setResizeState(null);
+        cleanup();
+        if (wasStarted) {
+          suppressNextEventClickRef.current = true;
+          window.setTimeout(() => {
+            suppressNextEventClickRef.current = false;
+          }, 0);
+        }
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape" && resizeStateRef.current?.started) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+          onCancel();
+        }
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        const cur = resizeStateRef.current;
+        if (!cur || ev.pointerId !== cur.pointerId) return;
+        cleanup();
+        resizeStateRef.current = null;
+        setResizeState(null);
+        if (!cur.started) return;
+
+        suppressNextEventClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextEventClickRef.current = false;
+        }, 0);
+
+        const startDeltaMs = (cur.nextStartMinutes - cur.origStartMinutes) * 60_000;
+        const endDeltaMs = (cur.nextEndMinutes - cur.origEndMinutes) * 60_000;
+        if (startDeltaMs === 0 && endDeltaMs === 0) return;
+
+        const nextMasterStart = new Date(cur.masterStartMs + startDeltaMs).toISOString();
+        const nextMasterEnd = new Date(cur.masterEndMs + endDeltaMs).toISOString();
+
+        if (cur.event.id === DRAFT_EVENT_ID) {
+          setDraftEvent((prev) =>
+            prev ? { ...prev, start_at: nextMasterStart, end_at: nextMasterEnd } : prev,
+          );
+          return;
+        }
+
+        const prevStartIso = new Date(cur.masterStartMs).toISOString();
+        const prevEndIso = new Date(cur.masterEndMs).toISOString();
+        const eventId = cur.event.id;
+        const eventTitle = cur.event.title;
+
+        setOptimisticMoves((prev) => ({
+          ...prev,
+          [eventId]: { start_at: nextMasterStart, end_at: nextMasterEnd },
+        }));
+        setPendingCreatedEvents((prev) =>
+          prev.some((item) => item.id === eventId)
+            ? prev.map((item) =>
+                item.id === eventId
+                  ? { ...item, start_at: nextMasterStart, end_at: nextMasterEnd }
+                  : item,
+              )
+            : prev,
+        );
+
+        void api
+          .updateEvent({ id: eventId, start_at: nextMasterStart, end_at: nextMasterEnd })
+          .then(() => {
+            onEventsChanged?.();
+            showToast(`Resized "${eventTitle}"`, {
+              message: "Resize undone",
+              undo: async () => {
+                try {
+                  setOptimisticMoves((prev) => ({
+                    ...prev,
+                    [eventId]: { start_at: prevStartIso, end_at: prevEndIso },
+                  }));
+                  await api.updateEvent({
+                    id: eventId,
+                    start_at: prevStartIso,
+                    end_at: prevEndIso,
+                  });
+                  setPendingCreatedEvents((prev) =>
+                    prev.some((item) => item.id === eventId)
+                      ? prev.map((item) =>
+                          item.id === eventId
+                            ? { ...item, start_at: prevStartIso, end_at: prevEndIso }
+                            : item,
+                        )
+                      : prev,
+                  );
+                  onEventsChanged?.();
+                } catch (err) {
+                  setOptimisticMoves((prev) => {
+                    if (
+                      prev[eventId]?.start_at !== prevStartIso ||
+                      prev[eventId]?.end_at !== prevEndIso
+                    ) {
+                      return prev;
+                    }
+                    const copy = { ...prev };
+                    delete copy[eventId];
+                    return copy;
+                  });
+                  showToast(formatErrorMessage(err, "Could not undo resize."));
+                }
+              },
+            });
+          })
+          .catch((err) => {
+            setOptimisticMoves((prev) => {
+              if (
+                prev[eventId]?.start_at !== nextMasterStart ||
+                prev[eventId]?.end_at !== nextMasterEnd
+              ) {
+                return prev;
+              }
+              const copy = { ...prev };
+              delete copy[eventId];
+              return copy;
+            });
+            setPendingCreatedEvents((prev) =>
+              prev.some(
+                (item) =>
+                  item.id === eventId &&
+                  item.start_at === nextMasterStart &&
+                  item.end_at === nextMasterEnd,
+              )
+                ? prev.map((item) =>
+                    item.id === eventId &&
+                    item.start_at === nextMasterStart &&
+                    item.end_at === nextMasterEnd
+                      ? { ...item, start_at: prevStartIso, end_at: prevEndIso }
+                      : item,
+                  )
+                : prev,
+            );
+            showToast(formatErrorMessage(err, "Could not resize event."));
+          });
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("keydown", onKeyDown, true);
+    },
+    [shareMode, allEvents, api, onEventsChanged, showToast, formatErrorMessage],
+  );
+
+  const startSharePointerGesture = useCallback(
+    (
+      e: ReactPointerEvent<HTMLElement>,
+      mode: "create" | "resize-top" | "resize-bottom",
+      day: Date,
+      dayIndex: number,
+      existingSlot?: ShareTimeSlot,
+      fallbackHour?: number,
+    ) => {
+      if (e.button !== 0 || !shareMode) return;
+      if (mode !== "create") {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+      const rect = dayColumnsRef.current?.getBoundingClientRect();
+      const startRectTop = rect?.top ?? 0;
+      const minMin = GRID_START_HOUR * 60;
+      const maxMin = GRID_END_HOUR * 60;
+
+      let anchorMinutes = (fallbackHour ?? GRID_START_HOUR) * 60;
+      let origStartMinutes = anchorMinutes;
+      let origEndMinutes = Math.min(maxMin, anchorMinutes + SNAP_MINUTES);
+      if (existingSlot) {
+        const s = new Date(existingSlot.startIso);
+        const en = new Date(existingSlot.endIso);
+        origStartMinutes = s.getHours() * 60 + s.getMinutes();
+        origEndMinutes = Math.max(origStartMinutes + SNAP_MINUTES, en.getHours() * 60 + en.getMinutes());
+        anchorMinutes = mode === "resize-top" ? origStartMinutes : origEndMinutes;
+      } else if (rect && rect.height > 0) {
+        const relY = Math.max(0, e.clientY - rect.top);
+        const rawMin = minMin + Math.floor(((relY / hourHeightRef.current) * 60) / SNAP_MINUTES) * SNAP_MINUTES;
+        anchorMinutes = Math.max(minMin, Math.min(maxMin - SNAP_MINUTES, rawMin));
+        origStartMinutes = anchorMinutes;
+        origEndMinutes = Math.min(maxMin, anchorMinutes + SNAP_MINUTES);
+      }
+
+      if (dragCleanupRef.current) {
+        dragCleanupRef.current();
+        dragStateRef.current = null;
+        resizeStateRef.current = null;
+        shareDragStateRef.current = null;
+        setDragState(null);
+        setResizeState(null);
+        setShareDragState(null);
+      }
+
+      const initial: ShareDragState = {
+        mode,
+        slotId: existingSlot?.id ?? null,
+        dayIndex,
+        day,
+        anchorMinutes,
+        origStartMinutes,
+        origEndMinutes,
+        startMinutes: origStartMinutes,
+        endMinutes: origEndMinutes,
+        pointerId: e.pointerId,
+        startClientY: e.clientY,
+        startRectTop,
+        started: false,
+      };
+      shareDragStateRef.current = initial;
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("keydown", onKeyDown, true);
+        document.body.style.cursor = "";
+        if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
+      };
+      dragCleanupRef.current = cleanup;
+
+      const onMove = (ev: PointerEvent) => {
+        const cur = shareDragStateRef.current;
+        if (!cur || ev.pointerId !== cur.pointerId) return;
+        const threshold = cur.mode === "create" ? DRAG_THRESHOLD_PX : 2;
+        if (!cur.started && Math.abs(ev.clientY - cur.startClientY) < threshold) return;
+        if (!cur.started) {
+          document.body.style.cursor = cur.mode === "create" ? "crosshair" : "ns-resize";
+          setContextMenu(null);
+        }
+        const curRect = dayColumnsRef.current?.getBoundingClientRect();
+        const deltaY =
+          ev.clientY - (curRect?.top ?? cur.startRectTop) - (cur.startClientY - cur.startRectTop);
+        const deltaMin =
+          Math.round(((deltaY / hourHeightRef.current) * 60) / SNAP_MINUTES) * SNAP_MINUTES;
+        let startMinutes = cur.origStartMinutes;
+        let endMinutes = cur.origEndMinutes;
+        if (cur.mode === "create") {
+          const currentMin = Math.max(minMin, Math.min(maxMin, cur.anchorMinutes + deltaMin));
+          if (currentMin >= cur.anchorMinutes) {
+            startMinutes = cur.anchorMinutes;
+            endMinutes = Math.max(cur.anchorMinutes + SNAP_MINUTES, Math.min(maxMin, currentMin));
+          } else {
+            startMinutes = Math.max(minMin, currentMin);
+            endMinutes = cur.anchorMinutes + SNAP_MINUTES;
+          }
+        } else if (cur.mode === "resize-top") {
+          startMinutes = Math.max(
+            minMin,
+            Math.min(cur.origEndMinutes - SNAP_MINUTES, cur.origStartMinutes + deltaMin),
+          );
+        } else {
+          endMinutes = Math.min(
+            maxMin,
+            Math.max(cur.origStartMinutes + SNAP_MINUTES, cur.origEndMinutes + deltaMin),
+          );
+        }
+        const updated: ShareDragState = {
+          ...cur,
+          started: true,
+          startMinutes,
+          endMinutes,
+        };
+        shareDragStateRef.current = updated;
+        setShareDragState(updated);
+      };
+
+      const onCancel = () => {
+        const wasStarted = Boolean(shareDragStateRef.current?.started);
+        shareDragStateRef.current = null;
+        setShareDragState(null);
+        cleanup();
+        if (wasStarted) {
+          suppressNextEventClickRef.current = true;
+          window.setTimeout(() => {
+            suppressNextEventClickRef.current = false;
+          }, 0);
+        }
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape" && shareDragStateRef.current?.started) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+          onCancel();
+        }
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        const cur = shareDragStateRef.current;
+        if (!cur || ev.pointerId !== cur.pointerId) return;
+        cleanup();
+        shareDragStateRef.current = null;
+        setShareDragState(null);
+        if (!cur.started) return;
+
+        suppressNextEventClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextEventClickRef.current = false;
+        }, 0);
+
+        const nextStart = new Date(
+          cur.day.getFullYear(),
+          cur.day.getMonth(),
+          cur.day.getDate(),
+          Math.floor(cur.startMinutes / 60),
+          cur.startMinutes % 60,
+          0,
+          0,
+        );
+        const nextEnd = new Date(
+          cur.day.getFullYear(),
+          cur.day.getMonth(),
+          cur.day.getDate(),
+          Math.floor(cur.endMinutes / 60),
+          cur.endMinutes % 60,
+          0,
+          0,
+        );
+        const nextStartIso = nextStart.toISOString();
+        const nextEndIso = nextEnd.toISOString();
+        const nextId = `${nextStartIso}_${nextEndIso}`;
+
+        setShareSlots((prev) => {
+          const filtered = cur.slotId ? prev.filter((s) => s.id !== cur.slotId) : prev;
+          if (filtered.some((s) => s.id === nextId)) return filtered;
+          return [...filtered, { id: nextId, startIso: nextStartIso, endIso: nextEndIso }];
+        });
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("keydown", onKeyDown, true);
+    },
+    [shareMode],
   );
 
   const handleStageWheel = useCallback(
@@ -1636,7 +2255,52 @@ export function CalendarWorkspace({
     setDraftEvent(null);
     setInspectorOpen(false);
     setSelectedEventId(null);
+    setInspectorAnchor(null);
+    setInspectorPos(null);
   }, []);
+
+  // Position the floating Event Inspector next to the clicked event/slot inside .cal-stage.
+  useLayoutEffect(() => {
+    if (!inspectorOpen || !inspectorAnchor || !selectedEvent) {
+      setInspectorPos(null);
+      return;
+    }
+    const stage = stageRef.current;
+    const pop = inspectorRef.current;
+    if (!stage || !pop) return;
+    const stageW = stage.clientWidth;
+    const stageH = stage.clientHeight;
+    if (stageW <= 0 || stageH <= 0) return;
+    const popW = pop.offsetWidth || 324;
+    const popH = pop.offsetHeight || 360;
+    const topbarEl = stage.querySelector<HTMLElement>(".cal-topbar");
+    const topbarH = topbarEl ? topbarEl.offsetHeight : 44;
+    const gap = 12;
+    const margin = 12;
+
+    const spaceRight = stageW - inspectorAnchor.right - margin - gap;
+    const spaceLeft = inspectorAnchor.left - margin - gap;
+    let side: "right" | "left" | "center";
+    let left: number;
+    if (spaceRight >= popW) {
+      side = "right";
+      left = Math.round(inspectorAnchor.right + gap);
+    } else if (spaceLeft >= popW) {
+      side = "left";
+      left = Math.round(inspectorAnchor.left - gap - popW);
+    } else {
+      side = "center";
+      left = Math.max(margin, Math.round((stageW - popW) / 2));
+    }
+    const top = Math.round(
+      Math.max(topbarH + margin, Math.min(inspectorAnchor.top, stageH - popH - margin)),
+    );
+    setInspectorPos((prev) =>
+      prev && prev.left === left && prev.top === top && prev.side === side
+        ? prev
+        : { left, top, side },
+    );
+  }, [inspectorOpen, inspectorAnchor, selectedEvent?.id]);
 
   // Keyboard shortcuts scoped to Calendar mode
   useEffect(() => {
@@ -1757,6 +2421,8 @@ export function CalendarWorkspace({
         if (inspectorOpen) {
           handleCloseInspector();
         } else {
+          setInspectorAnchor(null);
+          setInspectorPos(null);
           setInspectorOpen(true);
         }
       } else if (k === "l") {
@@ -1791,7 +2457,6 @@ export function CalendarWorkspace({
     toast,
   ]);
 
-  const isTimeGrid = viewMode === "day" || viewMode === "3day" || viewMode === "week";
   const selectedCal = selectedEvent ? calendarById.get(selectedEvent.calendar_id) : null;
   const nowMinutesFromStart =
     (now.getHours() - GRID_START_HOUR) * 60 + now.getMinutes();
@@ -2138,8 +2803,15 @@ export function CalendarWorkspace({
       {/* Main Calendar Area + Collapsible Event Inspector */}
       <main className="main-area">
         <section
+          ref={stageRef}
           className={`cal-stage ${dense ? "is-dense" : ""}`}
-          style={{ "--cal-tz-count": activeSecondaryTzs.length + 1 } as CSSProperties}
+          style={
+            {
+              "--cal-tz-count": activeSecondaryTzs.length + 1,
+              "--cal-hour-height": `${hourHeightPx}px`,
+              "--cal-hour-height-dense": `${hourHeightPx}px`,
+            } as CSSProperties
+          }
           onWheel={handleStageWheel}
         >
           <header
@@ -2283,6 +2955,8 @@ export function CalendarWorkspace({
                   if (inspectorOpen) {
                     handleCloseInspector();
                   } else {
+                    setInspectorAnchor(null);
+                    setInspectorPos(null);
                     setInspectorOpen(true);
                   }
                 }}
@@ -2348,9 +3022,8 @@ export function CalendarWorkspace({
                                 key={`${ev.id}:${ev.start_at}`}
                                 type="button"
                                 className={`cal-allday-pill ${calendarColorClass(cal?.color_preset ?? "cobalt")}`}
-                                onClick={() => {
-                                  setSelectedEventId(ev.id);
-                                  setInspectorOpen(true);
+                                onClick={(e) => {
+                                  openInspectorForEvent(ev.id, e.currentTarget);
                                 }}
                                 onContextMenu={(e) => handleEventContextMenu(e, ev)}
                               >
@@ -2365,7 +3038,7 @@ export function CalendarWorkspace({
                 </div>
               </div>
 
-              <div className="cal-grid-scroll">
+              <div ref={gridScrollRef} className="cal-grid-scroll">
                 <div className="cal-grid-body">
                   {/* Dual Timezone Gutter */}
                   <div className="cal-time-gutter tabular">
@@ -2407,7 +3080,7 @@ export function CalendarWorkspace({
                   <div
                     ref={dayColumnsRef}
                     key={`cols-${periodSlide.seq}`}
-                    className={`cal-day-columns ${shareMode ? "is-share-mode" : ""} ${dragState?.started ? "is-dragging-active" : ""} ${slideClass}`}
+                    className={`cal-day-columns ${shareMode ? "is-share-mode" : ""} ${dragState?.started || resizeState?.started || shareDragState?.started ? "is-dragging-active" : ""} ${slideClass}`}
                     style={{ gridTemplateColumns: `repeat(${visibleDays.length}, 1fr)` }}
                   >
                     {visibleDays.map((day, dayIndex) => {
@@ -2438,23 +3111,40 @@ export function CalendarWorkspace({
                             <div
                               key={h}
                               className={`cal-hour-slot ${h < workStartHour || h >= workEndHour ? "is-offhours" : ""}`}
-                              onClick={() => handleGridSlotClick(day, h)}
+                              onPointerDown={(e) => {
+                                if (shareMode) {
+                                  startSharePointerGesture(e, "create", day, dayIndex, undefined, h);
+                                }
+                              }}
+                              onClick={(e) => handleGridSlotClick(day, h, e.currentTarget)}
                             />
                           ))}
 
                           {positioned.map((item) => {
+                            const isResizing =
+                              Boolean(resizeState?.started) &&
+                              resizeState?.event.id === item.event.id &&
+                              resizeState?.event.start_at === item.event.start_at;
+                            const effStartHour =
+                              isResizing && resizeState
+                                ? resizeState.nextStartMinutes / 60
+                                : item.startHour;
+                            const effDurationHours =
+                              isResizing && resizeState
+                                ? (resizeState.nextEndMinutes - resizeState.nextStartMinutes) / 60
+                                : item.durationHours;
                             const clampedStart = Math.max(
                               GRID_START_HOUR,
-                              Math.min(GRID_END_HOUR - 0.5, item.startHour),
+                              Math.min(GRID_END_HOUR - 0.25, effStartHour),
                             );
                             const clampedEnd = Math.max(
-                              clampedStart + 0.4,
-                              Math.min(GRID_END_HOUR, item.startHour + item.durationHours),
+                              clampedStart + 0.25,
+                              Math.min(GRID_END_HOUR, effStartHour + effDurationHours),
                             );
                             const cal = calendarById.get(item.event.calendar_id);
                             const topPx = (clampedStart - GRID_START_HOUR) * hourHeightPx;
                             const heightPx = Math.max(
-                              24,
+                              20,
                               (clampedEnd - clampedStart) * hourHeightPx - 3,
                             );
                             const widthPct = 100 / item.colCount;
@@ -2470,6 +3160,25 @@ export function CalendarWorkspace({
                             const displayTitle = isDraft
                               ? editingTitle.trim() || "New Event"
                               : item.event.title;
+                            const displayRange =
+                              isResizing && resizeState
+                                ? formatEventTimeRange(
+                                    new Date(
+                                      day.getFullYear(),
+                                      day.getMonth(),
+                                      day.getDate(),
+                                      Math.floor(resizeState.nextStartMinutes / 60),
+                                      resizeState.nextStartMinutes % 60,
+                                    ).toISOString(),
+                                    new Date(
+                                      day.getFullYear(),
+                                      day.getMonth(),
+                                      day.getDate(),
+                                      Math.floor(resizeState.nextEndMinutes / 60),
+                                      resizeState.nextEndMinutes % 60,
+                                    ).toISOString(),
+                                  )
+                                : formatEventTimeRange(item.event.start_at, item.event.end_at);
                             const stateClass = [
                               "cal-event",
                               calendarColorClass(cal?.color_preset ?? "cobalt"),
@@ -2477,6 +3186,7 @@ export function CalendarWorkspace({
                               isSelected ? "is-selected" : "",
                               isDraft ? "is-draft" : "",
                               isDragOrigin ? "is-drag-origin" : "",
+                              isResizing ? "is-resizing" : "",
                               isJustDropped ? "is-just-dropped" : "",
                               heightPx >= 50 ? "is-multiline" : "",
                               item.event.self_rsvp === "needs_action" ? "is-needs-rsvp" : "",
@@ -2511,10 +3221,20 @@ export function CalendarWorkspace({
                                     suppressNextEventClickRef.current = false;
                                     return;
                                   }
-                                  setSelectedEventId(item.event.id);
-                                  setInspectorOpen(true);
+                                  openInspectorForEvent(item.event.id, e.currentTarget);
                                 }}
                               >
+                                {!shareMode && !isReadOnly && (
+                                  <span
+                                    className="cal-resize-handle is-top"
+                                    data-testid={`cal-resize-top-${item.event.id}`}
+                                    aria-hidden="true"
+                                    onPointerDown={(e) =>
+                                      handleEventResizePointerDown(e, item.event, "top", isReadOnly)
+                                    }
+                                    onClick={(e) => e.stopPropagation()}
+                                  />
+                                )}
                                 <div className="cal-ev-head">
                                   <span className="cal-ev-title">{displayTitle}</span>
                                   {item.event.self_rsvp === "needs_action" && (
@@ -2525,9 +3245,23 @@ export function CalendarWorkspace({
                                   )}
                                 </div>
                                 {heightPx >= 34 && (
-                                  <div className="cal-ev-meta tabular">
-                                    {formatEventTimeRange(item.event.start_at, item.event.end_at)}
-                                  </div>
+                                  <div className="cal-ev-meta tabular">{displayRange}</div>
+                                )}
+                                {!shareMode && !isReadOnly && (
+                                  <span
+                                    className="cal-resize-handle is-bottom"
+                                    data-testid={`cal-resize-bottom-${item.event.id}`}
+                                    aria-hidden="true"
+                                    onPointerDown={(e) =>
+                                      handleEventResizePointerDown(
+                                        e,
+                                        item.event,
+                                        "bottom",
+                                        isReadOnly,
+                                      )
+                                    }
+                                    onClick={(e) => e.stopPropagation()}
+                                  />
                                 )}
                               </button>
                             );
@@ -2535,31 +3269,122 @@ export function CalendarWorkspace({
 
                           {shareMode &&
                             dayShareSlots.map((slot) => {
+                              const isResizingSlot =
+                                Boolean(shareDragState?.started) &&
+                                shareDragState?.slotId === slot.id;
                               const s = new Date(slot.startIso);
                               const e = new Date(slot.endIso);
-                              const startHr = s.getHours() + s.getMinutes() / 60;
-                              const durHr = (e.getTime() - s.getTime()) / 3_600_000;
+                              const startMin =
+                                isResizingSlot && shareDragState
+                                  ? shareDragState.startMinutes
+                                  : s.getHours() * 60 + s.getMinutes();
+                              const endMin =
+                                isResizingSlot && shareDragState
+                                  ? shareDragState.endMinutes
+                                  : Math.max(startMin + SNAP_MINUTES, e.getHours() * 60 + e.getMinutes());
+                              const startHr = startMin / 60;
+                              const durHr = (endMin - startMin) / 60;
+                              const dispStartIso = new Date(
+                                day.getFullYear(),
+                                day.getMonth(),
+                                day.getDate(),
+                                Math.floor(startMin / 60),
+                                startMin % 60,
+                              ).toISOString();
+                              const dispEndIso = new Date(
+                                day.getFullYear(),
+                                day.getMonth(),
+                                day.getDate(),
+                                Math.floor(endMin / 60),
+                                endMin % 60,
+                              ).toISOString();
                               return (
                                 <button
                                   key={slot.id}
                                   type="button"
-                                  className="cal-share-slot tabular"
+                                  className={`cal-share-slot tabular ${isResizingSlot ? "is-resizing" : ""}`}
+                                  data-testid="cal-share-slot"
                                   style={{
                                     top: `${(startHr - GRID_START_HOUR) * hourHeightPx}px`,
-                                    height: `${Math.max(26, durHr * hourHeightPx - 3)}px`,
+                                    height: `${Math.max(20, durHr * hourHeightPx - 3)}px`,
                                   }}
                                   onClick={(ev) => {
                                     ev.stopPropagation();
+                                    if (suppressNextEventClickRef.current) {
+                                      suppressNextEventClickRef.current = false;
+                                      return;
+                                    }
                                     setShareSlots((prev) => prev.filter((x) => x.id !== slot.id));
                                   }}
                                 >
+                                  <span
+                                    className="cal-resize-handle is-top"
+                                    data-testid="cal-share-resize-top"
+                                    aria-hidden="true"
+                                    onPointerDown={(ev) =>
+                                      startSharePointerGesture(ev, "resize-top", day, dayIndex, slot)
+                                    }
+                                    onClick={(ev) => ev.stopPropagation()}
+                                  />
                                   <span>
-                                    Open · {formatEventTimeRange(slot.startIso, slot.endIso)}
+                                    Open · {formatEventTimeRange(dispStartIso, dispEndIso)}
                                   </span>
                                   <Icon name="close" size={12} />
+                                  <span
+                                    className="cal-resize-handle is-bottom"
+                                    data-testid="cal-share-resize-bottom"
+                                    aria-hidden="true"
+                                    onPointerDown={(ev) =>
+                                      startSharePointerGesture(
+                                        ev,
+                                        "resize-bottom",
+                                        day,
+                                        dayIndex,
+                                        slot,
+                                      )
+                                    }
+                                    onClick={(ev) => ev.stopPropagation()}
+                                  />
                                 </button>
                               );
                             })}
+
+                          {shareMode &&
+                            shareDragState?.started &&
+                            shareDragState.mode === "create" &&
+                            shareDragState.dayIndex === dayIndex &&
+                            (() => {
+                              const startHr = shareDragState.startMinutes / 60;
+                              const durHr =
+                                (shareDragState.endMinutes - shareDragState.startMinutes) / 60;
+                              const pStart = new Date(
+                                day.getFullYear(),
+                                day.getMonth(),
+                                day.getDate(),
+                                Math.floor(shareDragState.startMinutes / 60),
+                                shareDragState.startMinutes % 60,
+                              ).toISOString();
+                              const pEnd = new Date(
+                                day.getFullYear(),
+                                day.getMonth(),
+                                day.getDate(),
+                                Math.floor(shareDragState.endMinutes / 60),
+                                shareDragState.endMinutes % 60,
+                              ).toISOString();
+                              return (
+                                <div
+                                  className="cal-share-slot is-preview tabular"
+                                  data-testid="cal-share-preview"
+                                  aria-hidden="true"
+                                  style={{
+                                    top: `${(startHr - GRID_START_HOUR) * hourHeightPx}px`,
+                                    height: `${Math.max(20, durHr * hourHeightPx - 3)}px`,
+                                  }}
+                                >
+                                  <span>Open · {formatEventTimeRange(pStart, pEnd)}</span>
+                                </div>
+                              );
+                            })()}
 
                           {isTodayCol && showNowLine && (
                             <div className="cal-now-line" style={{ top: `${nowTopPercent}%` }}>
@@ -2662,9 +3487,8 @@ export function CalendarWorkspace({
                           key={`${ev.id}:${ev.start_at}`}
                           type="button"
                           className={`cal-month-ev-chip ${calendarColorClass(cal?.color_preset ?? "cobalt")}`}
-                          onClick={() => {
-                            setSelectedEventId(ev.id);
-                            setInspectorOpen(true);
+                          onClick={(e) => {
+                            openInspectorForEvent(ev.id, e.currentTarget);
                           }}
                           onContextMenu={(e) => handleEventContextMenu(e, ev)}
                         >
@@ -2705,9 +3529,8 @@ export function CalendarWorkspace({
                           key={`${ev.id}:${ev.start_at}`}
                           type="button"
                           className={`cal-agenda-row ${calendarColorClass(cal?.color_preset ?? "cobalt")} ${ev.id === selectedEventId ? "is-selected" : ""}`}
-                          onClick={() => {
-                            setSelectedEventId(ev.id);
-                            setInspectorOpen(true);
+                          onClick={(e) => {
+                            openInspectorForEvent(ev.id, e.currentTarget);
                           }}
                           onContextMenu={(e) => handleEventContextMenu(e, ev)}
                         >
@@ -2809,9 +3632,36 @@ export function CalendarWorkspace({
               </button>
             </div>
           )}
-        {/* FLOATING EVENT INSPECTOR POPUP (overlaps stage so calendar grid never shifts) */}
+          {isTimeGrid &&
+            customHourHeightPx !== null &&
+            customHourHeightPx !== defaultHourHeightPx && (
+              <button
+                type="button"
+                className="cal-zoom-pill tabular"
+                data-testid="cal-zoom-reset-btn"
+                title="Reset calendar zoom to 100%"
+                onClick={handleResetZoom}
+              >
+                {Math.round((hourHeightPx / defaultHourHeightPx) * 100)}%
+              </button>
+            )}
+        {/* FLOATING EVENT INSPECTOR POPUP (anchored beside clicked event or upper-right for Coming Up) */}
         {inspectorOpen && (
-          <aside className="cal-inspector" aria-label="Event details" data-testid="cal-inspector">
+          <aside
+            ref={inspectorRef}
+            className={`cal-inspector ${inspectorPos ? `is-anchored is-side-${inspectorPos.side}` : ""}`}
+            aria-label="Event details"
+            data-testid="cal-inspector"
+            style={
+              inspectorPos
+                ? {
+                    left: `${inspectorPos.left}px`,
+                    top: `${inspectorPos.top}px`,
+                    right: "auto",
+                  }
+                : undefined
+            }
+          >
             <div className="cal-inspector-topbar">
               {selectedEvent ? (
                 <div className="cal-topbar-group">
@@ -2823,6 +3673,8 @@ export function CalendarWorkspace({
                     onClick={() => {
                       setDraftEvent(null);
                       setSelectedEventId(null);
+                      setInspectorAnchor(null);
+                      setInspectorPos(null);
                     }}
                   >
                     <Icon name="chevronLeft" size={14} />
@@ -3188,6 +4040,8 @@ export function CalendarWorkspace({
                                     );
                                     setAnchorDate(evDay);
                                     setMiniMonthAnchor(evDay);
+                                    setInspectorAnchor(null);
+                                    setInspectorPos(null);
                                     setSelectedEventId(ev.id);
                                   }}
                                 >
@@ -3336,8 +4190,7 @@ export function CalendarWorkspace({
                 data-testid="cal-ctx-open"
                 onClick={() => {
                   setDraftEvent(null);
-                  setSelectedEventId(ev.id);
-                  setInspectorOpen(true);
+                  openInspectorForEvent(ev.id, contextMenuTriggerRef.current);
                   close();
                 }}
               >
