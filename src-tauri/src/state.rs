@@ -1092,6 +1092,18 @@ impl AppState {
         )
     }
 
+    /// Returns `true` while `account_sync_lock` is currently held by an active sync task.
+    pub fn is_account_sync_active(&self, account_id: &str) -> bool {
+        let lock = {
+            let guard = self
+                .sync_locks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.get(account_id).cloned()
+        };
+        lock.is_some_and(|m| m.try_lock().is_err())
+    }
+
     /// Returns a per-account async mutex so bulk op enqueues and periodic syncs drain one
     /// account's `op_queue` sequentially instead of spawning concurrent mutation storms.
     pub fn account_op_drain_lock(&self, account_id: &str) -> Arc<tokio::sync::Mutex<()>> {

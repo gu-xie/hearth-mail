@@ -160,6 +160,7 @@ export {
 } from "./notificationBundles";
 
 export {
+  RATE_LIMIT_VISIBLE_STALL_MS,
   classifySyncError,
   computeRemainingRetrySecs,
   computeRetryAtMs,
@@ -168,6 +169,8 @@ export {
   formatOpKindLabel,
   formatRetryingOpsSummary,
   isSyncErrorKind,
+  isSyncIssueVisibleInBanner,
+  mergeSyncIssue,
   normalizeSyncIssue,
   type AccountSyncIssue,
   type ClassifiedSyncError,

@@ -135,7 +135,9 @@ pub async fn run_sent_backfill_for_account(
     {
         return Ok(false);
     }
-    if crate::sync_scheduler::should_skip_background_sync(state, account) {
+    if crate::sync_scheduler::should_skip_background_sync(state, account)
+        || state.is_account_sync_active(&account.id)
+    {
         return Ok(false);
     }
     if !state.try_begin_sent_backfill(&account.id) {
@@ -157,9 +159,12 @@ pub async fn run_sent_backfill_for_account(
                 }
                 Ok(())
             };
+            let existing_ids =
+                storage::list_account_provider_thread_ids(&state.db, &account.id)
+                    .unwrap_or_default();
             state
                 .gmail_provider
-                .backfill_sent_threads_progressive(account, &mut on_batch)
+                .backfill_sent_threads_progressive_skipping(account, &existing_ids, &mut on_batch)
                 .await
                 .map(|_| ())
         }

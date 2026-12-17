@@ -25,7 +25,7 @@ pub async fn get_thread_with_state(
         || local
             .messages
             .iter()
-            .all(|m| m.body_text.is_none() && m.body_html.is_none())
+            .any(|m| m.body_text.is_none() && m.body_html.is_none())
         || (local.thread.message_count > 0
             && local.messages.len() as u32 != local.thread.message_count);
     if !needs_hydration || state.demo_mode {

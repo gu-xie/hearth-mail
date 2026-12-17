@@ -180,17 +180,22 @@ pub(crate) async fn execute_logged_request(
                     let bytes_received = bytes.len() as u64;
                     let throttled = crate::is_gmail_rate_limit_response(status, &bytes);
                     let error = if throttled {
+                        let reason_suffix = crate::extract_gmail_error_reason(&bytes)
+                            .map(|r| format!(" [{r}]"))
+                            .unwrap_or_default();
                         match (retry_after_secs, retry_attempt) {
                             (Some(secs), Some(attempt)) => Some(format!(
-                                "HTTP {status} (rate limited; Retry-After {secs}s, retry #{attempt})"
+                                "HTTP {status} (rate limited{reason_suffix}; Retry-After {secs}s, retry #{attempt})"
                             )),
-                            (Some(secs), None) => {
-                                Some(format!("HTTP {status} (rate limited; Retry-After {secs}s)"))
+                            (Some(secs), None) => Some(format!(
+                                "HTTP {status} (rate limited{reason_suffix}; Retry-After {secs}s)"
+                            )),
+                            (None, Some(attempt)) => Some(format!(
+                                "HTTP {status} (rate limited{reason_suffix}; retry #{attempt})"
+                            )),
+                            (None, None) => {
+                                Some(format!("HTTP {status} (rate limited{reason_suffix})"))
                             }
-                            (None, Some(attempt)) => {
-                                Some(format!("HTTP {status} (rate limited; retry #{attempt})"))
-                            }
-                            (None, None) => Some(format!("HTTP {status} (rate limited)")),
                         }
                     } else if status >= 400 {
                         Some(format!("HTTP {status}"))

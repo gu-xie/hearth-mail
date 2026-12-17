@@ -59,6 +59,7 @@ import {
   QuitWithQueuedDialog,
   classifySyncError,
   computeRetryAtMs,
+  mergeSyncIssue,
   type AccountSyncIssue,
   type InboxTheme,
 } from "./ui/inbox";
@@ -979,19 +980,24 @@ function MainApp() {
         const results = await Promise.allSettled(
           targets.map((id) => hearthApi.triggerSync(id)),
         );
+        const nowMs = Date.now();
         setSyncFailures((prev) => {
           const next = { ...prev };
           results.forEach((result, index) => {
             const targetId = targets[index];
             if (result.status === "rejected") {
               const classified = classifySyncError(result.reason);
-              next[targetId] = {
-                kind: classified.kind,
-                retryAfterSecs: classified.retryAfterSecs,
-                retryAtMs: computeRetryAtMs(null, classified.retryAfterSecs),
-                message: classified.message || null,
-                reconnectRequired: classified.kind === "auth_dead_token",
-              };
+              next[targetId] = mergeSyncIssue(
+                prev[targetId],
+                {
+                  kind: classified.kind,
+                  retryAfterSecs: classified.retryAfterSecs,
+                  retryAtMs: computeRetryAtMs(null, classified.retryAfterSecs, nowMs),
+                  message: classified.message || null,
+                  reconnectRequired: classified.kind === "auth_dead_token",
+                },
+                nowMs,
+              );
             } else {
               delete next[targetId];
             }

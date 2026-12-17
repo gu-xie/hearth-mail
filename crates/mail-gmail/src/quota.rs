@@ -50,6 +50,12 @@ pub const DEFAULT_MAX_IN_FLIGHT_PER_ACCOUNT: usize = 2;
 pub const MAX_BACKOFF_SECS: u64 = 64;
 /// Maximum `Retry-After` duration we will honor from Gmail headers.
 pub const MAX_RETRY_AFTER_SECS: u64 = 300;
+/// Floor for adaptive per-account refill rate during sustained throttling (units/min).
+pub const MIN_ADAPTIVE_UNITS_PER_MINUTE: f64 = 600.0;
+/// Number of consecutive clean requests before AIMD steps quota/batch limits back up.
+pub const AIMD_CLEAN_STREAK_FOR_RECOVERY: u32 = 10;
+/// Additive increase applied to `rate_factor` per recovery milestone (up to `1.0`).
+pub const AIMD_RATE_RECOVERY_STEP: f64 = 0.25;
 
 /// Priority lane sharing the same per-account quota bucket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +221,14 @@ struct BucketState {
     rate_limited_until: Option<Duration>,
     rate_limited_until_utc: Option<DateTime<Utc>>,
     total_units_consumed: u64,
+    /// AIMD multiplier in `[min_rate_factor, 1.0]` applied to the configured refill rate.
+    rate_factor: f64,
+    /// Dynamic upper bound on batch sub-requests after throttling; `None` means uncapped.
+    adaptive_batch_cap: Option<usize>,
+    /// When true, `acquire()` grabs all semaphore permits so only 1 request runs in flight.
+    throttled_single_flight: bool,
+    /// Consecutive clean (non-throttled) requests since the last throttle or recovery step.
+    clean_streak: u32,
 }
 
 struct AccountQuotaState {
@@ -267,6 +281,10 @@ impl GmailQuotaManager {
                     rate_limited_until: None,
                     rate_limited_until_utc: None,
                     total_units_consumed: 0,
+                    rate_factor: 1.0,
+                    adaptive_batch_cap: None,
+                    throttled_single_flight: false,
+                    clean_streak: 0,
                 }),
                 semaphore: Arc::new(Semaphore::new(self.config.max_in_flight_per_account.max(1))),
                 refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -282,6 +300,43 @@ impl GmailQuotaManager {
 
     fn units_per_sec(&self) -> f64 {
         (self.config.units_per_minute.max(60) as f64) / 60.0
+    }
+
+    fn min_rate_factor(&self) -> f64 {
+        let configured = self.config.units_per_minute.max(60) as f64;
+        (MIN_ADAPTIVE_UNITS_PER_MINUTE / configured).clamp(0.1, 1.0)
+    }
+
+    fn apply_rate_limit_to_bucket(
+        &self,
+        bucket: &mut BucketState,
+        now: Duration,
+        now_utc: DateTime<Utc>,
+        cooldown: Duration,
+    ) {
+        if !cooldown.is_zero() {
+            let target = now + cooldown;
+            let target_utc = now_utc
+                + ChronoDuration::milliseconds(cooldown.as_millis().min(i64::MAX as u128) as i64);
+            let should_advance = bucket
+                .rate_limited_until
+                .is_none_or(|existing| target > existing);
+            if should_advance {
+                bucket.rate_limited_until = Some(target);
+                bucket.rate_limited_until_utc = Some(target_utc);
+            }
+        }
+        // AIMD multiplicative decrease: halve refill rate down to floor and drop to single-flight.
+        bucket.rate_factor = (bucket.rate_factor * 0.5).max(self.min_rate_factor());
+        bucket.throttled_single_flight = true;
+        bucket.clean_streak = 0;
+
+        // Drain background burst excess so callers resume smoothly after cooldown.
+        let floor = self.config.interactive_reserve_units as f64;
+        if bucket.tokens > floor {
+            bucket.tokens = floor;
+        }
+        bucket.last_refill = now;
     }
 
     /// Returns the per-account OAuth token refresh mutex so concurrent 401s refresh once.
@@ -340,35 +395,126 @@ impl GmailQuotaManager {
     }
 
     /// Records a server-signaled 429 or 403 quota/rate-limit cooldown for `account_id`,
-    /// immediately pausing all other concurrent/queued callers on this account.
+    /// immediately pausing all other concurrent/queued callers on this account and applying
+    /// AIMD multiplicative decrease to refill rate and concurrency.
     pub fn record_rate_limit(&self, account_id: &str, cooldown: Duration) {
-        if cooldown.is_zero() {
-            return;
-        }
         let state = self.account_state(account_id);
         let now = self.clock.elapsed();
         let now_utc = self.clock.utc_now();
-        let target = now + cooldown;
-        let target_utc = now_utc
-            + ChronoDuration::milliseconds(cooldown.as_millis().min(i64::MAX as u128) as i64);
-
         let mut bucket = state
             .bucket
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let should_advance = bucket
-            .rate_limited_until
-            .is_none_or(|existing| target > existing);
-        if should_advance {
-            bucket.rate_limited_until = Some(target);
-            bucket.rate_limited_until_utc = Some(target_utc);
+        self.apply_rate_limit_to_bucket(&mut bucket, now, now_utc, cooldown);
+    }
+
+    /// Records a partial- or full-batch 429/403 rate limit for `account_id`, tightening the
+    /// adaptive batch size cap to at most `max(1, attempted_batch_size / 2)` alongside
+    /// [`Self::record_rate_limit`].
+    pub fn record_batch_rate_limit(
+        &self,
+        account_id: &str,
+        cooldown: Duration,
+        attempted_batch_size: usize,
+    ) {
+        let state = self.account_state(account_id);
+        let now = self.clock.elapsed();
+        let now_utc = self.clock.utc_now();
+        let mut bucket = state
+            .bucket
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.apply_rate_limit_to_bucket(&mut bucket, now, now_utc, cooldown);
+        let halved = (attempted_batch_size / 2).max(1);
+        bucket.adaptive_batch_cap = Some(match bucket.adaptive_batch_cap {
+            Some(existing) => existing.min(halved),
+            None => halved,
+        });
+    }
+
+    /// Records a clean (non-throttled) request for `account_id`, gradually recovering AIMD
+    /// refill rate, concurrency, and batch size after sustained clean responses.
+    pub fn record_success(&self, account_id: &str) {
+        let state = {
+            let map = self
+                .accounts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.get(account_id).cloned()
+        };
+        let Some(state) = state else {
+            return;
+        };
+        let mut bucket = state
+            .bucket
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if bucket.rate_factor >= 1.0
+            && bucket.adaptive_batch_cap.is_none()
+            && !bucket.throttled_single_flight
+        {
+            return;
         }
-        // Drain background burst excess so callers resume smoothly after cooldown.
-        let floor = self.config.interactive_reserve_units as f64;
-        if bucket.tokens > floor {
-            bucket.tokens = floor;
+        bucket.clean_streak = bucket.clean_streak.saturating_add(1);
+        if bucket.clean_streak < AIMD_CLEAN_STREAK_FOR_RECOVERY {
+            return;
         }
-        bucket.last_refill = now;
+        bucket.clean_streak = 0;
+        bucket.rate_factor = (bucket.rate_factor + AIMD_RATE_RECOVERY_STEP).min(1.0);
+        if let Some(cap) = bucket.adaptive_batch_cap {
+            let next_cap = cap.saturating_add(1);
+            bucket.adaptive_batch_cap = (next_cap < crate::batch::GMAIL_BATCH_HARD_LIMIT)
+                .then_some(next_cap);
+        }
+        if bucket.rate_factor >= 0.5 {
+            bucket.throttled_single_flight = false;
+        }
+    }
+
+    /// Returns the effective batch size for `account_id`, clamped by `configured_max` and any
+    /// active AIMD throttle cap. Pure read: never clears `adaptive_batch_cap` so smaller
+    /// sub-slices (or `format=full` caps) cannot reset AIMD recovery early.
+    pub fn effective_batch_size(&self, account_id: &str, configured_max: usize) -> usize {
+        let max = configured_max.max(1);
+        let state = {
+            let map = self
+                .accounts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.get(account_id).cloned()
+        };
+        let Some(state) = state else {
+            return max;
+        };
+        let bucket = state
+            .bucket
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match bucket.adaptive_batch_cap {
+            Some(cap) => cap.clamp(1, max),
+            None => max,
+        }
+    }
+
+    /// Returns the current effective refill rate (units/minute) after AIMD scaling.
+    pub fn effective_units_per_minute(&self, account_id: &str) -> u32 {
+        let configured = self.config.units_per_minute.max(60) as f64;
+        let state = {
+            let map = self
+                .accounts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.get(account_id).cloned()
+        };
+        let factor = state
+            .map(|s| {
+                s.bucket
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .rate_factor
+            })
+            .unwrap_or(1.0);
+        (configured * factor).round().max(60.0) as u32
     }
 
     /// Total quota units acquired for `account_id` (useful for telemetry and tests).
@@ -407,7 +553,8 @@ impl GmailQuotaManager {
         let state = self.account_state(account_id);
         let cost_f = f64::from(units.max(1));
         let burst_f = f64::from(self.effective_burst()).max(cost_f);
-        let rate = self.units_per_sec();
+        let base_rate = self.units_per_sec();
+        let max_permits = self.config.max_in_flight_per_account.clamp(1, u32::MAX as usize) as u32;
         let floor = match priority {
             QuotaPriority::Interactive => 0.0,
             QuotaPriority::Background => {
@@ -430,15 +577,16 @@ impl GmailQuotaManager {
                 continue;
             }
 
-            let wait_for_tokens = {
+            let (wait_for_tokens, permits_needed) = {
                 let now = self.clock.elapsed();
                 let mut bucket = state
                     .bucket
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let rate = base_rate * bucket.rate_factor;
                 refill_bucket(&mut bucket, now, rate, burst_f);
 
-                if let Some(until) = bucket.rate_limited_until {
+                let wait = if let Some(until) = bucket.rate_limited_until {
                     if until > now {
                         let rem = until - now;
                         if rem > max_cooldown_wait {
@@ -454,7 +602,13 @@ impl GmailQuotaManager {
                     }
                 } else {
                     try_take_tokens(&mut bucket, cost_f, floor, rate)
-                }
+                };
+                let permits = if bucket.throttled_single_flight {
+                    max_permits
+                } else {
+                    1
+                };
+                (wait, permits)
             };
 
             if let Some(wait) = wait_for_tokens {
@@ -463,13 +617,20 @@ impl GmailQuotaManager {
             }
 
             let permit = Arc::clone(&state.semaphore)
-                .acquire_owned()
+                .acquire_many_owned(permits_needed)
                 .await
                 .expect("quota semaphore is never closed");
 
-            // Re-check cooldown after acquiring the concurrency permit so a 403 triggered
-            // while queued pauses us before sending.
-            if let Some(remaining) = self.remaining_cooldown(account_id) {
+            // Re-check cooldown and single-flight throttling after acquiring the permit so a 403
+            // triggered while queued pauses us or upgrades us to exclusive concurrency.
+            let upgraded_single_flight = permits_needed < max_permits
+                && state
+                    .bucket
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .throttled_single_flight;
+            let remaining = self.remaining_cooldown(account_id);
+            if remaining.is_some() || upgraded_single_flight {
                 drop(permit);
                 // Refund tokens because we did not send yet.
                 {
@@ -478,6 +639,7 @@ impl GmailQuotaManager {
                         .bucket
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let rate = base_rate * bucket.rate_factor;
                     refill_bucket(&mut bucket, now, rate, burst_f);
                     bucket.tokens = (bucket.tokens + cost_f).min(burst_f);
                     bucket.total_units_consumed = bucket
@@ -485,12 +647,14 @@ impl GmailQuotaManager {
                         .saturating_sub(u64::from(units.max(1)));
                 }
 
-                if remaining > max_cooldown_wait {
-                    return Err(CooldownActive {
-                        retry_after_secs: ceil_secs(remaining).max(1),
-                    });
+                if let Some(remaining) = remaining {
+                    if remaining > max_cooldown_wait {
+                        return Err(CooldownActive {
+                            retry_after_secs: ceil_secs(remaining).max(1),
+                        });
+                    }
+                    self.clock.sleep(remaining).await;
                 }
-                self.clock.sleep(remaining).await;
                 continue;
             }
 
@@ -722,5 +886,54 @@ mod tests {
             .unwrap();
         assert_eq!(clock.elapsed(), Duration::from_secs(45));
         assert!(mgr.rate_limited_until("acc-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn aimd_halves_rate_and_batch_cap_on_throttle_and_recovers_on_clean_streak() {
+        let clock = Arc::new(VirtualQuotaClock::new(Utc::now(), 1.0));
+        let mgr = GmailQuotaManager::with_clock(
+            QuotaConfig {
+                units_per_minute: 6_000,
+                burst_units: 300,
+                interactive_reserve_units: 100,
+                max_in_flight_per_account: 2,
+            },
+            Arc::clone(&clock) as Arc<dyn QuotaClock>,
+        );
+
+        assert_eq!(mgr.effective_units_per_minute("acc-1"), 6_000);
+        assert_eq!(mgr.effective_batch_size("acc-1", 10), 10);
+
+        mgr.record_batch_rate_limit("acc-1", Duration::from_secs(2), 10);
+        assert_eq!(mgr.effective_units_per_minute("acc-1"), 3_000);
+        assert_eq!(mgr.effective_batch_size("acc-1", 10), 5);
+
+        mgr.record_batch_rate_limit("acc-1", Duration::from_secs(4), 5);
+        assert_eq!(mgr.effective_units_per_minute("acc-1"), 1_500);
+        assert_eq!(mgr.effective_batch_size("acc-1", 10), 2);
+        // Querying with a smaller configured_max (e.g. a 2-item sub-slice or format=full cap)
+        // must NOT clear the active AIMD cap for larger queries.
+        assert_eq!(mgr.effective_batch_size("acc-1", 2), 2);
+        assert_eq!(mgr.effective_batch_size("acc-1", 10), 2);
+
+        mgr.record_batch_rate_limit("acc-1", Duration::from_secs(8), 2);
+        assert_eq!(mgr.effective_units_per_minute("acc-1"), 750);
+        assert_eq!(mgr.effective_batch_size("acc-1", 10), 1);
+
+        // Floor is 600 units/min and batch cap never drops below 1.
+        mgr.record_batch_rate_limit("acc-1", Duration::from_secs(8), 1);
+        assert_eq!(mgr.effective_units_per_minute("acc-1"), 600);
+        assert_eq!(mgr.effective_batch_size("acc-1", 10), 1);
+
+        // Clean streak gradually recovers rate and batch cap.
+        for _ in 0..(AIMD_CLEAN_STREAK_FOR_RECOVERY - 1) {
+            mgr.record_success("acc-1");
+        }
+        assert_eq!(mgr.effective_units_per_minute("acc-1"), 600);
+        assert_eq!(mgr.effective_batch_size("acc-1", 10), 1);
+
+        mgr.record_success("acc-1");
+        assert_eq!(mgr.effective_units_per_minute("acc-1"), 2_100);
+        assert_eq!(mgr.effective_batch_size("acc-1", 10), 2);
     }
 }
