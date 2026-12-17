@@ -53,6 +53,11 @@ import {
   type GhostTextTestResult,
 } from "./AiDraftingSettings";
 import { AiSettings, type AiSubtabId } from "./AiSettings";
+import {
+  CalendarSettings,
+  resolveCalendarConfig,
+  type CalendarSettingsApi,
+} from "./CalendarSettings";
 import { ContactsSettings, type ContactsSettingsApi } from "./ContactsSettings";
 import { LayoutSettings } from "./LayoutSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
@@ -80,6 +85,7 @@ import "./settings.css";
 export type SettingsTabId =
   | "accounts"
   | "spaces"
+  | "calendar"
   | "contacts"
   | "sending"
   | "ai"
@@ -135,6 +141,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 const ORDERED_SETTINGS_TABS: readonly NormalizedSettingsTabId[] = [
   "accounts",
   "spaces",
+  "calendar",
   "contacts",
   "sending",
   "ai",
@@ -210,6 +217,10 @@ export interface SettingsPanelProps {
   draftSyncState?: DraftSyncState | null;
   /** Called whenever draft sync state updates from Settings → Accounts & Connections. */
   onDraftSyncStateChange?: (next: DraftSyncState) => void;
+  /** Optional CalDAV API override for Settings → Calendar (tests / demo). */
+  caldavApi?: CalendarSettingsApi;
+  /** Called whenever CalDAV accounts or synced calendars change. */
+  onCalendarsChanged?: () => void;
 }
 
 export function SettingsPanel({
@@ -254,6 +265,8 @@ export function SettingsPanel({
   draftSyncApi,
   draftSyncState,
   onDraftSyncStateChange,
+  caldavApi,
+  onCalendarsChanged,
 }: SettingsPanelProps) {
   const initialNormalized = normalizeSettingsTab(initialTab);
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTabId>(
@@ -763,6 +776,15 @@ export function SettingsPanel({
           meta: providedSpaces ? String(providedSpaces.length) : "0",
         },
         {
+          id: "calendar",
+          label: "Calendar",
+          icon: "calendar",
+          meta:
+            resolveCalendarConfig(config).caldav_accounts.length > 0
+              ? `${resolveCalendarConfig(config).caldav_accounts.length} CalDAV`
+              : "Local",
+        },
+        {
           id: "contacts",
           label: "Contacts",
           icon: "users",
@@ -1195,6 +1217,15 @@ export function SettingsPanel({
                 spaces={providedSpaces}
                 spacesApi={spacesApi}
                 onSpacesChanged={onSpacesChanged}
+              />
+            )}
+
+            {activeTab === "calendar" && (
+              <CalendarSettings
+                config={config}
+                onChange={handleConfigChange}
+                caldavApi={caldavApi}
+                onCalendarsChanged={onCalendarsChanged}
               />
             )}
 

@@ -71,6 +71,8 @@ pub struct AppConfig {
     pub sending: SendingConfig,
     #[serde(default, deserialize_with = "deserialize_window_compat")]
     pub window: WindowConfig,
+    #[serde(default, deserialize_with = "deserialize_calendar_compat")]
+    pub calendar: CalendarConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,6 +407,129 @@ where
     D: serde::Deserializer<'de>,
 {
     Ok(Option::<WindowConfig>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarDefaultView {
+    #[default]
+    Week,
+    #[serde(rename = "3day")]
+    ThreeDay,
+    Day,
+    Month,
+    Agenda,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarWeekStart {
+    #[default]
+    Monday,
+    Sunday,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalDavPreset {
+    #[serde(rename = "icloud")]
+    ICloud,
+    Fastmail,
+    Nextcloud,
+    #[default]
+    Custom,
+}
+
+impl CalDavPreset {
+    pub fn default_server_url(self) -> Option<&'static str> {
+        match self {
+            CalDavPreset::ICloud => Some("https://caldav.icloud.com/"),
+            CalDavPreset::Fastmail => Some("https://caldav.fastmail.com/dav/calendars/"),
+            CalDavPreset::Nextcloud | CalDavPreset::Custom => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CalDavPreset::ICloud => "icloud",
+            CalDavPreset::Fastmail => "fastmail",
+            CalDavPreset::Nextcloud => "nextcloud",
+            CalDavPreset::Custom => "custom",
+        }
+    }
+}
+
+/// CalDAV account metadata stored in `[calendar]` inside `config.toml`.
+///
+/// HARD RULE #2: Never store passwords or tokens in `config.toml`; store only `keychain_item`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalDavAccountConfig {
+    pub id: String,
+    #[serde(default)]
+    pub preset: CalDavPreset,
+    pub display_name: String,
+    pub server_url: String,
+    pub username: String,
+    pub keychain_item: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub last_synced_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+/// Calendar preferences and optional direct CalDAV account metadata (`[calendar]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarConfig {
+    #[serde(default)]
+    pub default_view: CalendarDefaultView,
+    #[serde(default)]
+    pub week_starts_on: CalendarWeekStart,
+    #[serde(default = "default_work_day_start_hour")]
+    pub work_day_start_hour: u8,
+    #[serde(default = "default_work_day_end_hour")]
+    pub work_day_end_hour: u8,
+    #[serde(default = "default_secondary_timezones")]
+    pub secondary_timezones: Vec<String>,
+    #[serde(default)]
+    pub caldav_accounts: Vec<CalDavAccountConfig>,
+}
+
+impl Default for CalendarConfig {
+    fn default() -> Self {
+        Self {
+            default_view: CalendarDefaultView::Week,
+            week_starts_on: CalendarWeekStart::Monday,
+            work_day_start_hour: default_work_day_start_hour(),
+            work_day_end_hour: default_work_day_end_hour(),
+            secondary_timezones: default_secondary_timezones(),
+            caldav_accounts: Vec::new(),
+        }
+    }
+}
+
+fn default_work_day_start_hour() -> u8 {
+    9
+}
+
+fn default_work_day_end_hour() -> u8 {
+    18
+}
+
+fn default_secondary_timezones() -> Vec<String> {
+    vec!["pt".to_string()]
+}
+
+fn deserialize_calendar_compat<'de, D>(
+    deserializer: D,
+) -> std::result::Result<CalendarConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<CalendarConfig>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl Default for UpdatesConfig {
@@ -793,7 +918,66 @@ pub fn validate_config(config: &AppConfig) -> Result<()> {
             "sending.delay_seconds must be at most {MAX_SEND_DELAY_SECONDS} seconds"
         )));
     }
+    if config.calendar.work_day_start_hour >= config.calendar.work_day_end_hour
+        || config.calendar.work_day_end_hour > 23
+    {
+        return Err(HearthError::Config(
+            "calendar.work_day_start_hour must be less than calendar.work_day_end_hour (<= 23)"
+                .to_string(),
+        ));
+    }
+    for acc in &config.calendar.caldav_accounts {
+        if acc.id.trim().is_empty() {
+            return Err(HearthError::Config(
+                "calendar.caldav_accounts[].id cannot be empty".to_string(),
+            ));
+        }
+        if acc.keychain_item.trim().is_empty() {
+            return Err(HearthError::Config(format!(
+                "calendar.caldav_accounts['{}'].keychain_item cannot be empty",
+                acc.id
+            )));
+        }
+        validate_caldav_server_url(&acc.server_url).map_err(|e| {
+            HearthError::Config(format!(
+                "calendar.caldav_accounts['{}'].server_url invalid: {e}",
+                acc.id
+            ))
+        })?;
+    }
     Ok(())
+}
+
+/// Validates a CalDAV server URL.
+///
+/// Requires `https://` for remote servers, permits `http://127.0.0.1` / `http://localhost` /
+/// `http://[::1]` for local CalDAV bridges/tests, and rejects embedded credentials (`user:pass@`).
+pub fn validate_caldav_server_url(raw: &str) -> Result<url::Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(HearthError::Config("CalDAV server URL is required".to_string()));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| HearthError::Config(format!("invalid CalDAV URL: {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(HearthError::Config(
+            "CalDAV server URL must not contain embedded credentials".to_string(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| HearthError::Config("CalDAV server URL must include a host".to_string()))?;
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "[::1]"
+        || host == "::1";
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" if is_loopback => Ok(parsed),
+        other => Err(HearthError::Config(format!(
+            "CalDAV server URL must use https:// (got '{other}')"
+        ))),
+    }
 }
 
 pub fn classifier_profile_privacy_badge(profile: &ClassifierProfile) -> Result<PrivacyBadge> {

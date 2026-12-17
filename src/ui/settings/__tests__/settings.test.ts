@@ -536,6 +536,7 @@ describe("SettingsPanel keyboard navigation", () => {
 
     const expectedOrder = [
       "Spaces",
+      "Calendar",
       "Contacts",
       "Sending",
       "AI",

@@ -81,6 +81,24 @@ export function getSettingsSearchItems(
       sectionLabel: "Accounts & Connections",
       keywords: "byo google cloud console client id secret oauth",
     },
+    // Calendar
+    {
+      id: "calendar-defaults",
+      title: "Calendar view, week start & working hours",
+      description:
+        "Choose default calendar view, Monday or Sunday week start, working hours, and secondary timezones.",
+      tab: "calendar",
+      sectionLabel: "Calendar",
+      keywords: "calendar week day month agenda monday sunday working hours timezone gutter",
+    },
+    {
+      id: "calendar-caldav",
+      title: "Direct CalDAV sync (iCloud, Fastmail, Nextcloud)",
+      description: `Sync remote calendars directly from this ${p.device} with app passwords stored only in ${p.store}.`,
+      tab: "calendar",
+      sectionLabel: "Calendar",
+      keywords: "caldav icloud fastmail nextcloud calendar sync app password keychain ics",
+    },
     {
       id: "accounts-ai-discovery",
       title: "Discover local & network AI servers",

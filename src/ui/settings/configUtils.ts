@@ -112,6 +112,14 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   window: {
     keep_running_in_tray: true,
   },
+  calendar: {
+    default_view: "week",
+    week_starts_on: "monday",
+    work_day_start_hour: 9,
+    work_day_end_hour: 18,
+    secondary_timezones: ["pt"],
+    caldav_accounts: [],
+  },
 };
 
 export const DEFAULT_SEND_DELAY_SECONDS = 10;

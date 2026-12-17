@@ -31,11 +31,12 @@ pub use config::{
     app_data_dir, classifier_profile_privacy_badge, default_config_path,
     draft_profile_privacy_badge, load_config, load_or_default_config,
     normalize_notification_categories, parse_config, save_config, serialize_config,
-    validate_config, AppConfig, ClassifierCompareConfig, ClassifierConfig, ClassifierProfile,
-    ClassifierProfileKind, ColorPalette, DraftProfile, DraftProfileKind, DraftingConfig,
-    LayoutConfig, LayoutDensity, NotificationsConfig, OnboardingConfig, PrivacyConfig,
-    QuietHoursConfig, SendingConfig, ThemeMode, UpdatesConfig, WindowConfig,
-    ALLOWED_SEND_DELAY_SECONDS, APP_SUPPORT_DIR_NAME, DEFAULT_SEND_DELAY_SECONDS,
+    validate_caldav_server_url, validate_config, AppConfig, CalDavAccountConfig, CalDavPreset,
+    CalendarConfig, CalendarDefaultView, CalendarWeekStart, ClassifierCompareConfig,
+    ClassifierConfig, ClassifierProfile, ClassifierProfileKind, ColorPalette, DraftProfile,
+    DraftProfileKind, DraftingConfig, LayoutConfig, LayoutDensity, NotificationsConfig,
+    OnboardingConfig, PrivacyConfig, QuietHoursConfig, SendingConfig, ThemeMode, UpdatesConfig,
+    WindowConfig, ALLOWED_SEND_DELAY_SECONDS, APP_SUPPORT_DIR_NAME, DEFAULT_SEND_DELAY_SECONDS,
     MAX_SEND_DELAY_SECONDS,
 };
 pub use contact_index::{
@@ -118,8 +119,8 @@ pub use search::{
     CompiledTextQuery,
 };
 pub use secrets::{
-    imap_password_secret_key, normalize_app_password, redact_secret, InMemorySecretStore,
-    KeychainSecretStore,
+    caldav_password_secret_key, imap_password_secret_key, normalize_app_password, redact_secret,
+    InMemorySecretStore, KeychainSecretStore,
 };
 pub use send_queue::{
     cancel_scheduled_send, claim_due_send, claim_due_send_ex, claim_send_by_id,

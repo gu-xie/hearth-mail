@@ -431,7 +431,9 @@ export function networkEntryUsesPrivacyBadge(
     entry.purpose === "oauth" ||
     entry.purpose === "mail_sync" ||
     entry.purpose === "mail_mutation" ||
-    entry.purpose === "mail_send"
+    entry.purpose === "mail_send" ||
+    entry.purpose === "calendar_sync" ||
+    entry.purpose === "calendar_mutation"
   ) {
     return false;
   }

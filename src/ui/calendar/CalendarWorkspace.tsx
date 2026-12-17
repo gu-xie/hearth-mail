@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type {
   Calendar,
+  CalendarConfig,
   CalendarEvent,
   CalendarRsvpStatus,
   CreateCalendarEventRequest,
@@ -90,6 +91,9 @@ export interface CalendarWorkspaceProps {
   initialFocusEventId?: string | null;
   initialShareMode?: boolean;
   onConsumeInitialFocus?: () => void;
+  calendarConfig?: CalendarConfig;
+  onSyncCaldav?: () => Promise<void> | void;
+  syncingCaldav?: boolean;
   theme: "dark" | "light";
   dense?: boolean;
   api: CalendarWorkspaceApi;
@@ -118,6 +122,9 @@ export function CalendarWorkspace({
   initialFocusEventId = null,
   initialShareMode = false,
   onConsumeInitialFocus,
+  calendarConfig,
+  onSyncCaldav,
+  syncingCaldav = false,
   theme,
   dense = false,
   api,
@@ -136,13 +143,19 @@ export function CalendarWorkspace({
   const [miniMonthAnchor, setMiniMonthAnchor] = useState<Date>(() =>
     startOfLocalDay(new Date()),
   );
-  const [viewMode, setViewMode] = useState<CalendarViewMode>("week");
+  const weekStartsOn = calendarConfig?.week_starts_on ?? "monday";
+  const hasCaldavAccounts = (calendarConfig?.caldav_accounts?.length ?? 0) > 0;
+  const [viewMode, setViewMode] = useState<CalendarViewMode>(
+    () => calendarConfig?.default_view ?? "week",
+  );
   const [customDayCount, setCustomDayCount] = useState<number | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(
     () => initialFocusEventId ?? events[0]?.id ?? null,
   );
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [enabledSecondaryTzIds, setEnabledSecondaryTzIds] = useState<string[]>(["pt"]);
+  const [enabledSecondaryTzIds, setEnabledSecondaryTzIds] = useState<string[]>(() =>
+    calendarConfig?.secondary_timezones ? [...calendarConfig.secondary_timezones] : ["pt"],
+  );
   const [shareMode, setShareMode] = useState(initialShareMode);
   const [prepByEventId, setPrepByEventId] = useState<Record<string, MeetingPrepBrief>>({});
   const [prepLoading, setPrepLoading] = useState(false);
@@ -298,12 +311,18 @@ export function CalendarWorkspace({
   }, [selectedEvent, onPrepMeeting, showToast, formatErrorMessage]);
 
   const visibleDays = useMemo(
-    () => getVisibleDays(anchorDate, viewMode, customDayCount),
-    [anchorDate, viewMode, customDayCount],
+    () => getVisibleDays(anchorDate, viewMode, customDayCount, weekStartsOn),
+    [anchorDate, viewMode, customDayCount, weekStartsOn],
   );
 
-  const miniMatrix = useMemo(() => buildMonthMatrix(miniMonthAnchor), [miniMonthAnchor]);
-  const monthMatrix = useMemo(() => buildMonthMatrix(anchorDate), [anchorDate]);
+  const miniMatrix = useMemo(
+    () => buildMonthMatrix(miniMonthAnchor, weekStartsOn),
+    [miniMonthAnchor, weekStartsOn],
+  );
+  const monthMatrix = useMemo(
+    () => buildMonthMatrix(anchorDate, weekStartsOn),
+    [anchorDate, weekStartsOn],
+  );
 
   const busyDateKeys = useMemo(() => {
     const set = new Set<string>();
@@ -940,7 +959,10 @@ export function CalendarWorkspace({
               </div>
             </div>
             <div className="cal-mini-grid tabular">
-              {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => (
+              {(weekStartsOn === "sunday"
+                ? ["S", "M", "T", "W", "T", "F", "S"]
+                : ["M", "T", "W", "T", "F", "S", "S"]
+              ).map((d, i) => (
                 <span key={`${d}-${i}`} className="cal-mini-dow">
                   {d}
                 </span>
@@ -1208,6 +1230,19 @@ export function CalendarWorkspace({
             </div>
 
             <div className="cal-topbar-group">
+              {hasCaldavAccounts && onSyncCaldav && (
+                <button
+                  type="button"
+                  className="hearth-btn-ghost"
+                  data-testid="cal-sync-caldav-btn"
+                  disabled={syncingCaldav}
+                  onClick={() => void onSyncCaldav()}
+                  title="Sync CalDAV calendars now"
+                >
+                  <Icon name="sync" size={12} />
+                  <span>{syncingCaldav ? "Syncing…" : "Sync"}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className={`hearth-btn-ghost cal-share-btn ${shareMode ? "is-active" : ""}`}
@@ -1481,7 +1516,10 @@ export function CalendarWorkspace({
           {/* MONTH VIEW */}
           {viewMode === "month" && (
             <div className="cal-month-grid" data-testid="cal-month-view">
-              {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
+              {(weekStartsOn === "sunday"
+                ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+                : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+              ).map((d) => (
                 <div key={d} className="cal-month-dow">
                   {d}
                 </div>

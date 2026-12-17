@@ -152,6 +152,18 @@ export function startOfWeekMonday(date: Date): Date {
   return addDays(day, diff);
 }
 
+/** Returns start of the week containing `date` using Monday or Sunday as the first day. */
+export function startOfWeek(
+  date: Date,
+  weekStartsOn: "monday" | "sunday" = "monday",
+): Date {
+  if (weekStartsOn === "sunday") {
+    const day = startOfLocalDay(date);
+    return addDays(day, -day.getDay());
+  }
+  return startOfWeekMonday(date);
+}
+
 /** Computes ISO 8601 week number (1..53). */
 export function getIsoWeekNumber(date: Date): number {
   const target = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
@@ -161,10 +173,13 @@ export function getIsoWeekNumber(date: Date): number {
   return Math.ceil(((target.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
 }
 
-/** Builds a 42-cell (6-week) Monday-first matrix for a month. */
-export function buildMonthMatrix(anchor: Date): Array<{ date: Date; inMonth: boolean }> {
+/** Builds a 42-cell (6-week) matrix for a month respecting `weekStartsOn`. */
+export function buildMonthMatrix(
+  anchor: Date,
+  weekStartsOn: "monday" | "sunday" = "monday",
+): Array<{ date: Date; inMonth: boolean }> {
   const firstOfMonth = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
-  const gridStart = startOfWeekMonday(firstOfMonth);
+  const gridStart = startOfWeek(firstOfMonth, weekStartsOn);
   const cells: Array<{ date: Date; inMonth: boolean }> = [];
   for (let i = 0; i < 42; i++) {
     const d = addDays(gridStart, i);
@@ -178,16 +193,17 @@ export function getVisibleDays(
   anchor: Date,
   view: CalendarViewMode,
   customDayCount: number | null,
+  weekStartsOn: "monday" | "sunday" = "monday",
 ): Date[] {
   const base = startOfLocalDay(anchor);
   if (customDayCount && customDayCount >= 1 && customDayCount <= 7) {
-    const start = customDayCount === 7 ? startOfWeekMonday(base) : base;
+    const start = customDayCount === 7 ? startOfWeek(base, weekStartsOn) : base;
     return Array.from({ length: customDayCount }, (_, i) => addDays(start, i));
   }
   if (view === "day") return [base];
   if (view === "3day") return [addDays(base, -1), base, addDays(base, 1)];
-  const monday = startOfWeekMonday(base);
-  return Array.from({ length: 7 }, (_, i) => addDays(monday, i));
+  const weekStart = startOfWeek(base, weekStartsOn);
+  return Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
 }
 
 export function formatHourShort(hour24: number): string {

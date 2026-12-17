@@ -1536,7 +1536,13 @@ function MainApp() {
         calendarList.find((c) => c.is_primary) ??
         calendarList[0];
       if (!targetCal) return;
-      const { startAt, endAt } = findNextFreeTimeblockSlot(calendarEvents);
+      const { startAt, endAt } = findNextFreeTimeblockSlot(
+        calendarEvents,
+        new Date(),
+        45,
+        config.calendar?.work_day_start_hour ?? 9,
+        config.calendar?.work_day_end_hour ?? 18,
+      );
       try {
         const created = await calendarApi.createEvent({
           calendar_id: targetCal.id,
@@ -1558,8 +1564,40 @@ function MainApp() {
         setSentNotice({ message: "Could not create calendar timeblock." });
       }
     },
-    [calendarList, calendarEvents, calendarApi, refreshEvents],
+    [
+      calendarList,
+      calendarEvents,
+      calendarApi,
+      refreshEvents,
+      config.calendar?.work_day_start_hour,
+      config.calendar?.work_day_end_hour,
+    ],
   );
+
+  const [caldavSyncing, setCaldavSyncing] = useState(false);
+
+  const handleSyncCaldav = useCallback(async () => {
+    if (!tauri || showDemoData) return;
+    setCaldavSyncing(true);
+    try {
+      const res = await hearthApi.syncCaldavCalendars();
+      void refreshCalendars();
+      void refreshEvents();
+      if (res.errors.length > 0) {
+        setSentNotice({ message: res.errors[0] });
+      } else {
+        setSentNotice({
+          message: `Synced ${res.calendars_synced} calendar${res.calendars_synced === 1 ? "" : "s"} (${res.events_imported} new, ${res.events_updated} updated)`,
+        });
+      }
+    } catch (err) {
+      setSentNotice({
+        message: err instanceof Error ? err.message : "CalDAV sync failed.",
+      });
+    } finally {
+      setCaldavSyncing(false);
+    }
+  }, [tauri, showDemoData, refreshCalendars, refreshEvents]);
 
   const handleConfirmInviteRsvp = useCallback(
     async (
@@ -1649,6 +1687,9 @@ function MainApp() {
         initialFocusEventId={calendarFocusEventId}
         initialShareMode={calendarStartShareMode}
         onConsumeInitialFocus={() => setCalendarFocusEventId(null)}
+        calendarConfig={config.calendar}
+        onSyncCaldav={handleSyncCaldav}
+        syncingCaldav={caldavSyncing}
         theme={theme}
         dense={config.layout.density === "compact"}
         api={calendarApi}
@@ -1656,7 +1697,7 @@ function MainApp() {
           clearCalendarLaunchIntent();
           setView("inbox");
         }}
-        onOpenSettings={() => openSettings("accounts")}
+        onOpenSettings={() => openSettings("calendar")}
         onToggleTheme={() => {
           const nextTheme = theme === "dark" ? "light" : "dark";
           void handleSaveConfig({
@@ -1721,6 +1762,12 @@ function MainApp() {
         spacesApi={showDemoData ? demoSpacesApi : undefined}
         onSpacesChanged={() => {
           if (!showDemoData) void refreshSpaces();
+        }}
+        onCalendarsChanged={() => {
+          if (!showDemoData) {
+            void refreshCalendars();
+            void refreshEvents();
+          }
         }}
         onRerunSetup={handleRerunSetup}
         updateStatus={effectiveUpdateStatus}

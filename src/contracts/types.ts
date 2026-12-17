@@ -525,7 +525,9 @@ export type NetworkLogPurpose =
   | "oauth"
   | "classify"
   | "draft"
-  | "external_approved";
+  | "external_approved"
+  | "calendar_sync"
+  | "calendar_mutation";
 
 export interface NetworkLogEntry {
   id: string;
@@ -670,6 +672,34 @@ export interface WindowConfig {
   keep_running_in_tray: boolean;
 }
 
+export type CalendarDefaultView = "week" | "3day" | "day" | "month" | "agenda";
+
+export type CalendarWeekStart = "monday" | "sunday";
+
+export type CalDavPreset = "icloud" | "fastmail" | "nextcloud" | "custom";
+
+export interface CalDavAccountConfig {
+  id: string;
+  preset: CalDavPreset;
+  display_name: string;
+  server_url: string;
+  username: string;
+  /** OS Keychain / Windows Credential Manager item name (never a password). */
+  keychain_item: string;
+  enabled: boolean;
+  last_synced_at?: string | null;
+  last_error?: string | null;
+}
+
+export interface CalendarConfig {
+  default_view: CalendarDefaultView;
+  week_starts_on: CalendarWeekStart;
+  work_day_start_hour: number;
+  work_day_end_hour: number;
+  secondary_timezones: string[];
+  caldav_accounts: CalDavAccountConfig[];
+}
+
 export interface AppConfig {
   classifier: ClassifierConfig;
   drafting: DraftingConfig;
@@ -680,6 +710,7 @@ export interface AppConfig {
   onboarding: OnboardingConfig;
   sending?: SendingConfig;
   window?: WindowConfig;
+  calendar?: CalendarConfig;
 }
 
 export type UpdateCheckStatus =
@@ -1655,4 +1686,52 @@ export interface ImportIcsResult {
   imported: CalendarEvent[];
   updated_count: number;
   skipped_count: number;
+}
+
+export interface TestCalDavRequest {
+  preset: CalDavPreset;
+  server_url: string;
+  username: string;
+  password: string;
+}
+
+export interface DiscoveredCalDavCalendar {
+  href: string;
+  display_name: string;
+  ctag?: string | null;
+}
+
+export interface CalDavTestResult {
+  ok: boolean;
+  server_host: string;
+  calendars_found: DiscoveredCalDavCalendar[];
+  message: string;
+}
+
+export interface ConnectCalDavRequest {
+  preset: CalDavPreset;
+  display_name: string;
+  server_url: string;
+  username: string;
+  password: string;
+}
+
+export interface CalDavAccountSummary {
+  id: string;
+  preset: CalDavPreset;
+  display_name: string;
+  server_url: string;
+  username: string;
+  enabled: boolean;
+  has_password: boolean;
+  last_synced_at?: string | null;
+  last_error?: string | null;
+}
+
+export interface CalDavSyncResult {
+  accounts_synced: number;
+  calendars_synced: number;
+  events_imported: number;
+  events_updated: number;
+  errors: string[];
 }

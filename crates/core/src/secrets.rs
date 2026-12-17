@@ -6,13 +6,22 @@ use crate::traits::SecretStore;
 
 pub const KEYCHAIN_SERVICE_NAME: &str = "com.hearthmail.app";
 
-/// Returns the macOS Keychain item key for an IMAP account's app password.
+/// Returns the macOS Keychain / Windows Credential Manager item key for an IMAP account's app password.
 ///
 /// Format: `hearth.imap.<account_id>.password`.
 /// HARD RULE #2: App passwords are stored ONLY under this Keychain key and never in SQLite,
 /// `config.toml`, logs, or error strings.
 pub fn imap_password_secret_key(account_id: &str) -> String {
     format!("hearth.imap.{}.password", account_id.trim())
+}
+
+/// Returns the macOS Keychain / Windows Credential Manager item key for a CalDAV account's app password.
+///
+/// Format: `hearth.caldav.<account_id>.password`.
+/// HARD RULE #2: CalDAV passwords are stored ONLY under this Keychain key and never in SQLite,
+/// `config.toml`, logs, or error strings.
+pub fn caldav_password_secret_key(account_id: &str) -> String {
+    format!("hearth.caldav.{}.password", account_id.trim())
 }
 
 /// Strips whitespace (such as spaces in Google's 16-letter app-password format) from an app password.
