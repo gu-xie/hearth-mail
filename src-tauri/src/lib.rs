@@ -14,6 +14,7 @@ pub mod draft_attachments;
 pub mod draft_sync;
 pub mod events;
 pub mod fake_provider;
+pub mod google_calendar;
 pub mod image_processing;
 pub mod lifecycle;
 pub mod macos_install;
@@ -72,6 +73,10 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "list_caldav_accounts",
     "remove_caldav_account",
     "sync_caldav_calendars",
+    "list_google_calendar_accounts",
+    "connect_google_calendar",
+    "disconnect_google_calendar",
+    "sync_google_calendars",
     "start_oauth_login",
     "remove_account",
     "test_imap_connection",
@@ -1229,6 +1234,10 @@ pub fn run() {
             commands::list_caldav_accounts,
             commands::remove_caldav_account,
             commands::sync_caldav_calendars,
+            commands::list_google_calendar_accounts,
+            commands::connect_google_calendar,
+            commands::disconnect_google_calendar,
+            commands::sync_google_calendars,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hearth Mail")

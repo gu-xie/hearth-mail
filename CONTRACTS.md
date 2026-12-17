@@ -272,6 +272,10 @@ Computed strictly from the provider URL (never user-chosen):
 | `list_caldav_accounts` | `() -> Vec<CalDavAccountSummary>` (never returns secrets) | `hearthApi.listCaldavAccounts()` |
 | `remove_caldav_account` | `(account_id: String, delete_local_calendars?: bool) -> ()` (deletes OS secret & config metadata) | `hearthApi.removeCaldavAccount(accountId, deleteLocalCalendars?)` |
 | `sync_caldav_calendars` | `(account_id?: String) -> CalDavSyncResult` (direct CalDAV `PROPFIND`/`REPORT` sync, private notes never uploaded) | `hearthApi.syncCaldavCalendars(accountId?)` |
+| `list_google_calendar_accounts` | `() -> Vec<GoogleCalendarAccountStatus>` (`src-tauri/src/google_calendar.rs`; Gmail accounts with Google Calendar connection status, never returns tokens) | `hearthApi.listGoogleCalendarAccounts()` |
+| `connect_google_calendar` | `(account_id: String) -> GoogleCalendarAccountStatus` (incremental PKCE loopback OAuth for `calendar.calendarlist.readonly` + `calendar.events`; stores isolated tokens under `hearth.gmail.<id>.calendar_tokens`, `local_only_mode`-gated) | `hearthApi.connectGoogleCalendar(accountId)` |
+| `disconnect_google_calendar` | `(account_id: String, delete_local_calendars?: bool) -> ()` (deletes calendar tokens without altering Gmail mail tokens) | `hearthApi.disconnectGoogleCalendar(accountId, deleteLocalCalendars?)` |
+| `sync_google_calendars` | `(account_id?: String) -> GoogleCalendarSyncResult` (Google Calendar API v3 `calendarList` + incremental `syncToken` `events` sync with `410 Gone` fallback; mutations always use `sendUpdates=none`; private notes never uploaded; logged in `network_log` as `calendar_sync` / `calendar_mutation`) | `hearthApi.syncGoogleCalendars(accountId?)` |
 | `start_oauth_login` | `(provider: MailProviderKind) -> OAuthLoginStart` | `hearthApi.startOAuthLogin(provider)` |
 | `remove_account` | `(account_id: String) -> ()` | `hearthApi.removeAccount(accountId)` |
 | `trigger_sync` | `(account_id: String) -> SyncResult` | `hearthApi.triggerSync(accountId)` |

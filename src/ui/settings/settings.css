@@ -3367,3 +3367,22 @@ details[open] > .hearth-disclosure-body {
   background: var(--red-soft);
   color: var(--red);
 }
+
+.hearth-caldav-disclosure .hearth-disclosure-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  cursor: pointer;
+  list-style: none;
+}
+
+.hearth-caldav-disclosure .hearth-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.hearth-caldav-disclosure .hearth-disclosure-body {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: var(--hairline) solid var(--border-hairline);
+}

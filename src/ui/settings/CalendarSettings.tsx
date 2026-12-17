@@ -10,6 +10,8 @@ import {
   type CalendarDefaultView,
   type CalendarWeekStart,
   type ConnectCalDavRequest,
+  type GoogleCalendarAccountStatus,
+  type GoogleCalendarSyncResult,
   type TestCalDavRequest,
 } from "../../contracts";
 import { DEFAULT_SECONDARY_TIMEZONES } from "../calendar/calendarState";
@@ -33,9 +35,24 @@ export interface CalendarSettingsApi {
   syncCaldavCalendars: (accountId?: string) => Promise<CalDavSyncResult>;
 }
 
+export interface GoogleCalendarSettingsApi {
+  listGoogleCalendarAccounts: () => Promise<GoogleCalendarAccountStatus[]>;
+  connectGoogleCalendar: (
+    accountId: string,
+  ) => Promise<GoogleCalendarAccountStatus>;
+  disconnectGoogleCalendar: (
+    accountId: string,
+    deleteLocalCalendars?: boolean,
+  ) => Promise<void>;
+  syncGoogleCalendars: (
+    accountId?: string,
+  ) => Promise<GoogleCalendarSyncResult>;
+}
+
 export interface CalendarSettingsProps {
   config: AppConfig;
   onChange: (nextConfig: AppConfig) => void;
+  googleCalendarApi?: GoogleCalendarSettingsApi;
   caldavApi?: CalendarSettingsApi;
   onCalendarsChanged?: () => void;
 }
@@ -88,6 +105,15 @@ function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+const TAURI_GOOGLE_CALENDAR_API: GoogleCalendarSettingsApi = {
+  listGoogleCalendarAccounts: (...args) =>
+    hearthApi.listGoogleCalendarAccounts(...args),
+  connectGoogleCalendar: (...args) => hearthApi.connectGoogleCalendar(...args),
+  disconnectGoogleCalendar: (...args) =>
+    hearthApi.disconnectGoogleCalendar(...args),
+  syncGoogleCalendars: (...args) => hearthApi.syncGoogleCalendars(...args),
+};
+
 const TAURI_CALDAV_API: CalendarSettingsApi = {
   listCaldavAccounts: (...args) => hearthApi.listCaldavAccounts(...args),
   testCaldavConnection: (...args) => hearthApi.testCaldavConnection(...args),
@@ -116,6 +142,7 @@ export function resolveCalendarConfig(config: AppConfig): CalendarConfig {
 export function CalendarSettings({
   config,
   onChange,
+  googleCalendarApi,
   caldavApi,
   onCalendarsChanged,
 }: CalendarSettingsProps) {
@@ -124,6 +151,19 @@ export function CalendarSettings({
   const secretStoreName = isWindows()
     ? "Windows Credential Manager"
     : "macOS Keychain";
+
+  const [googleAccounts, setGoogleAccounts] = useState<
+    GoogleCalendarAccountStatus[]
+  >([]);
+  const [gcalBusyId, setGcalBusyId] = useState<string | null>(null);
+  const [gcalConfirmDisconnectId, setGcalConfirmDisconnectId] = useState<
+    string | null
+  >(null);
+  const [gcalStatus, setGcalStatus] = useState<string | null>(null);
+  const [gcalError, setGcalError] = useState<string | null>(null);
+  const [caldavExpanded, setCaldavExpanded] = useState(
+    () => calCfg.caldav_accounts.length > 0,
+  );
 
   const [accounts, setAccounts] = useState<CalDavAccountSummary[]>(() =>
     calCfg.caldav_accounts.map((acc) => ({
@@ -152,8 +192,22 @@ export function CalendarSettings({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const busy = busyAction !== null;
+  const resolvedGoogleApi: GoogleCalendarSettingsApi | null =
+    googleCalendarApi ?? (isTauriRuntime() ? TAURI_GOOGLE_CALENDAR_API : null);
   const resolvedApi: CalendarSettingsApi | null =
     caldavApi ?? (isTauriRuntime() ? TAURI_CALDAV_API : null);
+
+  const refreshGoogleAccounts = useCallback(async () => {
+    if (!resolvedGoogleApi) return;
+    try {
+      const list = await resolvedGoogleApi.listGoogleCalendarAccounts();
+      if (Array.isArray(list)) {
+        setGoogleAccounts(list);
+      }
+    } catch {
+      // Keep prior Google Calendar list if backend listing is unavailable.
+    }
+  }, [resolvedGoogleApi]);
 
   const refreshAccounts = useCallback(async () => {
     if (!resolvedApi) return;
@@ -168,8 +222,77 @@ export function CalendarSettings({
   }, [resolvedApi]);
 
   useEffect(() => {
+    void refreshGoogleAccounts();
     void refreshAccounts();
-  }, [refreshAccounts]);
+  }, [refreshGoogleAccounts, refreshAccounts]);
+
+  const handleConnectGoogleCalendar = async (accountId: string) => {
+    if (!resolvedGoogleApi) {
+      setGcalError("Connecting Google Calendar requires the desktop app.");
+      return;
+    }
+    setGcalBusyId(`connect:${accountId}`);
+    setGcalError(null);
+    setGcalStatus(null);
+    try {
+      const res = await resolvedGoogleApi.connectGoogleCalendar(accountId);
+      setGcalStatus(
+        `Connected Google Calendar for ${res.email} (${res.calendar_count} calendar${res.calendar_count === 1 ? "" : "s"}).`,
+      );
+      await refreshGoogleAccounts();
+      onCalendarsChanged?.();
+    } catch (err) {
+      setGcalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGcalBusyId(null);
+    }
+  };
+
+  const handleSyncGoogleCalendar = async (accountId?: string) => {
+    if (!resolvedGoogleApi) return;
+    setGcalBusyId(`sync:${accountId ?? "all"}`);
+    setGcalError(null);
+    setGcalStatus(null);
+    try {
+      const res = await resolvedGoogleApi.syncGoogleCalendars(accountId);
+      if (res.errors.length > 0) {
+        setGcalError(res.errors.join(" · "));
+      } else {
+        setGcalStatus(
+          `Synced ${res.calendars_synced} Google calendar${res.calendars_synced === 1 ? "" : "s"} (${res.events_imported} new, ${res.events_updated} updated, ${res.events_deleted} removed).`,
+        );
+      }
+      await refreshGoogleAccounts();
+      onCalendarsChanged?.();
+    } catch (err) {
+      setGcalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGcalBusyId(null);
+    }
+  };
+
+  const handleDisconnectGoogleCalendar = async (
+    accountId: string,
+    deleteLocal: boolean,
+  ) => {
+    if (!resolvedGoogleApi) return;
+    setGcalBusyId(`disconnect:${accountId}`);
+    setGcalError(null);
+    setGcalStatus(null);
+    try {
+      await resolvedGoogleApi.disconnectGoogleCalendar(accountId, deleteLocal);
+      setGcalConfirmDisconnectId(null);
+      setGcalStatus(
+        "Disconnected Google Calendar (your Gmail mail connection is unchanged).",
+      );
+      await refreshGoogleAccounts();
+      onCalendarsChanged?.();
+    } catch (err) {
+      setGcalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGcalBusyId(null);
+    }
+  };
 
   const updateCalendarConfig = (patch: Partial<CalendarConfig>) => {
     onChange({
@@ -305,8 +428,9 @@ export function CalendarSettings({
         <div>
           <h1 className="hearth-page-h1">Calendar</h1>
           <p className="hearth-page-sub">
-            Configure calendar defaults, secondary timezones, and optional direct
-            CalDAV sync. Every event stays encrypted locally on this {deviceNoun()}.
+            Connect Google Calendar with incremental two-way sync, tune default
+            views and secondary timezones, or add optional CalDAV calendars.
+            Every event stays encrypted locally on this {deviceNoun()}.
           </p>
         </div>
       </div>
@@ -435,34 +559,255 @@ export function CalendarSettings({
         </div>
       </section>
 
-      {/* Section 2: Direct CalDAV Sync */}
+      {/* Section 2: Google Calendar (Primary Integration) */}
       <section
         className="hearth-section-card"
-        data-setting-id="calendar-caldav"
+        data-setting-id="calendar-google"
       >
         <div className="hearth-section-head">
           <div>
-            <h2 className="hearth-section-title">Direct CalDAV Sync</h2>
+            <h2 className="hearth-section-title">Google Calendar</h2>
             <p className="hearth-section-desc">
-              Connect iCloud, Fastmail, Nextcloud, or any CalDAV server directly
-              from this {deviceNoun()} with zero Hearth servers. App passwords live
-              exclusively in {secretStoreName}; every request is logged in{" "}
-              {whatLeftMyDeviceTitle()}. Private Event Notes never sync.
+              Native two-way sync via incremental Google OAuth (
+              <code className="hearth-mono">calendar.calendarlist.readonly</code>{" "}
+              and <code className="hearth-mono">calendar.events</code>). Tokens
+              are stored separately from Gmail mail tokens in {secretStoreName};
+              edits never email attendees automatically. Private Event Notes
+              never leave this {deviceNoun()}.
             </p>
           </div>
-          {accounts.length > 0 && (
+          {googleAccounts.some((a) => a.connected) && (
             <button
               type="button"
               className="hearth-btn small"
-              disabled={localOnlyMode || syncingId !== null}
-              data-testid="caldav-sync-all-btn"
-              onClick={() => void handleSyncAccount()}
+              disabled={localOnlyMode || gcalBusyId !== null}
+              data-testid="gcal-sync-all-btn"
+              onClick={() => void handleSyncGoogleCalendar()}
             >
               <Icon name="sync" size={12} />
-              <span>{syncingId === "all" ? "Syncing…" : "Sync all"}</span>
+              <span>
+                {gcalBusyId === "sync:all" ? "Syncing…" : "Sync Google"}
+              </span>
             </button>
           )}
         </div>
+
+        {localOnlyMode && (
+          <div
+            className="hearth-banner is-warn"
+            role="status"
+            data-testid="gcal-local-only-banner"
+          >
+            <Icon name="lock" size={14} />
+            <span>
+              Local-only mode is active in Privacy settings — Google Calendar
+              sync is paused with zero outbound requests.
+            </span>
+          </div>
+        )}
+
+        {googleAccounts.length === 0 ? (
+          <p
+            className="hearth-section-desc"
+            data-testid="gcal-no-gmail-hint"
+          >
+            Connect a Gmail account in{" "}
+            <strong>Accounts &amp; Connections</strong> first to enable Google
+            Calendar sync.
+          </p>
+        ) : (
+          <div className="hearth-list" data-testid="gcal-accounts-list">
+            {googleAccounts.map((acc) => (
+              <div
+                key={acc.account_id}
+                className="hearth-list-row"
+                data-testid={`gcal-account-row-${acc.account_id}`}
+              >
+                <div>
+                  <div className="hearth-list-row-title">
+                    {acc.display_name || acc.email}{" "}
+                    <span className="hearth-badge">
+                      {acc.connected
+                        ? `Connected · ${acc.calendar_count} cal${acc.calendar_count === 1 ? "" : "s"}`
+                        : "Not connected"}
+                    </span>
+                  </div>
+                  <div className="hearth-list-row-sub">
+                    {acc.email}
+                    {acc.connected && acc.last_synced_at
+                      ? ` · Synced ${new Date(acc.last_synced_at).toLocaleString()}`
+                      : ""}
+                  </div>
+                  {acc.last_error && (
+                    <div className="hearth-list-row-error" role="alert">
+                      {acc.last_error}
+                    </div>
+                  )}
+                </div>
+                <div className="hearth-row-actions">
+                  {acc.connected ? (
+                    <>
+                      <button
+                        type="button"
+                        className="hearth-btn small"
+                        disabled={localOnlyMode || gcalBusyId !== null}
+                        data-testid={`gcal-sync-btn-${acc.account_id}`}
+                        onClick={() =>
+                          void handleSyncGoogleCalendar(acc.account_id)
+                        }
+                      >
+                        <Icon name="sync" size={12} />
+                        <span>
+                          {gcalBusyId === `sync:${acc.account_id}`
+                            ? "Syncing…"
+                            : "Sync"}
+                        </span>
+                      </button>
+                      {gcalConfirmDisconnectId === acc.account_id ? (
+                        <>
+                          <button
+                            type="button"
+                            className="hearth-btn small"
+                            disabled={gcalBusyId !== null}
+                            data-testid={`gcal-disconnect-keep-${acc.account_id}`}
+                            onClick={() =>
+                              void handleDisconnectGoogleCalendar(
+                                acc.account_id,
+                                false,
+                              )
+                            }
+                          >
+                            <span>Keep local</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="hearth-btn small danger"
+                            disabled={gcalBusyId !== null}
+                            data-testid={`gcal-disconnect-delete-${acc.account_id}`}
+                            onClick={() =>
+                              void handleDisconnectGoogleCalendar(
+                                acc.account_id,
+                                true,
+                              )
+                            }
+                          >
+                            <span>Remove &amp; delete</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="hearth-btn small"
+                            disabled={gcalBusyId !== null}
+                            data-testid={`gcal-disconnect-cancel-${acc.account_id}`}
+                            onClick={() => setGcalConfirmDisconnectId(null)}
+                          >
+                            <span>Cancel</span>
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="hearth-btn small danger"
+                          disabled={gcalBusyId !== null}
+                          data-testid={`gcal-disconnect-btn-${acc.account_id}`}
+                          onClick={() =>
+                            setGcalConfirmDisconnectId(acc.account_id)
+                          }
+                        >
+                          <span>Disconnect</span>
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="hearth-btn small primary"
+                      disabled={localOnlyMode || gcalBusyId !== null}
+                      data-testid={`gcal-connect-btn-${acc.account_id}`}
+                      onClick={() =>
+                        void handleConnectGoogleCalendar(acc.account_id)
+                      }
+                    >
+                      <Icon name="calendar" size={12} />
+                      <span>
+                        {gcalBusyId === `connect:${acc.account_id}`
+                          ? "Connecting…"
+                          : "Connect Google Calendar"}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {gcalStatus && (
+          <div
+            className="hearth-banner is-ok"
+            role="status"
+            data-testid="gcal-status-banner"
+          >
+            <Icon name="check" size={14} />
+            <span>{gcalStatus}</span>
+          </div>
+        )}
+
+        {gcalError && (
+          <div
+            className="hearth-banner is-error"
+            role="alert"
+            data-testid="gcal-error-banner"
+          >
+            <Icon name="warning" size={14} />
+            <span>{gcalError}</span>
+          </div>
+        )}
+      </section>
+
+      {/* Section 3: Other calendars (Direct CalDAV — Secondary / Collapsible) */}
+      <details
+        className="hearth-section-card hearth-caldav-disclosure"
+        data-setting-id="calendar-caldav"
+        open={caldavExpanded}
+        onToggle={(e) =>
+          setCaldavExpanded((e.currentTarget as HTMLDetailsElement).open)
+        }
+      >
+        <summary className="hearth-disclosure-summary">
+          <div>
+            <h2 className="hearth-section-title">
+              Other calendars (CalDAV)
+            </h2>
+            <p className="hearth-section-desc">
+              Optional direct sync for iCloud, Fastmail, Nextcloud, or custom
+              HTTPS CalDAV servers ({accounts.length} connected).
+            </p>
+          </div>
+          <span className="hearth-count-pill">
+            {caldavExpanded ? "Hide" : "Show"}
+          </span>
+        </summary>
+
+        <div className="hearth-disclosure-body">
+          <div className="hearth-section-head">
+            <p className="hearth-section-desc">
+              App passwords live exclusively in {secretStoreName}; every request
+              is logged in {whatLeftMyDeviceTitle()}. Private Event Notes never
+              sync.
+            </p>
+            {accounts.length > 0 && (
+              <button
+                type="button"
+                className="hearth-btn small"
+                disabled={localOnlyMode || syncingId !== null}
+                data-testid="caldav-sync-all-btn"
+                onClick={() => void handleSyncAccount()}
+              >
+                <Icon name="sync" size={12} />
+                <span>{syncingId === "all" ? "Syncing…" : "Sync all"}</span>
+              </button>
+            )}
+          </div>
 
         {localOnlyMode && (
           <div
@@ -688,7 +1033,8 @@ export function CalendarSettings({
             </div>
           )}
         </div>
-      </section>
+        </div>
+      </details>
     </div>
   );
 }

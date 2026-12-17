@@ -69,10 +69,12 @@ pub use crate::drafts::{
 pub use crate::network::{InMemoryNetworkLogSink, NetworkLogSink as GmailNetworkLogSink};
 pub use crate::oauth::{
     build_authorize_url, build_authorize_url_with_hint, build_incremental_authorize_url,
-    people_token_secret_key, token_has_any_people_scope, token_has_gmail_modify_scope,
-    token_has_scope, token_people_scope_status, token_secret_key, GooglePeopleScopeStatus,
-    OAuthCallback, OAuthFlowSession, OAuthTokens, DEFAULT_GMAIL_SCOPES,
+    calendar_token_secret_key, people_token_secret_key, token_has_any_people_scope,
+    token_has_calendar_scopes, token_has_gmail_modify_scope, token_has_scope,
+    token_people_scope_status, token_secret_key, GooglePeopleScopeStatus, OAuthCallback,
+    OAuthFlowSession, OAuthTokens, DEFAULT_GMAIL_SCOPES,
     DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL, GMAIL_MODIFY_SCOPE,
+    GOOGLE_CALENDAR_EVENTS_SCOPE, GOOGLE_CALENDAR_LIST_READONLY_SCOPE, GOOGLE_CALENDAR_SCOPES,
     GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE, GOOGLE_PEOPLE_SCOPES,
     HEARTH_GMAIL_SCOPES,
 };
@@ -82,6 +84,7 @@ pub use crate::quota::{
 pub use crate::people::{DEFAULT_GOOGLE_PEOPLE_API_BASE_URL, DIFFERENT_ACCOUNT_ERROR_MESSAGE};
 
 pub const DEFAULT_GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com";
+pub const DEFAULT_GOOGLE_CALENDAR_API_BASE_URL: &str = "https://www.googleapis.com";
 /// Maximum raw RFC 2822 byte size sent via JSON `messages/send`; larger messages use
 /// `POST /upload/gmail/v1/users/me/messages/send?uploadType=multipart`.
 pub const GMAIL_MULTIPART_UPLOAD_THRESHOLD_BYTES: usize = 4 * 1024 * 1024;
@@ -746,6 +749,154 @@ impl GmailProvider {
     pub fn delete_people_tokens(&self, account_id: &str) -> Result<()> {
         self.secrets
             .delete_secret(&people_token_secret_key(account_id))
+    }
+
+    /// Starts an incremental-consent loopback PKCE S256 OAuth flow for Google Calendar
+    /// (`calendar.calendarlist.readonly` + `calendar.events`) using `kind`.
+    /// Never alters existing Gmail mail tokens.
+    pub async fn start_calendar_incremental_oauth_for_kind(
+        &self,
+        kind: GmailOAuthClientKind,
+        login_hint: Option<&str>,
+    ) -> Result<OAuthFlowSession> {
+        let client = self.require_oauth_client_for_kind(kind)?;
+        let scopes: Vec<String> = GOOGLE_CALENDAR_SCOPES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        oauth::start_incremental_oauth_flow(
+            &self.config.oauth_auth_url,
+            &client.client_id,
+            &scopes,
+            login_hint,
+        )
+        .await
+    }
+
+    /// Exchanges an incremental-consent authorization code for Google Calendar tokens,
+    /// verifies both required scopes and account email match, preserves any existing refresh token
+    /// if Google omits a fresh one, and stores isolated tokens under
+    /// `calendar_token_secret_key(account_id)`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn exchange_calendar_code_for_kind(
+        &self,
+        account_id: &str,
+        expected_email: &str,
+        code: &str,
+        code_verifier: &str,
+        redirect_uri: &str,
+        kind: GmailOAuthClientKind,
+    ) -> Result<OAuthTokens> {
+        let client = self.require_oauth_client_for_kind(kind)?;
+        let mut tokens = oauth::exchange_code_without_saving(
+            self.http_client()?,
+            self.network_log.as_ref(),
+            "google_calendar",
+            &self.config.oauth_token_url,
+            &client.client_id,
+            client.client_secret.as_deref(),
+            code,
+            code_verifier,
+            redirect_uri,
+            kind,
+        )
+        .await?;
+
+        if !token_has_calendar_scopes(&tokens) {
+            return Err(HearthError::Provider {
+                provider: "google_calendar".to_string(),
+                message: "Google Calendar permission was not granted".to_string(),
+            });
+        }
+
+        people::verify_incremental_token_email(
+            self.http_client()?,
+            self.network_log.as_ref(),
+            &self.config.api_base_url,
+            &self.config.people_api_base_url,
+            &tokens,
+            expected_email,
+        )
+        .await?;
+
+        let key = calendar_token_secret_key(account_id);
+        let has_new_refresh = tokens
+            .refresh_token
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+
+        if !has_new_refresh {
+            let existing_isolated = oauth::load_tokens_at_key(self.secrets.as_ref(), &key).ok();
+            let reusable_refresh = existing_isolated
+                .as_ref()
+                .filter(|existing| existing.client_kind == kind)
+                .and_then(|existing| existing.refresh_token.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+
+            if let Some(refresh_token) = reusable_refresh {
+                tokens.refresh_token = Some(refresh_token);
+            } else {
+                return Err(HearthError::Provider {
+                    provider: "google_calendar".to_string(),
+                    message: "Google did not return a refresh token for Calendar access. Try granting access again, or remove Hearth Mail in your Google Account permissions and reconnect."
+                        .to_string(),
+                });
+            }
+        }
+
+        oauth::save_tokens_at_key(self.secrets.as_ref(), &key, &tokens)?;
+        Ok(tokens)
+    }
+
+    /// Returns `true` when `account_id` has an isolated Google Calendar token with required scopes.
+    pub fn has_calendar_authorization(&self, account_id: &str) -> bool {
+        let key = calendar_token_secret_key(account_id);
+        oauth::load_tokens_at_key(self.secrets.as_ref(), &key)
+            .map(|t| token_has_calendar_scopes(&t))
+            .unwrap_or(false)
+    }
+
+    /// Deletes only the isolated Google Calendar token bundle for `account_id`, leaving Gmail
+    /// mail tokens completely untouched.
+    pub fn delete_calendar_tokens(&self, account_id: &str) -> Result<()> {
+        self.secrets
+            .delete_secret(&calendar_token_secret_key(account_id))
+    }
+
+    /// Returns a fresh OAuth access token for Google Calendar for `account_id`, refreshing the
+    /// isolated token bundle if expired or expiring within 60 seconds.
+    pub async fn get_valid_calendar_access_token(&self, account_id: &str) -> Result<String> {
+        let key = calendar_token_secret_key(account_id);
+        let tokens = oauth::load_tokens_at_key(self.secrets.as_ref(), &key)?;
+        if !token_has_calendar_scopes(&tokens) {
+            return Err(HearthError::AuthDeadToken {
+                provider: "google_calendar".to_string(),
+                reason: "Google Calendar permission missing; reconnect required".to_string(),
+            });
+        }
+        let needs_refresh = tokens
+            .expires_at
+            .map(|exp| exp <= Utc::now() + ChronoDuration::seconds(60))
+            .unwrap_or(false);
+        if !needs_refresh && !tokens.access_token.trim().is_empty() {
+            return Ok(tokens.access_token);
+        }
+        let client = self.require_oauth_client_for_kind(tokens.client_kind)?;
+        let refreshed = oauth::refresh_access_token_at_key(
+            self.http_client()?,
+            self.network_log.as_ref(),
+            self.secrets.as_ref(),
+            "google_calendar",
+            &self.config.oauth_token_url,
+            &client.client_id,
+            client.client_secret.as_deref(),
+            &key,
+        )
+        .await?;
+        Ok(refreshed.access_token)
     }
 
     /// Fetches saved contacts (`people.connections.list`) and/or other contacts (`otherContacts.list`)

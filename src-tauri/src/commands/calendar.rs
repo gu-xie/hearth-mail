@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use tauri::{AppHandle, State};
 
 use hearth_core::{
@@ -11,6 +13,12 @@ use crate::caldav::{
     remove_caldav_account_with_state, sync_caldav_calendars_with_state,
     test_caldav_connection_with_state, CalDavAccountSummary, CalDavSyncResult, CalDavTestResult,
     ConnectCalDavRequest, TestCalDavRequest,
+};
+use crate::google_calendar::{
+    connect_google_calendar_with_deps, disconnect_google_calendar_with_state,
+    list_google_calendar_accounts_with_state, push_create_google_event, push_delete_google_event,
+    push_update_google_event, sync_google_calendars_with_state, GoogleCalendarAccountStatus,
+    GoogleCalendarSyncResult,
 };
 use crate::state::AppState;
 
@@ -142,29 +150,65 @@ pub async fn list_calendar_events(
 
 #[tauri::command]
 pub async fn create_calendar_event(
+    app: AppHandle,
     state: State<'_, AppState>,
     req: CreateCalendarEventRequest,
 ) -> Result<CalendarEvent, String> {
     state.ensure_storage_ready()?;
-    create_calendar_event_with_state(&state, req)
+    let created = create_calendar_event_with_state(&state, req)?;
+    let sink = TauriEventSink::new(app);
+    if let Err(err) = push_create_google_event(&state, &sink, &created).await {
+        tracing::warn!("Google Calendar push create failed (kept locally): {err}");
+    }
+    Ok(state
+        .db
+        .get_calendar_event(&created.id)
+        .ok()
+        .flatten()
+        .unwrap_or(created))
 }
 
 #[tauri::command]
 pub async fn update_calendar_event(
+    app: AppHandle,
     state: State<'_, AppState>,
     req: UpdateCalendarEventRequest,
 ) -> Result<CalendarEvent, String> {
     state.ensure_storage_ready()?;
-    update_calendar_event_with_state(&state, req)
+    let updated = update_calendar_event_with_state(&state, req)?;
+    let sink = TauriEventSink::new(app);
+    if let Err(err) = push_update_google_event(&state, &sink, &updated).await {
+        tracing::warn!("Google Calendar push update failed (kept locally): {err}");
+    }
+    Ok(state
+        .db
+        .get_calendar_event(&updated.id)
+        .ok()
+        .flatten()
+        .unwrap_or(updated))
 }
 
 #[tauri::command]
 pub async fn delete_calendar_event(
+    app: AppHandle,
     state: State<'_, AppState>,
     event_id: String,
 ) -> Result<(), String> {
     state.ensure_storage_ready()?;
-    delete_calendar_event_with_state(&state, event_id)
+    let existing = state.db.get_calendar_event(&event_id).ok().flatten();
+    let calendar = existing
+        .as_ref()
+        .and_then(|ev| state.db.get_calendar(&ev.calendar_id).ok().flatten());
+    delete_calendar_event_with_state(&state, event_id)?;
+    if let (Some(ev), Some(cal)) = (existing, calendar) {
+        if let Some(remote_id) = ev.provider_event_id.as_deref() {
+            let sink = TauriEventSink::new(app);
+            if let Err(err) = push_delete_google_event(&state, &sink, &cal, remote_id).await {
+                tracing::warn!("Google Calendar push delete failed (deleted locally): {err}");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -254,4 +298,55 @@ pub async fn sync_caldav_calendars(
     state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     sync_caldav_calendars_with_state(&state, &sink, account_id).await
+}
+
+#[tauri::command]
+pub async fn list_google_calendar_accounts(
+    state: State<'_, AppState>,
+) -> Result<Vec<GoogleCalendarAccountStatus>, String> {
+    state.ensure_storage_ready()?;
+    list_google_calendar_accounts_with_state(&state)
+}
+
+#[tauri::command]
+pub async fn connect_google_calendar(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<GoogleCalendarAccountStatus, String> {
+    state.ensure_storage_ready()?;
+    let sink = TauriEventSink::new(app);
+    connect_google_calendar_with_deps(
+        &state,
+        &sink,
+        account_id,
+        crate::onboarding::open_in_browser,
+        Duration::from_secs(300),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn disconnect_google_calendar(
+    state: State<'_, AppState>,
+    account_id: String,
+    delete_local_calendars: Option<bool>,
+) -> Result<(), String> {
+    state.ensure_storage_ready()?;
+    disconnect_google_calendar_with_state(
+        &state,
+        account_id,
+        delete_local_calendars.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub async fn sync_google_calendars(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<GoogleCalendarSyncResult, String> {
+    state.ensure_storage_ready()?;
+    let sink = TauriEventSink::new(app);
+    sync_google_calendars_with_state(&state, &sink, account_id).await
 }

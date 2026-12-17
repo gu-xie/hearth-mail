@@ -600,6 +600,111 @@ impl Database {
         })
     }
 
+    pub fn get_calendar(&self, calendar_id: &str) -> Result<Option<Calendar>> {
+        self.with_connection(|conn| {
+            conn.query_row(
+                "SELECT id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
+                        is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
+                        created_at, updated_at
+                 FROM calendars WHERE id = ?1",
+                params![calendar_id],
+                row_to_calendar,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn upsert_google_calendar(
+        &self,
+        account_id: &str,
+        provider_calendar_id: &str,
+        name: &str,
+        color_preset: SpaceColorPreset,
+        is_read_only: bool,
+        space_id: Option<&str>,
+    ) -> Result<Calendar> {
+        let trimmed = name.trim();
+        let safe_name: String = if trimmed.is_empty() {
+            "Google Calendar".to_string()
+        } else {
+            trimmed.chars().take(48).collect()
+        };
+        let now_str = Utc::now().to_rfc3339();
+        self.with_connection(|conn| {
+            let existing_id: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM calendars
+                     WHERE provider = 'google' AND account_id = ?1 AND provider_calendar_id = ?2",
+                    params![account_id, provider_calendar_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            let id = if let Some(eid) = existing_id {
+                conn.execute(
+                    "UPDATE calendars
+                     SET name = ?1, is_read_only = ?2, space_id = COALESCE(space_id, ?3), updated_at = ?4
+                     WHERE id = ?5",
+                    params![safe_name, i64::from(is_read_only), space_id, now_str, eid],
+                )?;
+                eid
+            } else {
+                let new_id = format!("cal-{}", Uuid::new_v4());
+                let max_order: i64 = conn.query_row(
+                    "SELECT COALESCE(MAX(sort_order), -1) FROM calendars",
+                    [],
+                    |row| row.get(0),
+                )?;
+                conn.execute(
+                    "INSERT INTO calendars (
+                        id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
+                        is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
+                        created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, 'google', ?4, ?5, ?6, 0, 1, ?7, 0, NULL, ?8, ?9, ?10)",
+                    params![
+                        new_id,
+                        account_id,
+                        space_id,
+                        provider_calendar_id,
+                        safe_name,
+                        color_preset.as_str(),
+                        i64::from(is_read_only),
+                        max_order + 1,
+                        now_str,
+                        now_str,
+                    ],
+                )?;
+                new_id
+            };
+
+            let cal = conn.query_row(
+                "SELECT id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
+                        is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
+                        created_at, updated_at
+                 FROM calendars WHERE id = ?1",
+                params![id],
+                row_to_calendar,
+            )?;
+            Ok(cal)
+        })
+    }
+
+    pub fn update_calendar_sync_token(
+        &self,
+        calendar_id: &str,
+        sync_token: Option<&str>,
+    ) -> Result<()> {
+        let now_str = Utc::now().to_rfc3339();
+        self.with_connection(|conn| {
+            conn.execute(
+                "UPDATE calendars SET sync_token = ?1, updated_at = ?2 WHERE id = ?3",
+                params![sync_token, now_str, calendar_id],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn update_calendar(&self, req: &UpdateCalendarRequest) -> Result<Calendar> {
         let now_str = Utc::now().to_rfc3339();
         self.with_connection(|conn| {
@@ -967,6 +1072,169 @@ impl Database {
                 )));
             }
             Ok(())
+        })
+    }
+
+    pub fn delete_calendar_event_by_provider_id(
+        &self,
+        calendar_id: &str,
+        provider_event_id: &str,
+    ) -> Result<bool> {
+        self.with_connection(|conn| {
+            let deleted = conn.execute(
+                "DELETE FROM calendar_events WHERE calendar_id = ?1 AND provider_event_id = ?2",
+                params![calendar_id, provider_event_id],
+            )?;
+            Ok(deleted > 0)
+        })
+    }
+
+    pub fn set_calendar_event_provider_id(
+        &self,
+        event_id: &str,
+        provider_event_id: &str,
+        uid: Option<&str>,
+    ) -> Result<()> {
+        let now_str = Utc::now().to_rfc3339();
+        self.with_connection(|conn| {
+            if let Some(u) = uid.map(str::trim).filter(|s| !s.is_empty()) {
+                conn.execute(
+                    "UPDATE calendar_events
+                     SET provider_event_id = ?1, uid = ?2, updated_at = ?3
+                     WHERE id = ?4",
+                    params![provider_event_id, u, now_str, event_id],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE calendar_events
+                     SET provider_event_id = ?1, updated_at = ?2
+                     WHERE id = ?3",
+                    params![provider_event_id, now_str, event_id],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Upserts a remote calendar event (e.g. from Google Calendar API v3) in place so any
+    /// local `private_event_notes` FK on `event_id` is preserved across syncs.
+    /// Returns `(event_id, was_inserted)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_remote_calendar_event(
+        &self,
+        calendar_id: &str,
+        provider_event_id: &str,
+        uid: &str,
+        title: &str,
+        description: &str,
+        location: Option<&str>,
+        video_url: Option<&str>,
+        start_at: DateTime<Utc>,
+        end_at: DateTime<Utc>,
+        timezone: &str,
+        is_all_day: bool,
+        rrule: Option<&str>,
+        status: EventStatus,
+        self_rsvp: RsvpStatus,
+        organizer_email: Option<&str>,
+        organizer_name: Option<&str>,
+        attendees: &[CalendarAttendee],
+    ) -> Result<(String, bool)> {
+        let now_str = Utc::now().to_rfc3339();
+        let safe_title = if title.trim().is_empty() {
+            "(No title)"
+        } else {
+            title.trim()
+        };
+        let safe_video = sanitize_video_url(video_url);
+        let safe_uid = if uid.trim().is_empty() {
+            format!("gcal-{provider_event_id}@google.com")
+        } else {
+            uid.trim().to_string()
+        };
+        let start_str = start_at.to_rfc3339();
+        let end_str = end_at.to_rfc3339();
+
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let existing_id: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM calendar_events
+                     WHERE calendar_id = ?1
+                       AND (provider_event_id = ?2 OR uid = ?3)
+                     LIMIT 1",
+                    params![calendar_id, provider_event_id, safe_uid],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            let (event_id, inserted) = if let Some(eid) = existing_id {
+                tx.execute(
+                    "UPDATE calendar_events
+                     SET provider_event_id = ?1, uid = ?2, title = ?3, description = ?4,
+                         location = ?5, video_url = ?6, start_at = ?7, end_at = ?8,
+                         timezone = ?9, is_all_day = ?10, rrule = ?11, status = ?12,
+                         self_rsvp = ?13, organizer_email = ?14, organizer_name = ?15,
+                         updated_at = ?16
+                     WHERE id = ?17",
+                    params![
+                        provider_event_id,
+                        safe_uid,
+                        safe_title,
+                        description,
+                        location.map(str::trim).filter(|s| !s.is_empty()),
+                        safe_video,
+                        start_str,
+                        end_str,
+                        timezone,
+                        i64::from(is_all_day),
+                        rrule,
+                        status.as_str(),
+                        self_rsvp.as_str(),
+                        organizer_email.map(str::trim).filter(|s| !s.is_empty()),
+                        organizer_name.map(str::trim).filter(|s| !s.is_empty()),
+                        now_str,
+                        eid,
+                    ],
+                )?;
+                (eid, false)
+            } else {
+                let new_id = format!("ev-{}", Uuid::new_v4());
+                tx.execute(
+                    "INSERT INTO calendar_events (
+                        id, calendar_id, uid, provider_event_id, title, description, location,
+                        video_url, start_at, end_at, timezone, is_all_day, rrule, status,
+                        self_rsvp, organizer_email, organizer_name, linked_thread_id,
+                        is_timeblock, created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, NULL, 0, ?18, ?19)",
+                    params![
+                        new_id,
+                        calendar_id,
+                        safe_uid,
+                        provider_event_id,
+                        safe_title,
+                        description,
+                        location.map(str::trim).filter(|s| !s.is_empty()),
+                        safe_video,
+                        start_str,
+                        end_str,
+                        timezone,
+                        i64::from(is_all_day),
+                        rrule,
+                        status.as_str(),
+                        self_rsvp.as_str(),
+                        organizer_email.map(str::trim).filter(|s| !s.is_empty()),
+                        organizer_name.map(str::trim).filter(|s| !s.is_empty()),
+                        now_str,
+                        now_str,
+                    ],
+                )?;
+                (new_id, true)
+            };
+
+            replace_event_attendees(&tx, &event_id, attendees)?;
+            tx.commit()?;
+            Ok((event_id, inserted))
         })
     }
 

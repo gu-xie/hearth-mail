@@ -1586,19 +1586,32 @@ function MainApp() {
     if (!tauri || showDemoData) return;
     setCaldavSyncing(true);
     try {
-      const res = await hearthApi.syncCaldavCalendars();
+      const [gcalRes, caldavRes] = await Promise.all([
+        hearthApi.syncGoogleCalendars().catch(() => null),
+        hearthApi.syncCaldavCalendars().catch(() => null),
+      ]);
       void refreshCalendars();
       void refreshEvents();
-      if (res.errors.length > 0) {
-        setSentNotice({ message: res.errors[0] });
+      const errors = [
+        ...(gcalRes?.errors ?? []),
+        ...(caldavRes?.errors ?? []),
+      ];
+      if (errors.length > 0) {
+        setSentNotice({ message: errors[0] });
       } else {
+        const totalCals =
+          (gcalRes?.calendars_synced ?? 0) + (caldavRes?.calendars_synced ?? 0);
+        const totalNew =
+          (gcalRes?.events_imported ?? 0) + (caldavRes?.events_imported ?? 0);
+        const totalUpdated =
+          (gcalRes?.events_updated ?? 0) + (caldavRes?.events_updated ?? 0);
         setSentNotice({
-          message: `Synced ${res.calendars_synced} calendar${res.calendars_synced === 1 ? "" : "s"} (${res.events_imported} new, ${res.events_updated} updated)`,
+          message: `Synced ${totalCals} calendar${totalCals === 1 ? "" : "s"} (${totalNew} new, ${totalUpdated} updated)`,
         });
       }
     } catch (err) {
       setSentNotice({
-        message: err instanceof Error ? err.message : "CalDAV sync failed.",
+        message: err instanceof Error ? err.message : "Calendar sync failed.",
       });
     } finally {
       setCaldavSyncing(false);

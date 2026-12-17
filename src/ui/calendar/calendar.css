@@ -251,6 +251,16 @@
   border-color: var(--text-primary);
 }
 
+.cal-sidebar-connect-row {
+  padding: var(--space-2) var(--space-1) 0;
+}
+
+.cal-sidebar-connect-btn {
+  width: 100%;
+  justify-content: center;
+  font-size: var(--text-sm);
+}
+
 .cal-sidebar-ics-row {
   display: flex;
   gap: var(--space-1-5);
