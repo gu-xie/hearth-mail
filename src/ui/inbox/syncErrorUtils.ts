@@ -10,9 +10,17 @@ export interface AccountSyncIssue {
   message?: string | null;
   retryAfterSecs?: number | null;
   retryAtMs?: number | null;
+  /** Epoch ms when an uninterrupted `rate_limited` stall began (cleared on progress). */
+  firstSeenAtMs?: number | null;
   provider?: MailProviderKind;
   reconnectRequired?: boolean;
 }
+
+/**
+ * Duration an account must remain continuously rate-limited with zero forward progress
+ * before showing a calm background-sync notice in the Inbox banner.
+ */
+export const RATE_LIMIT_VISIBLE_STALL_MS = 3 * 60 * 1000;
 
 export type SyncFailureValue = boolean | AccountSyncIssue;
 
@@ -34,6 +42,47 @@ export function normalizeSyncIssue(
   if (!value) return null;
   if (value === true) return { kind: "other" };
   return value;
+}
+
+/**
+ * Merges a newly observed sync issue with the previous entry for the same account,
+ * preserving `firstSeenAtMs` across consecutive `rate_limited` events so the stall
+ * timer does not reset when retries make no forward progress.
+ */
+export function mergeSyncIssue(
+  previous: SyncFailureValue | undefined | null,
+  next: AccountSyncIssue,
+  nowMs: number = Date.now(),
+): AccountSyncIssue {
+  if (next.kind !== "rate_limited") {
+    return next;
+  }
+  const prev = normalizeSyncIssue(previous);
+  const firstSeenAtMs =
+    prev?.kind === "rate_limited" &&
+    typeof prev.firstSeenAtMs === "number" &&
+    Number.isFinite(prev.firstSeenAtMs)
+      ? prev.firstSeenAtMs
+      : typeof next.firstSeenAtMs === "number" && Number.isFinite(next.firstSeenAtMs)
+        ? next.firstSeenAtMs
+        : nowMs;
+  return { ...next, firstSeenAtMs };
+}
+
+/**
+ * Returns `true` when `issue` should be surfaced in the Inbox banner / sync tooltip.
+ * Transient background `rate_limited` pauses stay invisible until the account stalls
+ * for at least {@link RATE_LIMIT_VISIBLE_STALL_MS} with no forward progress.
+ */
+export function isSyncIssueVisibleInBanner(
+  issue: AccountSyncIssue,
+  nowMs: number = Date.now(),
+): boolean {
+  if (issue.kind !== "rate_limited") return true;
+  if (typeof issue.firstSeenAtMs !== "number" || !Number.isFinite(issue.firstSeenAtMs)) {
+    return false;
+  }
+  return nowMs - issue.firstSeenAtMs >= RATE_LIMIT_VISIBLE_STALL_MS;
 }
 
 export function computeRetryAtMs(
@@ -195,15 +244,13 @@ export function classifySyncError(raw: unknown): ClassifiedSyncError {
 export function formatAccountSyncStatus(
   accountLabel: string,
   issue: AccountSyncIssue,
-  nowMs: number = Date.now(),
+  _nowMs: number = Date.now(),
 ): string {
   switch (issue.kind) {
     case "rate_limited": {
-      const secs = computeRemainingRetrySecs(issue, nowMs);
-      if (secs !== null && secs > 0) {
-        return `${accountLabel}: Rate limited, retrying in ${secs} s`;
-      }
-      return `${accountLabel}: Rate limited, retrying shortly`;
+      const providerName =
+        issue.provider && issue.provider !== "gmail" ? "Mail provider" : "Gmail";
+      return `${accountLabel}: ${providerName} is busy — syncing slowly in the background`;
     }
     case "auth_dead_token":
       return `${accountLabel}: Sign-in expired · local mail kept`;

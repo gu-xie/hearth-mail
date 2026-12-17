@@ -19,9 +19,11 @@ import type {
 import { normalizeDarkEmailSenderKey } from "../settings/configUtils";
 import type { SettingsTabId } from "../settings/SettingsPanel";
 import {
+  RATE_LIMIT_VISIBLE_STALL_MS,
   formatAccountSyncStatus,
   formatFailedOpsSummary,
   formatRetryingOpsSummary,
+  isSyncIssueVisibleInBanner,
   normalizeSyncIssue,
   type AccountSyncIssue,
   type SyncFailureValue,
@@ -380,11 +382,18 @@ function buildSyncButtonTooltip(options: {
   );
   const failed = scopedAccounts
     .map((account) => ({ account, issue: normalizeSyncIssue(syncFailures[account.id]) }))
-    .filter((item): item is { account: Account; issue: AccountSyncIssue } => item.issue !== null);
+    .filter(
+      (item): item is { account: Account; issue: AccountSyncIssue } =>
+        item.issue !== null && isSyncIssueVisibleInBanner(item.issue, nowMs),
+    );
   if (failed.length > 0) {
     const summary = failed
       .map(({ account, issue }) =>
-        formatAccountSyncStatus(account.display_name ?? account.email, issue, nowMs),
+        formatAccountSyncStatus(
+          account.display_name ?? account.email,
+          { ...issue, provider: issue.provider ?? account.provider },
+          nowMs,
+        ),
       )
       .join(" · ");
     return `${summary} · Retry sync (${syncKey})`;
@@ -3196,20 +3205,47 @@ export function SplitInboxView({
       ),
     [scopedUnresolvedOps],
   );
-  const hasRateLimitedCountdown = useMemo(
-    () =>
-      scopedAccountIssues.some((item) => item.issue.kind === "rate_limited") ||
-      scopedRetryingOps.some((op) => op.error_kind === "rate_limited"),
-    [scopedAccountIssues, scopedRetryingOps],
+  const hasRateLimitedOpCountdown = useMemo(
+    () => scopedRetryingOps.some((op) => op.error_kind === "rate_limited"),
+    [scopedRetryingOps],
   );
   const [countdownNowMs, setCountdownNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
-    if (!hasRateLimitedCountdown) return;
+    if (!hasRateLimitedOpCountdown) return;
     setCountdownNowMs(Date.now());
     const timer = window.setInterval(() => setCountdownNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [hasRateLimitedCountdown]);
-  const hasScopedSyncFailure = scopedAccountIssues.length > 0;
+  }, [hasRateLimitedOpCountdown]);
+  useEffect(() => {
+    const now = Date.now();
+    let soonest: number | null = null;
+    for (const { issue } of scopedAccountIssues) {
+      if (
+        issue.kind === "rate_limited" &&
+        typeof issue.firstSeenAtMs === "number" &&
+        Number.isFinite(issue.firstSeenAtMs)
+      ) {
+        const remaining = issue.firstSeenAtMs + RATE_LIMIT_VISIBLE_STALL_MS - now;
+        if (remaining > 0 && (soonest === null || remaining < soonest)) {
+          soonest = remaining;
+        }
+      }
+    }
+    if (soonest === null) return;
+    const timer = window.setTimeout(
+      () => setCountdownNowMs(Date.now()),
+      Math.max(100, soonest + 50),
+    );
+    return () => window.clearTimeout(timer);
+  }, [scopedAccountIssues, countdownNowMs]);
+  const visibleAccountIssues = useMemo(
+    () =>
+      scopedAccountIssues.filter(({ issue }) =>
+        isSyncIssueVisibleInBanner(issue, countdownNowMs),
+      ),
+    [scopedAccountIssues, countdownNowMs],
+  );
+  const hasScopedSyncFailure = visibleAccountIssues.length > 0;
   const hasAnySyncFailure = useMemo(
     () => Object.values(syncFailures).some((value) => normalizeSyncIssue(value) !== null),
     [syncFailures],
@@ -4182,9 +4218,13 @@ export function SplitInboxView({
                   <button type="button" onClick={handleSyncNow}>Retry</button>
                 </span>
               )}
-              {scopedAccountIssues.map(({ account, issue }) => {
+              {visibleAccountIssues.map(({ account, issue }) => {
                 const label = account.display_name ?? account.email;
-                const statusText = formatAccountSyncStatus(label, issue, countdownNowMs);
+                const statusText = formatAccountSyncStatus(
+                  label,
+                  { ...issue, provider: issue.provider ?? account.provider },
+                  countdownNowMs,
+                );
                 const isRateLimited = issue.kind === "rate_limited";
                 const isDeadToken = issue.kind === "auth_dead_token";
                 const isReconnecting = reconnectingAccountId === account.id;

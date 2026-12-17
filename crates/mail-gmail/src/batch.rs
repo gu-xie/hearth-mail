@@ -10,8 +10,9 @@ use uuid::Uuid;
 
 use crate::quota::parse_retry_after_header;
 
-/// Maximum sub-requests Gmail recommends per batch to avoid burst 429 spikes.
-pub const DEFAULT_BATCH_MAX_REQUESTS: usize = 20;
+/// Default sub-requests per `/batch/gmail/v1` call, kept small to avoid Gmail's
+/// per-user parallel batch throttling (Gmail executes sub-requests concurrently).
+pub const DEFAULT_BATCH_MAX_REQUESTS: usize = 5;
 /// Hard Gmail API limit on sub-requests in a single `/batch/gmail/v1` payload.
 pub const GMAIL_BATCH_HARD_LIMIT: usize = 50;
 

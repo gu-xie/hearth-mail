@@ -2602,9 +2602,316 @@ async fn batch_endpoint_retries_only_rate_limited_sub_items_without_refetching_s
     );
     assert!(
         logs.iter().any(|e| {
+            e.throttled
+                && e.error
+                    .as_deref()
+                    .is_some_and(|m| m.contains("[userRateLimitExceeded]"))
+        }),
+        "expected sanitized Gmail reason in throttled batch log entry, got {logs:?}"
+    );
+    assert!(
+        logs.iter().any(|e| {
             e.retry_attempt == Some(1) && e.path == "/batch/gmail/v1" && e.status_code == Some(200)
         }),
         "expected retry_attempt=Some(1) on retried batch request, got {logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn batch_endpoint_shrinks_and_splits_on_concurrency_403_until_all_items_succeed() {
+    let batch_sizes: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+    let batch_sizes_srv = Arc::clone(&batch_sizes);
+
+    let server = MockHttpServer::start_with_headers(move |req| {
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads?") {
+            let threads: Vec<Value> = (0..8)
+                .map(|i| json!({ "id": format!("thr-s-{i}"), "historyId": format!("{}", 6000 + i) }))
+                .collect();
+            (200, vec![], json!({ "threads": threads }).to_string())
+        } else if req.method == "POST" && req.target == "/batch/gmail/v1" {
+            let sub_reqs = parse_batch_sub_requests(&req.body);
+            let len = sub_reqs.len();
+            batch_sizes_srv.lock().unwrap().push(len);
+            let mut parts = Vec::new();
+            for (cid, path) in sub_reqs {
+                let tid = path
+                    .strip_prefix("/gmail/v1/users/me/threads/")
+                    .and_then(|s| s.split('?').next())
+                    .unwrap()
+                    .to_string();
+                // Simulate Gmail rejecting any batch larger than 2 parallel threads.get calls.
+                if len > 2 {
+                    parts.push((
+                        cid,
+                        403,
+                        None,
+                        json!({
+                            "error": {
+                                "code": 403,
+                                "message": "Too many concurrent requests for user."
+                            }
+                        })
+                        .to_string(),
+                    ));
+                } else {
+                    parts.push((
+                        cid,
+                        200,
+                        None,
+                        json!({
+                            "id": tid,
+                            "historyId": "6010",
+                            "messages": [{
+                                "id": format!("msg-{tid}"),
+                                "threadId": tid,
+                                "labelIds": ["INBOX"],
+                                "snippet": "Split batch snippet",
+                                "internalDate": "1734179400000",
+                                "payload": {
+                                    "headers": [
+                                        { "name": "From", "value": "Alex <alex@example.com>" },
+                                        { "name": "Subject", "value": format!("Subject {tid}") }
+                                    ]
+                                }
+                            }]
+                        })
+                        .to_string(),
+                    ));
+                }
+            }
+            let (ct, body) = format_batch_multipart_response(&parts);
+            (200, vec![("Content-Type".to_string(), ct)], body)
+        } else {
+            (404, vec![], json!({ "error": { "message": "not found" } }).to_string())
+        }
+    })
+    .await;
+
+    let clock = Arc::new(VirtualQuotaClock::new(Utc::now(), 1.0));
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-split-token");
+    let log_sink = Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new());
+
+    let provider = GmailProvider::with_dependencies_and_clock(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            initial_sync_batch_size: 8,
+            batch_max_requests: 8,
+            spam_sync_max_threads: 0,
+            ..Default::default()
+        },
+        secrets,
+        Arc::clone(&log_sink) as Arc<dyn hearth_mail_gmail::GmailNetworkLogSink>,
+        Arc::clone(&clock) as Arc<dyn QuotaClock>,
+    );
+
+    let details = provider.sync_detailed(&sample_account(None)).await.unwrap();
+    assert_eq!(details.fetched_threads.len(), 8);
+    let sizes = batch_sizes.lock().unwrap().clone();
+    assert_eq!(
+        sizes,
+        vec![8, 4, 2, 2, 2, 2],
+        "expected AIMD halving 8 -> 4 -> 2 and splitting the rest into batches of 2"
+    );
+    assert!(log_sink.entries().iter().any(|e| {
+        e.throttled
+            && e.error
+                .as_deref()
+                .is_some_and(|m| m.contains("[tooManyConcurrentRequests]"))
+    }));
+}
+
+#[tokio::test]
+async fn incremental_sync_checkpoints_cursor_and_uses_metadata_on_bulk_catchup() {
+    let fetched_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let fetched_srv = Arc::clone(&fetched_ids);
+    let saw_full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_full_srv = Arc::clone(&saw_full);
+    let fail_slice_two = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let fail_srv = Arc::clone(&fail_slice_two);
+
+    let server = MockHttpServer::start_with_headers(move |req| {
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/history?") {
+            let start = req
+                .target
+                .split("startHistoryId=")
+                .nth(1)
+                .and_then(|s| s.split('&').next())
+                .unwrap_or("100")
+                .parse::<u64>()
+                .unwrap_or(100);
+            let all_records: Vec<Value> = (1..=6u64)
+                .filter(|&i| 100 + i > start)
+                .map(|i| {
+                    json!({
+                        "id": format!("{}", 100 + i),
+                        "messagesAdded": [{
+                            "message": { "id": format!("m-{i}"), "threadId": format!("thr-c-{i}") }
+                        }]
+                    })
+                })
+                .collect();
+            (
+                200,
+                vec![],
+                json!({ "history": all_records, "historyId": "110" }).to_string(),
+            )
+        } else if req.method == "POST" && req.target == "/batch/gmail/v1" {
+            let sub_reqs = parse_batch_sub_requests(&req.body);
+            let mut parts = Vec::new();
+            for (cid, path) in sub_reqs {
+                if path.contains("format=full") {
+                    saw_full_srv.store(true, Ordering::SeqCst);
+                }
+                let tid = path
+                    .strip_prefix("/gmail/v1/users/me/threads/")
+                    .and_then(|s| s.split('?').next())
+                    .unwrap()
+                    .to_string();
+                if fail_srv.load(Ordering::SeqCst) && (tid == "thr-c-3" || tid == "thr-c-4") {
+                    parts.push((
+                        cid,
+                        403,
+                        None,
+                        json!({
+                            "error": {
+                                "code": 403,
+                                "errors": [{ "reason": "userRateLimitExceeded" }]
+                            }
+                        })
+                        .to_string(),
+                    ));
+                } else {
+                    fetched_srv.lock().unwrap().push(tid.clone());
+                    parts.push((
+                        cid,
+                        200,
+                        None,
+                        json!({
+                            "id": tid,
+                            "historyId": "106",
+                            "messages": [{
+                                "id": format!("msg-{tid}"),
+                                "threadId": tid,
+                                "labelIds": ["INBOX"],
+                                "snippet": "Catchup",
+                                "internalDate": "1734179400000",
+                                "payload": {
+                                    "headers": [
+                                        { "name": "From", "value": "Alex <alex@example.com>" },
+                                        { "name": "Subject", "value": format!("Subject {tid}") }
+                                    ]
+                                }
+                            }]
+                        })
+                        .to_string(),
+                    ));
+                }
+            }
+            let (ct, body) = format_batch_multipart_response(&parts);
+            (200, vec![("Content-Type".to_string(), ct)], body)
+        } else if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads/") {
+            if req.target.contains("format=full") {
+                saw_full_srv.store(true, Ordering::SeqCst);
+            }
+            let tid = req
+                .target
+                .strip_prefix("/gmail/v1/users/me/threads/")
+                .and_then(|s| s.split('?').next())
+                .unwrap()
+                .to_string();
+            fetched_srv.lock().unwrap().push(tid.clone());
+            (
+                200,
+                vec![],
+                json!({
+                    "id": tid,
+                    "historyId": "106",
+                    "messages": [{
+                        "id": format!("msg-{tid}"),
+                        "threadId": tid,
+                        "labelIds": ["INBOX"],
+                        "snippet": "Catchup",
+                        "internalDate": "1734179400000",
+                        "payload": {
+                            "headers": [
+                                { "name": "From", "value": "Alex <alex@example.com>" },
+                                { "name": "Subject", "value": format!("Subject {tid}") }
+                            ]
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+        } else {
+            (404, vec![], json!({ "error": { "message": "not found" } }).to_string())
+        }
+    })
+    .await;
+
+    let clock = Arc::new(VirtualQuotaClock::new(Utc::now(), 1.0));
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-cp-token");
+
+    let provider = GmailProvider::with_dependencies_and_clock(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            initial_sync_batch_size: 2,
+            batch_max_requests: 2,
+            rate_limit_max_retries: 0,
+            spam_sync_max_threads: 0,
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+        Arc::clone(&clock) as Arc<dyn QuotaClock>,
+    );
+
+    let mut checkpoints: Vec<String> = Vec::new();
+    let mut on_batch = |_batch: Vec<hearth_core::FetchedThread>| Ok(());
+    {
+        let mut on_checkpoint = |cursor: &str, _deleted: &[String]| {
+            checkpoints.push(cursor.to_string());
+            Ok(())
+        };
+        let err = provider
+            .sync_progressive_with_checkpoint(
+                &sample_account(Some("100")),
+                &mut on_batch,
+                &mut on_checkpoint,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.provider_error_kind(), ProviderErrorKind::RateLimited);
+    }
+    assert_eq!(checkpoints, vec!["102"]);
+    assert!(!saw_full.load(Ordering::SeqCst), "bulk catch-up must use format=metadata");
+
+    // Advance past cooldown, stop failing slice 2, and resume from the saved checkpoint "102".
+    clock.advance(Duration::from_secs(60));
+    fail_slice_two.store(false, Ordering::SeqCst);
+    {
+        let mut on_checkpoint = |cursor: &str, _deleted: &[String]| {
+            checkpoints.push(cursor.to_string());
+            Ok(())
+        };
+        let details = provider
+            .sync_progressive_with_checkpoint(
+                &sample_account(Some("102")),
+                &mut on_batch,
+                &mut on_checkpoint,
+            )
+            .await
+            .unwrap();
+        assert_eq!(details.result.new_sync_cursor.as_deref(), Some("110"));
+    }
+    assert_eq!(checkpoints, vec!["102", "104", "106"]);
+
+    // Threads 1 and 2 were NEVER re-fetched on resume.
+    let all_fetched = fetched_ids.lock().unwrap().clone();
+    assert_eq!(
+        all_fetched,
+        vec!["thr-c-1", "thr-c-2", "thr-c-3", "thr-c-4", "thr-c-5", "thr-c-6"]
     );
 }
 

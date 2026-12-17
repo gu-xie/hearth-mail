@@ -1066,6 +1066,25 @@ pub fn list_spam_provider_thread_ids(db: &Database, account_id: &str) -> Result<
     })
 }
 
+pub fn list_account_provider_thread_ids(
+    db: &Database,
+    account_id: &str,
+) -> Result<HashSet<String>> {
+    db.with_connection(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT provider_thread_id
+             FROM threads
+             WHERE account_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![account_id], |row| row.get::<_, String>(0))?;
+        let mut out = HashSet::new();
+        for row in rows {
+            out.insert(row?);
+        }
+        Ok(out)
+    })
+}
+
 pub fn get_thread_account_id(db: &Database, thread_id: &str) -> Result<Option<String>> {
     db.with_connection(|conn| {
         conn.query_row(

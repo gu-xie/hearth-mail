@@ -93,6 +93,14 @@ pub const GMAIL_LARGE_SEND_TIMEOUT: Duration = Duration::from_secs(120);
 pub const SENT_BACKFILL_MAX_THREADS: usize = 500;
 /// Lookback window in days for the one-time Sent backfill (`q=newer_than:30d`).
 pub const SENT_BACKFILL_DAYS: u32 = 30;
+/// Maximum sub-requests bundled per `/batch/gmail/v1` call when requesting `format=full`.
+const FULL_FORMAT_BATCH_MAX_REQUESTS: usize = 3;
+/// Incremental syncs touching at most this many threads fetch `format=full` directly so
+/// newly arrived mail opens immediately; larger catch-ups use `format=metadata`.
+const INCREMENTAL_FULL_FORMAT_THRESHOLD: usize = 3;
+/// Cap on inline retries inside a single batch chunk before yielding to the scheduler
+/// (checkpointed incremental sync resumes from the next chunk after cooldown).
+const MAX_BATCH_INLINE_RETRIES: usize = 3;
 
 /// Fetch detail level for Gmail thread retrieval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -781,8 +789,30 @@ impl GmailProvider {
         account: &Account,
         on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
     ) -> Result<GmailSyncDetails> {
-        let mut details = match account.sync_cursor.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(history_id) => self.sync_incremental(account, history_id, on_batch).await?,
+        let mut noop_checkpoint = |_cursor: &str, _deleted: &[String]| Ok(());
+        self.sync_progressive_with_checkpoint(account, on_batch, &mut noop_checkpoint)
+            .await
+    }
+
+    /// Progressive sync that also invokes `on_checkpoint(history_id, deleted_thread_ids)` after
+    /// each completed chronological slice of incremental history so interrupted catch-up syncs
+    /// resume from the last persisted cursor instead of re-fetching already-synced threads.
+    pub async fn sync_progressive_with_checkpoint(
+        &self,
+        account: &Account,
+        on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
+        on_checkpoint: &mut (dyn FnMut(&str, &[String]) -> Result<()> + Send),
+    ) -> Result<GmailSyncDetails> {
+        let mut details = match account
+            .sync_cursor
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(history_id) => {
+                self.sync_incremental(account, history_id, on_batch, on_checkpoint)
+                    .await?
+            }
             None => self.sync_initial(account, on_batch).await?,
         };
         let remaining = std::mem::take(&mut details.fetched_threads);
@@ -938,13 +968,18 @@ impl GmailProvider {
         account: &Account,
         start_history_id: &str,
         on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
+        on_checkpoint: &mut (dyn FnMut(&str, &[String]) -> Result<()> + Send),
     ) -> Result<GmailSyncDetails> {
-        let mut changed_thread_ids: Vec<String> = Vec::new();
-        let mut changed_seen: HashSet<String> = HashSet::new();
-        let mut deleted_candidate_ids: Vec<String> = Vec::new();
-        let mut deleted_seen: HashSet<String> = HashSet::new();
         let mut latest_history_id: Option<String> = None;
+        let mut last_checkpointed_cursor: Option<String> = Some(start_history_id.to_string());
         let mut page_token: Option<String> = None;
+        let mut page_index = 0usize;
+        let mut deleted_thread_ids = Vec::new();
+        let mut threads_upserted = 0usize;
+        let mut messages_upserted = 0usize;
+        let batch_size = self.config.initial_sync_batch_size.max(1);
+        let mut batch_endpoint_supported = self.config.batch_max_requests > 1;
+        let mut fetched_this_sync: HashSet<String> = HashSet::new();
 
         loop {
             let mut url = self.endpoint_url("/gmail/v1/users/me/history")?;
@@ -983,90 +1018,133 @@ impl GmailProvider {
                 })?;
 
             update_latest_history_id(&mut latest_history_id, history.history_id.as_deref());
+            let next_page_token = history.next_page_token.filter(|t| !t.is_empty());
+            let records = history.history.unwrap_or_default();
 
-            for record in history.history.unwrap_or_default() {
+            // Extract unique thread IDs per chronological history record (preserving record
+            // boundaries so a single historyId is never split across two cursor checkpoints).
+            let mut page_records: Vec<(Option<String>, Vec<String>)> =
+                Vec::with_capacity(records.len());
+            let mut page_unique_ids: HashSet<String> = HashSet::new();
+            for record in records {
                 update_latest_history_id(&mut latest_history_id, record.id.as_deref());
-
+                let mut rec_ids: Vec<String> = Vec::new();
+                let mut rec_seen: HashSet<String> = HashSet::new();
+                let mut push_tid = |tid: String| {
+                    if !fetched_this_sync.contains(&tid) && rec_seen.insert(tid.clone()) {
+                        page_unique_ids.insert(tid.clone());
+                        rec_ids.push(tid);
+                    }
+                };
                 for msg in record.messages.unwrap_or_default() {
                     if let Some(tid) = msg.thread_id {
-                        if changed_seen.insert(tid.clone()) {
-                            changed_thread_ids.push(tid);
-                        }
+                        push_tid(tid);
                     }
                 }
                 for item in record.messages_added.unwrap_or_default() {
                     if let Some(tid) = item.message.thread_id {
-                        if changed_seen.insert(tid.clone()) {
-                            changed_thread_ids.push(tid);
-                        }
+                        push_tid(tid);
                     }
                 }
                 for item in record.labels_added.unwrap_or_default() {
                     if let Some(tid) = item.message.thread_id {
-                        if changed_seen.insert(tid.clone()) {
-                            changed_thread_ids.push(tid);
-                        }
+                        push_tid(tid);
                     }
                 }
                 for item in record.labels_removed.unwrap_or_default() {
                     if let Some(tid) = item.message.thread_id {
-                        if changed_seen.insert(tid.clone()) {
-                            changed_thread_ids.push(tid);
-                        }
+                        push_tid(tid);
                     }
                 }
                 for item in record.messages_deleted.unwrap_or_default() {
                     if let Some(tid) = item.message.thread_id {
-                        if deleted_seen.insert(tid.clone()) {
-                            deleted_candidate_ids.push(tid);
+                        push_tid(tid);
+                    }
+                }
+                page_records.push((record.id, rec_ids));
+            }
+
+            // Use `format=full` only for small single-page incremental updates (e.g. routine
+            // 10s polls); multi-day catch-ups use lean `format=metadata` and hydrate on open.
+            let fetch_format = if page_index == 0
+                && next_page_token.is_none()
+                && page_unique_ids.len() <= INCREMENTAL_FULL_FORMAT_THRESHOLD
+            {
+                GmailFetchFormat::Full
+            } else {
+                GmailFetchFormat::Metadata
+            };
+
+            let mut slice_ids: Vec<String> = Vec::new();
+            let mut slice_cursor: Option<String> = None;
+            let total_records = page_records.len();
+
+            for (idx, (rec_id, rec_ids)) in page_records.into_iter().enumerate() {
+                update_latest_history_id(&mut slice_cursor, rec_id.as_deref());
+                for tid in rec_ids {
+                    if fetched_this_sync.insert(tid.clone()) {
+                        slice_ids.push(tid);
+                    }
+                }
+
+                let is_last = idx + 1 == total_records;
+                if slice_ids.len() < batch_size && !is_last {
+                    continue;
+                }
+
+                let mut slice_deleted = Vec::new();
+                if !slice_ids.is_empty() {
+                    let fetch_res = self
+                        .fetch_threads_chunk_with_not_found(
+                            account,
+                            &slice_ids,
+                            fetch_format,
+                            QuotaPriority::Background,
+                            &mut batch_endpoint_supported,
+                        )
+                        .await;
+                    let (fetched_pairs, not_found_ids) = match fetch_res {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            // Remove unfetched slice IDs so state stays accurate before returning;
+                            // `last_checkpointed_cursor` remains at the previous completed slice.
+                            for tid in &slice_ids {
+                                fetched_this_sync.remove(tid);
+                            }
+                            return Err(err);
                         }
+                    };
+
+                    slice_deleted = not_found_ids;
+                    deleted_thread_ids.extend(slice_deleted.iter().cloned());
+
+                    let mut batch = Vec::with_capacity(fetched_pairs.len());
+                    for (fetched, hist) in fetched_pairs {
+                        update_latest_history_id(&mut latest_history_id, hist.as_deref());
+                        messages_upserted += fetched.messages.len();
+                        threads_upserted += 1;
+                        batch.push(fetched);
+                    }
+                    if !batch.is_empty() {
+                        on_batch(batch)?;
+                    }
+                    slice_ids.clear();
+                }
+
+                if let Some(cursor) = slice_cursor.as_deref() {
+                    let before = last_checkpointed_cursor.clone();
+                    update_latest_history_id(&mut last_checkpointed_cursor, Some(cursor));
+                    if last_checkpointed_cursor != before || !slice_deleted.is_empty() {
+                        let effective = last_checkpointed_cursor.as_deref().unwrap_or(cursor);
+                        on_checkpoint(effective, &slice_deleted)?;
                     }
                 }
             }
 
-            page_token = history.next_page_token.filter(|t| !t.is_empty());
+            page_token = next_page_token;
+            page_index += 1;
             if page_token.is_none() {
                 break;
-            }
-        }
-
-        let mut deleted_thread_ids = Vec::new();
-        let mut threads_upserted = 0usize;
-        let mut messages_upserted = 0usize;
-        let batch_size = self.config.initial_sync_batch_size.max(1);
-        let mut batch_endpoint_supported = self.config.batch_max_requests > 1;
-
-        // Combine changed threads and deleted candidates (deduplicated) so incremental sync
-        // streams progressively via `on_batch` and stays within the per-account quota budget.
-        let mut all_ids = changed_thread_ids;
-        for tid in deleted_candidate_ids {
-            if !changed_seen.contains(&tid) {
-                all_ids.push(tid);
-            }
-        }
-
-        for chunk in all_ids.chunks(batch_size) {
-            let (fetched_pairs, not_found_ids) = self
-                .fetch_threads_chunk_with_not_found(
-                    account,
-                    chunk,
-                    GmailFetchFormat::Full,
-                    QuotaPriority::Background,
-                    &mut batch_endpoint_supported,
-                )
-                .await?;
-
-            deleted_thread_ids.extend(not_found_ids);
-
-            let mut batch = Vec::with_capacity(fetched_pairs.len());
-            for (fetched, hist) in fetched_pairs {
-                update_latest_history_id(&mut latest_history_id, hist.as_deref());
-                messages_upserted += fetched.messages.len();
-                threads_upserted += 1;
-                batch.push(fetched);
-            }
-            if !batch.is_empty() {
-                on_batch(batch)?;
             }
         }
 
@@ -1197,10 +1275,24 @@ impl GmailProvider {
         account: &Account,
         on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
     ) -> Result<GmailSentBackfillResult> {
-        self.backfill_sent_threads_progressive_with_limits(
+        let empty_skip = HashSet::new();
+        self.backfill_sent_threads_progressive_skipping(account, &empty_skip, on_batch)
+            .await
+    }
+
+    /// Same as [`Self::backfill_sent_threads_progressive`], skipping any provider thread IDs
+    /// already cached locally so an interrupted backfill does not re-fetch completed threads.
+    pub async fn backfill_sent_threads_progressive_skipping(
+        &self,
+        account: &Account,
+        skip_provider_thread_ids: &HashSet<String>,
+        on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
+    ) -> Result<GmailSentBackfillResult> {
+        self.backfill_sent_threads_progressive_with_limits_and_skip(
             account,
             SENT_BACKFILL_DAYS,
             SENT_BACKFILL_MAX_THREADS,
+            skip_provider_thread_ids,
             on_batch,
         )
         .await
@@ -1213,6 +1305,25 @@ impl GmailProvider {
         account: &Account,
         days: u32,
         max_threads: usize,
+        on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
+    ) -> Result<GmailSentBackfillResult> {
+        let empty_skip = HashSet::new();
+        self.backfill_sent_threads_progressive_with_limits_and_skip(
+            account,
+            days,
+            max_threads,
+            &empty_skip,
+            on_batch,
+        )
+        .await
+    }
+
+    async fn backfill_sent_threads_progressive_with_limits_and_skip(
+        &self,
+        account: &Account,
+        days: u32,
+        max_threads: usize,
+        skip_provider_thread_ids: &HashSet<String>,
         on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
     ) -> Result<GmailSentBackfillResult> {
         if max_threads == 0 {
@@ -1269,7 +1380,9 @@ impl GmailProvider {
             })?;
 
             for summary in list.threads.unwrap_or_default() {
-                if seen_ids.insert(summary.id.clone()) {
+                if seen_ids.insert(summary.id.clone())
+                    && !skip_provider_thread_ids.contains(&summary.id)
+                {
                     thread_ids.push(summary.id);
                     if thread_ids.len() >= max_threads {
                         break;
@@ -1525,17 +1638,43 @@ impl GmailProvider {
             return Ok((Vec::new(), Vec::new()));
         }
 
-        let max_batch = self
+        let format_cap = match format {
+            GmailFetchFormat::Full => FULL_FORMAT_BATCH_MAX_REQUESTS,
+            GmailFetchFormat::Metadata => GMAIL_BATCH_HARD_LIMIT,
+        };
+        let configured_max_batch = self
             .config
             .batch_max_requests
-            .min(GMAIL_BATCH_HARD_LIMIT);
+            .min(GMAIL_BATCH_HARD_LIMIT)
+            .min(format_cap);
 
-        if *batch_endpoint_supported && max_batch > 1 && thread_ids.len() > 1 {
+        if *batch_endpoint_supported && configured_max_batch > 1 && thread_ids.len() > 1 {
             let mut all_fetched = Vec::with_capacity(thread_ids.len());
             let mut all_not_found = Vec::new();
-            let mut fallback_from: Option<usize> = None;
+            let mut cursor = 0usize;
 
-            for (offset, sub_chunk) in thread_ids.chunks(max_batch).enumerate() {
+            while cursor < thread_ids.len() {
+                let remaining = thread_ids.len() - cursor;
+                let effective_batch = self
+                    .quota
+                    .effective_batch_size(&account.id, configured_max_batch)
+                    .min(remaining)
+                    .max(1);
+                if effective_batch == 1 {
+                    let (fetched, not_found) = self
+                        .fetch_threads_individually(
+                            account,
+                            &thread_ids[cursor..cursor + 1],
+                            format,
+                            priority,
+                        )
+                        .await?;
+                    all_fetched.extend(fetched);
+                    all_not_found.extend(not_found);
+                    cursor += 1;
+                    continue;
+                }
+                let sub_chunk = &thread_ids[cursor..cursor + effective_batch];
                 match self
                     .fetch_threads_via_batch(account, sub_chunk, format, priority)
                     .await
@@ -1543,22 +1682,24 @@ impl GmailProvider {
                     Ok(Some((fetched, not_found))) => {
                         all_fetched.extend(fetched);
                         all_not_found.extend(not_found);
+                        cursor += effective_batch;
                     }
                     Ok(None) => {
                         *batch_endpoint_supported = false;
-                        fallback_from = Some(offset * max_batch);
+                        let (fetched, not_found) = self
+                            .fetch_threads_individually(
+                                account,
+                                &thread_ids[cursor..],
+                                format,
+                                priority,
+                            )
+                            .await?;
+                        all_fetched.extend(fetched);
+                        all_not_found.extend(not_found);
                         break;
                     }
                     Err(err) => return Err(err),
                 }
-            }
-
-            if let Some(start_idx) = fallback_from {
-                let (fetched, not_found) = self
-                    .fetch_threads_individually(account, &thread_ids[start_idx..], format, priority)
-                    .await?;
-                all_fetched.extend(fetched);
-                all_not_found.extend(not_found);
             }
 
             return Ok((all_fetched, all_not_found));
@@ -1568,9 +1709,9 @@ impl GmailProvider {
             .await
     }
 
-    /// Executes a `POST /batch/gmail/v1` multipart request for `thread_ids`, charging the
+    /// Executes `POST /batch/gmail/v1` multipart requests for `thread_ids`, charging the
     /// exact combined Gmail unit cost (`10 * len`) and retrying ONLY per-part 429/403-quota
-    /// failures with jittered backoff.
+    /// failures with AIMD-shrunk batch slices and jittered backoff.
     ///
     /// Returns `Ok(None)` when the server returns HTTP 404/405 for `/batch/gmail/v1` so callers
     /// can fall back transparently to individual `threads.get` calls.
@@ -1583,7 +1724,9 @@ impl GmailProvider {
     ) -> Result<Option<(Vec<(FetchedThread, Option<String>)>, Vec<String>)>> {
         let normalized_ids: Vec<String> = thread_ids
             .iter()
-            .map(|id| validate_gmail_id(strip_account_prefix(&account.id, id)).map(ToString::to_string))
+            .map(|id| {
+                validate_gmail_id(strip_account_prefix(&account.id, id)).map(ToString::to_string)
+            })
             .collect::<Result<Vec<_>>>()?;
 
         enum BatchItemOutcome {
@@ -1595,11 +1738,27 @@ impl GmailProvider {
             (0..normalized_ids.len()).map(|_| None).collect();
         let mut pending: Vec<usize> = (0..normalized_ids.len()).collect();
         let mut batch_attempt = 0usize;
+        let max_batch_retries = self
+            .config
+            .rate_limit_max_retries
+            .min(MAX_BATCH_INLINE_RETRIES);
         let mut refreshed_inner_401 = false;
         let url = self.endpoint_url("/batch/gmail/v1")?;
 
         while !pending.is_empty() {
-            let sub_requests: Vec<BatchSubRequest> = pending
+            let format_cap = match format {
+                GmailFetchFormat::Full => FULL_FORMAT_BATCH_MAX_REQUESTS,
+                GmailFetchFormat::Metadata => normalized_ids.len().max(1),
+            };
+            let take = self
+                .quota
+                .effective_batch_size(&account.id, normalized_ids.len().min(format_cap))
+                .min(pending.len())
+                .max(1);
+            let active: Vec<usize> = pending[..take].to_vec();
+            let rest: Vec<usize> = pending[take..].to_vec();
+
+            let sub_requests: Vec<BatchSubRequest> = active
                 .iter()
                 .map(|&idx| BatchSubRequest {
                     content_id: format!("item-{idx}"),
@@ -1609,7 +1768,7 @@ impl GmailProvider {
                 .collect();
 
             let (req_ct, req_body) = build_multipart_batch_request(&sub_requests);
-            let sub_count = pending.len();
+            let sub_count = active.len();
             let batch_cost = quota_cost::THREADS_GET.saturating_mul(sub_count as u32);
             let resp = self
                 .authed_request_with_initial_attempt(
@@ -1643,8 +1802,8 @@ impl GmailProvider {
                         HearthError::Serialization(format!("invalid Gmail batch response: {e}"))
                     })?;
 
-            let mut by_content_id: HashMap<String, usize> = HashMap::with_capacity(pending.len());
-            for &idx in &pending {
+            let mut by_content_id: HashMap<String, usize> = HashMap::with_capacity(active.len());
+            for &idx in &active {
                 by_content_id.insert(format!("item-{idx}"), idx);
             }
 
@@ -1659,7 +1818,7 @@ impl GmailProvider {
                     .content_id
                     .as_deref()
                     .and_then(|cid| by_content_id.get(cid).copied())
-                    .or_else(|| pending.get(pos).copied());
+                    .or_else(|| active.get(pos).copied());
                 let Some(idx) = idx else {
                     continue;
                 };
@@ -1696,6 +1855,7 @@ impl GmailProvider {
                     refreshed_inner_401 = true;
                     let mut next_pending = unauthorized_indices;
                     next_pending.extend(rate_limited_indices);
+                    next_pending.extend(rest);
                     pending = next_pending;
                     continue;
                 }
@@ -1711,17 +1871,21 @@ impl GmailProvider {
                     batch_attempt,
                     max_retry_after,
                 );
-                self.quota.record_rate_limit(&account.id, backoff);
+                self.quota
+                    .record_batch_rate_limit(&account.id, backoff, sub_count);
 
                 // Record partial-batch throttling explicitly in What Left My Mac since the
                 // outer HTTP batch wrapper returned 200 OK while inner sub-items hit 403/429.
+                let reason_suffix = extract_gmail_error_reason(&sample_rate_limit_body)
+                    .map(|r| format!(" [{r}]"))
+                    .unwrap_or_default();
                 let throttle_msg = match max_retry_after {
                     Some(secs) => format!(
-                        "HTTP {sample_rate_limit_status} (rate limited; {} of {sub_count} batch items throttled, Retry-After {secs}s)",
+                        "HTTP {sample_rate_limit_status} (rate limited{reason_suffix}; {} of {sub_count} batch items throttled, Retry-After {secs}s)",
                         rate_limited_indices.len()
                     ),
                     None => format!(
-                        "HTTP {sample_rate_limit_status} (rate limited; {} of {sub_count} batch items throttled)",
+                        "HTTP {sample_rate_limit_status} (rate limited{reason_suffix}; {} of {sub_count} batch items throttled)",
                         rate_limited_indices.len()
                     ),
                 };
@@ -1744,14 +1908,14 @@ impl GmailProvider {
                     created_at: Utc::now(),
                 });
 
-                if batch_attempt < self.config.rate_limit_max_retries
-                    && backoff <= Duration::from_secs(64)
-                {
+                if batch_attempt < max_batch_retries && backoff <= Duration::from_secs(64) {
                     batch_attempt += 1;
                     if !backoff.is_zero() {
                         self.quota.clock().sleep(backoff).await;
                     }
-                    pending = rate_limited_indices;
+                    let mut next_pending = rate_limited_indices;
+                    next_pending.extend(rest);
+                    pending = next_pending;
                     continue;
                 }
                 let retry_secs = ceil_duration_secs(backoff)
@@ -1764,7 +1928,8 @@ impl GmailProvider {
                 ));
             }
 
-            break;
+            self.quota.record_success(&account.id);
+            pending = rest;
         }
 
         let mut fetched = Vec::with_capacity(normalized_ids.len());
@@ -2025,6 +2190,12 @@ impl GmailProvider {
                     .max(resp.retry_after_secs.unwrap_or(1))
                     .max(1);
                 return Err(self.rate_limit_error(resp.status, &resp.body, retry_secs));
+            }
+
+            if ((200..300).contains(&resp.status) || resp.status == 404)
+                && !url_str.contains("/batch/gmail/v1")
+            {
+                self.quota.record_success(&account.id);
             }
 
             return Ok(resp);
@@ -2724,6 +2895,35 @@ fn ceil_duration_secs(d: Duration) -> u64 {
     } else {
         secs
     }
+}
+
+/// Extracts a sanitized, short ASCII machine-readable Gmail error reason code (e.g.
+/// `userRateLimitExceeded`, `rateLimitExceeded`, `tooManyConcurrentRequests`) for safe
+/// logging in What Left My Mac without exposing raw message text or user data.
+pub(crate) fn extract_gmail_error_reason(body: &[u8]) -> Option<String> {
+    if let Ok(env) = serde_json::from_slice::<GmailApiErrorEnvelope>(body) {
+        if let Some(reasons) = env.error.errors {
+            for item in reasons {
+                if let Some(reason) = item.reason {
+                    let trimmed = reason.trim();
+                    if !trimmed.is_empty()
+                        && trimmed.len() <= 64
+                        && trimmed
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(msg) = env.error.message {
+            if msg.to_ascii_lowercase().contains("too many concurrent requests") {
+                return Some("tooManyConcurrentRequests".to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Returns true when Gmail rejected the request due to a transient per-user or per-minute

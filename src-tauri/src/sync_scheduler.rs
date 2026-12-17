@@ -384,7 +384,11 @@ async fn run_sync_for_all(state: &AppState, sink: Arc<dyn HearthEventSink>) {
             // Spawn one-time 30-day Sent backfill in the background for accounts not yet
             // backfilled (e.g. newly connected accounts or prior transient failure) without
             // blocking Inbox sync.
-            if !state.demo_mode && !state.db.is_sent_backfill_done(&account.id).unwrap_or(true) {
+            if !state.demo_mode
+                && sync_outcome.is_ok()
+                && !should_skip_background_sync(state, &account)
+                && !state.db.is_sent_backfill_done(&account.id).unwrap_or(true)
+            {
                 let bg_state = state.clone();
                 let bg_sink = Arc::clone(&sink);
                 let bg_account = account.clone();
