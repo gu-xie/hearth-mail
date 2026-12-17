@@ -851,7 +851,7 @@
   touch-action: none;
 }
 
-.cal-event.is-draggable:active {
+.cal-event.is-draggable:not(.is-resizing):active {
   cursor: grabbing;
   transform: scale(0.985);
 }
@@ -899,6 +899,8 @@
 .cal-event.is-resizing,
 .cal-share-slot.is-resizing {
   z-index: 25;
+  transform: none;
+  cursor: ns-resize;
   box-shadow: var(--specular-top), var(--shadow-popover);
 }
 

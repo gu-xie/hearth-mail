@@ -1518,4 +1518,215 @@ describe("CalendarWorkspace UI", () => {
     expect(inspector).toBeTruthy();
     expect(inspector.classList.contains("is-anchored")).toBe(false);
   });
+
+  it("keeps start_at < end_at when nudging off-grid events during resize", async () => {
+    const api = createStubApi();
+    const earlyEvent: CalendarEvent = {
+      ...SAMPLE_EVENTS[0],
+      id: "ev-early",
+      title: "Early Check-in",
+      start_at: localIso(0, 6, 0),
+      end_at: localIso(0, 6, 30),
+    };
+    const lateEvent: CalendarEvent = {
+      ...SAMPLE_EVENTS[0],
+      id: "ev-late",
+      title: "Late Check-in",
+      start_at: localIso(0, 22, 30),
+      end_at: localIso(0, 23, 0),
+    };
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={[earlyEvent, lateEvent]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    const dayCols = container.querySelector(".cal-day-columns") as HTMLElement;
+    vi.spyOn(dayCols, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 100,
+      right: 700,
+      bottom: 910,
+      width: 700,
+      height: 810,
+      x: 0,
+      y: 100,
+      toJSON: () => {},
+    });
+
+    // Small 3px nudge (deltaMin = 0) on early event top handle should not invert to 07:00-06:30
+    const earlyTop = container.querySelector(
+      '[data-testid="cal-resize-top-ev-early"]',
+    ) as HTMLElement;
+    await act(async () => {
+      earlyTop.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 40, clientY: 100, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { button: 0, clientX: 40, clientY: 103, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { button: 0, clientX: 40, clientY: 103, bubbles: true }),
+      );
+    });
+    expect(api.updateEvent).not.toHaveBeenCalled();
+
+    // Dragging early event top handle down 60px still clamps to at least 15-min duration (06:15-06:30)
+    await act(async () => {
+      earlyTop.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 40, clientY: 100, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { button: 0, clientX: 40, clientY: 160, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { button: 0, clientX: 40, clientY: 160, bubbles: true }),
+      );
+    });
+    expect(api.updateEvent).toHaveBeenCalledTimes(1);
+    const earlyCall = (api.updateEvent as ReturnType<typeof vi.fn>).mock
+      .calls[0][0] as UpdateCalendarEventRequest;
+    expect(Date.parse(earlyCall.end_at!) - Date.parse(earlyCall.start_at!)).toBe(15 * 60_000);
+    expect(Date.parse(earlyCall.start_at!)).toBe(Date.parse(earlyEvent.start_at) + 15 * 60_000);
+
+    // Small 3px nudge on late event bottom handle should not invert to 22:30-22:00
+    const lateBottom = container.querySelector(
+      '[data-testid="cal-resize-bottom-ev-late"]',
+    ) as HTMLElement;
+    await act(async () => {
+      lateBottom.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 40, clientY: 900, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { button: 0, clientX: 40, clientY: 903, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { button: 0, clientX: 40, clientY: 903, bubbles: true }),
+      );
+    });
+    expect(api.updateEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels active Share Times drag when exiting via 's' and suppresses click after delayed Escape release", async () => {
+    const api = createStubApi();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={[]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    const shareBtn = container.querySelector(
+      '[data-testid="cal-share-times-btn"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      shareBtn.click();
+    });
+
+    const dayCols = container.querySelector(".cal-day-columns") as HTMLElement;
+    vi.spyOn(dayCols, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 100,
+      right: 700,
+      bottom: 910,
+      width: 700,
+      height: 810,
+      x: 0,
+      y: 100,
+      toJSON: () => {},
+    });
+
+    // 1. Escape cancel while dragging to create, followed by a macrotask delay before pointerup + click
+    const firstSlot = container.querySelector(".cal-hour-slot") as HTMLElement;
+    await act(async () => {
+      firstSlot.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 40, clientY: 208, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { button: 0, clientX: 40, clientY: 316, bubbles: true }),
+      );
+    });
+    expect(container.querySelector('[data-testid="cal-share-preview"]')).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="cal-share-preview"]')).toBeNull();
+    // Simulate user holding mouse button past a macrotask tick before releasing
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { button: 0, clientX: 40, clientY: 316, bubbles: true }),
+      );
+      firstSlot.click();
+    });
+    expect(container.querySelectorAll('[data-testid="cal-share-slot"]').length).toBe(0);
+
+    // 2. Pressing 's' mid-drag exits Share Times, clears cursor/dragging class, and does not commit slot on release
+    await act(async () => {
+      firstSlot.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 40, clientY: 208, bubbles: true }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { button: 0, clientX: 40, clientY: 316, bubbles: true }),
+      );
+    });
+    expect(dayCols.classList.contains("is-dragging-active")).toBe(true);
+    expect(document.body.style.cursor).toBe("crosshair");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true }));
+    });
+    expect(dayCols.classList.contains("is-dragging-active")).toBe(false);
+    expect(document.body.style.cursor).toBe("");
+    await act(async () => {
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { button: 0, clientX: 40, clientY: 316, bubbles: true }),
+      );
+    });
+    // Re-enter Share Times to verify no slot was committed
+    await act(async () => {
+      shareBtn.click();
+    });
+    expect(container.querySelectorAll('[data-testid="cal-share-slot"]').length).toBe(0);
+  });
 });

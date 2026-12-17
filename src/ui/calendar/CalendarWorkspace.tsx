@@ -152,8 +152,6 @@ interface EventResizeState {
   edge: "top" | "bottom";
   masterStartMs: number;
   masterEndMs: number;
-  origStartMs: number;
-  origEndMs: number;
   origStartMinutes: number;
   origEndMinutes: number;
   pointerId: number;
@@ -184,7 +182,6 @@ interface InspectorAnchorRect {
   left: number;
   top: number;
   right: number;
-  bottom: number;
 }
 
 interface CalendarUndoAction {
@@ -299,7 +296,7 @@ export function CalendarWorkspace({
   const inspectorRef = useRef<HTMLElement | null>(null);
   const [customHourHeightPx, setCustomHourHeightPx] = useState<number | null>(() => {
     try {
-      const raw = localStorage.getItem(HOUR_HEIGHT_STORAGE_KEY);
+      const raw = localStorage.getItem(HOUR_HEIGHT_STORAGE_KEY)?.trim();
       if (!raw) return null;
       const n = Number(raw);
       return Number.isFinite(n)
@@ -315,6 +312,7 @@ export function CalendarWorkspace({
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const dayColumnsRef = useRef<HTMLDivElement | null>(null);
   const suppressNextEventClickRef = useRef(false);
+  const suppressClickCleanupRef = useRef<(() => void) | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     event: CalendarEvent;
     x: number;
@@ -400,11 +398,71 @@ export function CalendarWorkspace({
     });
   }, [events]);
 
+  const armSuppressNextClick = useCallback((waitForPointerUp = false) => {
+    suppressClickCleanupRef.current?.();
+    suppressClickCleanupRef.current = null;
+    suppressNextEventClickRef.current = true;
+    const scheduleClear = () => {
+      const tid = window.setTimeout(() => {
+        suppressNextEventClickRef.current = false;
+        suppressClickCleanupRef.current = null;
+      }, 0);
+      suppressClickCleanupRef.current = () => {
+        window.clearTimeout(tid);
+      };
+    };
+    if (!waitForPointerUp) {
+      scheduleClear();
+      return;
+    }
+    const onRelease = () => {
+      window.removeEventListener("pointerup", onRelease, true);
+      window.removeEventListener("pointercancel", onRelease, true);
+      scheduleClear();
+    };
+    window.addEventListener("pointerup", onRelease, true);
+    window.addEventListener("pointercancel", onRelease, true);
+    suppressClickCleanupRef.current = () => {
+      window.removeEventListener("pointerup", onRelease, true);
+      window.removeEventListener("pointercancel", onRelease, true);
+    };
+  }, []);
+
+  const cancelActiveGesture = useCallback(
+    (waitForPointerUp = false) => {
+      const hadStarted = Boolean(
+        dragStateRef.current?.started ||
+          resizeStateRef.current?.started ||
+          shareDragStateRef.current?.started,
+      );
+      if (dragCleanupRef.current) {
+        dragCleanupRef.current();
+        dragCleanupRef.current = null;
+      }
+      dragStateRef.current = null;
+      resizeStateRef.current = null;
+      shareDragStateRef.current = null;
+      setDragState(null);
+      setResizeState(null);
+      setShareDragState(null);
+      if (hadStarted && waitForPointerUp) {
+        armSuppressNextClick(true);
+      } else {
+        suppressClickCleanupRef.current?.();
+        suppressClickCleanupRef.current = null;
+        suppressNextEventClickRef.current = false;
+      }
+    },
+    [armSuppressNextClick],
+  );
+
   useEffect(() => {
     return () => {
       if (dropAnimTimerRef.current) window.clearTimeout(dropAnimTimerRef.current);
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
+      suppressClickCleanupRef.current?.();
+      suppressClickCleanupRef.current = null;
     };
   }, []);
 
@@ -533,6 +591,8 @@ export function CalendarWorkspace({
     if (appliedFocusEventIdRef.current === initialFocusEventId) {
       return;
     }
+    setInspectorAnchor(null);
+    setInspectorPos(null);
     setSelectedEventId(initialFocusEventId);
     setInspectorOpen(true);
     const target = events.find((e) => e.id === initialFocusEventId);
@@ -729,7 +789,7 @@ export function CalendarWorkspace({
       const rect = el.getBoundingClientRect();
       const pointerOffsetY = e.clientY - rect.top;
       const totalPrevHeight = prev * (GRID_END_HOUR - GRID_START_HOUR);
-      if (totalPrevHeight > 0) {
+      if (!pendingScrollAnchorRef.current && totalPrevHeight > 0) {
         pendingScrollAnchorRef.current = {
           pointerOffsetY,
           gridRatioY: (el.scrollTop + pointerOffsetY) / totalPrevHeight,
@@ -746,6 +806,15 @@ export function CalendarWorkspace({
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
   }, [isTimeGrid]);
+
+  // Cancel incompatible active pointer gestures when leaving Share Times or the time grid.
+  useEffect(() => {
+    const hasShare = Boolean(shareDragStateRef.current);
+    const hasEventGesture = Boolean(dragStateRef.current || resizeStateRef.current);
+    if ((hasShare && (!shareMode || !isTimeGrid)) || (hasEventGesture && (shareMode || !isTimeGrid))) {
+      cancelActiveGesture(true);
+    }
+  }, [shareMode, isTimeGrid, cancelActiveGesture]);
 
   const handleResetZoom = useCallback(() => {
     pendingScrollAnchorRef.current = null;
@@ -808,6 +877,8 @@ export function CalendarWorkspace({
       });
       setQuickAddOpen(false);
       setQuickAddInput("");
+      setInspectorAnchor(null);
+      setInspectorPos(null);
       setSelectedEventId(created.id);
       setInspectorOpen(true);
       onEventsChanged?.();
@@ -899,7 +970,6 @@ export function CalendarWorkspace({
       left: elRect.left - stageRect.left,
       top: elRect.top - stageRect.top,
       right: elRect.right - stageRect.left,
-      bottom: elRect.bottom - stageRect.top,
     };
   }, []);
 
@@ -1082,6 +1152,8 @@ export function CalendarWorkspace({
         });
         setDraftEvent(null);
         setPendingCreatedEvents((prev) => [...prev.filter((e) => e.id !== created.id), created]);
+        setInspectorAnchor(null);
+        setInspectorPos(null);
         setSelectedEventId(created.id);
         setInspectorOpen(true);
         onEventsChanged?.();
@@ -1337,21 +1409,13 @@ export function CalendarWorkspace({
         targetDayIndex: dayIndex,
         targetStartMinutes: origStartMinutes,
       };
-      if (dragCleanupRef.current) {
-        dragCleanupRef.current();
-        dragStateRef.current = null;
-        resizeStateRef.current = null;
-        shareDragStateRef.current = null;
-        setDragState(null);
-        setResizeState(null);
-        setShareDragState(null);
-      }
+      cancelActiveGesture(false);
       dragStateRef.current = initial;
 
       const cleanup = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("pointercancel", onPointerCancel);
         window.removeEventListener("keydown", onKeyDown, true);
         document.body.style.cursor = "";
         if (dragCleanupRef.current === cleanup) {
@@ -1403,25 +1467,24 @@ export function CalendarWorkspace({
         setDragState(updated);
       };
 
-      const onCancel = () => {
+      const onCancel = (waitForPointerUp = false) => {
         const wasStarted = Boolean(dragStateRef.current?.started);
         dragStateRef.current = null;
         setDragState(null);
         cleanup();
         if (wasStarted) {
-          suppressNextEventClickRef.current = true;
-          window.setTimeout(() => {
-            suppressNextEventClickRef.current = false;
-          }, 0);
+          armSuppressNextClick(waitForPointerUp);
         }
       };
+
+      const onPointerCancel = () => onCancel(false);
 
       const onKeyDown = (ev: KeyboardEvent) => {
         if (ev.key === "Escape" && dragStateRef.current?.started) {
           ev.preventDefault();
           ev.stopPropagation();
           ev.stopImmediatePropagation();
-          onCancel();
+          onCancel(true);
         }
       };
 
@@ -1433,10 +1496,7 @@ export function CalendarWorkspace({
         setDragState(null);
         if (!cur.started) return;
 
-        suppressNextEventClickRef.current = true;
-        window.setTimeout(() => {
-          suppressNextEventClickRef.current = false;
-        }, 0);
+        armSuppressNextClick(false);
 
         const targetDay = visibleDays[cur.targetDayIndex];
         if (!targetDay) return;
@@ -1563,7 +1623,7 @@ export function CalendarWorkspace({
 
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("pointercancel", onPointerCancel);
       window.addEventListener("keydown", onKeyDown, true);
     },
     [
@@ -1576,6 +1636,8 @@ export function CalendarWorkspace({
       showToast,
       formatErrorMessage,
       selectedEventId,
+      armSuppressNextClick,
+      cancelActiveGesture,
     ],
   );
 
@@ -1603,23 +1665,13 @@ export function CalendarWorkspace({
       const origEndMinutes = origStartMinutes + durationMinutes;
       const startRectTop = dayColumnsRef.current?.getBoundingClientRect().top ?? 0;
 
-      if (dragCleanupRef.current) {
-        dragCleanupRef.current();
-        dragStateRef.current = null;
-        resizeStateRef.current = null;
-        shareDragStateRef.current = null;
-        setDragState(null);
-        setResizeState(null);
-        setShareDragState(null);
-      }
+      cancelActiveGesture(false);
 
       const initial: EventResizeState = {
         event: occurrence,
         edge,
         masterStartMs: new Date(master.start_at).getTime(),
         masterEndMs: new Date(master.end_at).getTime(),
-        origStartMs: origStart.getTime(),
-        origEndMs: origEnd.getTime(),
         origStartMinutes,
         origEndMinutes,
         pointerId: e.pointerId,
@@ -1634,7 +1686,7 @@ export function CalendarWorkspace({
       const cleanup = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("pointercancel", onPointerCancel);
         window.removeEventListener("keydown", onKeyDown, true);
         document.body.style.cursor = "";
         if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
@@ -1656,17 +1708,19 @@ export function CalendarWorkspace({
           Math.round(((deltaY / hourHeightRef.current) * 60) / SNAP_MINUTES) * SNAP_MINUTES;
         const minMin = GRID_START_HOUR * 60;
         const maxMin = GRID_END_HOUR * 60;
+        const lower = Math.min(minMin, cur.origStartMinutes);
+        const upper = Math.max(maxMin, cur.origEndMinutes);
         let nextStartMinutes = cur.origStartMinutes;
         let nextEndMinutes = cur.origEndMinutes;
         if (cur.edge === "top") {
-          nextStartMinutes = Math.max(
-            minMin,
-            Math.min(cur.origEndMinutes - SNAP_MINUTES, cur.origStartMinutes + deltaMin),
+          nextStartMinutes = Math.min(
+            cur.origEndMinutes - SNAP_MINUTES,
+            Math.max(lower, cur.origStartMinutes + deltaMin),
           );
         } else {
-          nextEndMinutes = Math.min(
-            maxMin,
-            Math.max(cur.origStartMinutes + SNAP_MINUTES, cur.origEndMinutes + deltaMin),
+          nextEndMinutes = Math.max(
+            cur.origStartMinutes + SNAP_MINUTES,
+            Math.min(upper, cur.origEndMinutes + deltaMin),
           );
         }
         const updated: EventResizeState = {
@@ -1679,25 +1733,24 @@ export function CalendarWorkspace({
         setResizeState(updated);
       };
 
-      const onCancel = () => {
+      const onCancel = (waitForPointerUp = false) => {
         const wasStarted = Boolean(resizeStateRef.current?.started);
         resizeStateRef.current = null;
         setResizeState(null);
         cleanup();
         if (wasStarted) {
-          suppressNextEventClickRef.current = true;
-          window.setTimeout(() => {
-            suppressNextEventClickRef.current = false;
-          }, 0);
+          armSuppressNextClick(waitForPointerUp);
         }
       };
+
+      const onPointerCancel = () => onCancel(false);
 
       const onKeyDown = (ev: KeyboardEvent) => {
         if (ev.key === "Escape" && resizeStateRef.current?.started) {
           ev.preventDefault();
           ev.stopPropagation();
           ev.stopImmediatePropagation();
-          onCancel();
+          onCancel(true);
         }
       };
 
@@ -1709,10 +1762,7 @@ export function CalendarWorkspace({
         setResizeState(null);
         if (!cur.started) return;
 
-        suppressNextEventClickRef.current = true;
-        window.setTimeout(() => {
-          suppressNextEventClickRef.current = false;
-        }, 0);
+        armSuppressNextClick(false);
 
         const startDeltaMs = (cur.nextStartMinutes - cur.origStartMinutes) * 60_000;
         const endDeltaMs = (cur.nextEndMinutes - cur.origEndMinutes) * 60_000;
@@ -1825,10 +1875,19 @@ export function CalendarWorkspace({
 
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("pointercancel", onPointerCancel);
       window.addEventListener("keydown", onKeyDown, true);
     },
-    [shareMode, allEvents, api, onEventsChanged, showToast, formatErrorMessage],
+    [
+      shareMode,
+      allEvents,
+      api,
+      onEventsChanged,
+      showToast,
+      formatErrorMessage,
+      armSuppressNextClick,
+      cancelActiveGesture,
+    ],
   );
 
   const startSharePointerGesture = useCallback(
@@ -1867,15 +1926,7 @@ export function CalendarWorkspace({
         origEndMinutes = Math.min(maxMin, anchorMinutes + SNAP_MINUTES);
       }
 
-      if (dragCleanupRef.current) {
-        dragCleanupRef.current();
-        dragStateRef.current = null;
-        resizeStateRef.current = null;
-        shareDragStateRef.current = null;
-        setDragState(null);
-        setResizeState(null);
-        setShareDragState(null);
-      }
+      cancelActiveGesture(false);
 
       const initial: ShareDragState = {
         mode,
@@ -1897,7 +1948,7 @@ export function CalendarWorkspace({
       const cleanup = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("pointercancel", onPointerCancel);
         window.removeEventListener("keydown", onKeyDown, true);
         document.body.style.cursor = "";
         if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
@@ -1950,25 +2001,24 @@ export function CalendarWorkspace({
         setShareDragState(updated);
       };
 
-      const onCancel = () => {
+      const onCancel = (waitForPointerUp = false) => {
         const wasStarted = Boolean(shareDragStateRef.current?.started);
         shareDragStateRef.current = null;
         setShareDragState(null);
         cleanup();
         if (wasStarted) {
-          suppressNextEventClickRef.current = true;
-          window.setTimeout(() => {
-            suppressNextEventClickRef.current = false;
-          }, 0);
+          armSuppressNextClick(waitForPointerUp);
         }
       };
+
+      const onPointerCancel = () => onCancel(false);
 
       const onKeyDown = (ev: KeyboardEvent) => {
         if (ev.key === "Escape" && shareDragStateRef.current?.started) {
           ev.preventDefault();
           ev.stopPropagation();
           ev.stopImmediatePropagation();
-          onCancel();
+          onCancel(true);
         }
       };
 
@@ -1980,10 +2030,7 @@ export function CalendarWorkspace({
         setShareDragState(null);
         if (!cur.started) return;
 
-        suppressNextEventClickRef.current = true;
-        window.setTimeout(() => {
-          suppressNextEventClickRef.current = false;
-        }, 0);
+        armSuppressNextClick(false);
 
         const nextStart = new Date(
           cur.day.getFullYear(),
@@ -2016,10 +2063,10 @@ export function CalendarWorkspace({
 
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("pointercancel", onPointerCancel);
       window.addEventListener("keydown", onKeyDown, true);
     },
-    [shareMode],
+    [shareMode, armSuppressNextClick, cancelActiveGesture],
   );
 
   const handleStageWheel = useCallback(
@@ -2274,7 +2321,7 @@ export function CalendarWorkspace({
     const popW = pop.offsetWidth || 324;
     const popH = pop.offsetHeight || 360;
     const topbarEl = stage.querySelector<HTMLElement>(".cal-topbar");
-    const topbarH = topbarEl ? topbarEl.offsetHeight : 44;
+    const topbarH = topbarEl?.offsetHeight || 44;
     const gap = 12;
     const margin = 12;
 

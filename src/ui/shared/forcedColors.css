@@ -1880,6 +1880,14 @@
     background: HighlightText !important;
   }
 
+  :root .cal-event:hover .cal-resize-handle::after,
+  :root .cal-event.is-selected .cal-resize-handle::after,
+  :root .cal-event.is-resizing .cal-resize-handle::after,
+  :root .cal-share-slot:hover .cal-resize-handle::after,
+  :root .cal-share-slot.is-resizing .cal-resize-handle::after {
+    opacity: 1 !important;
+  }
+
   :root .cal-now-dot,
   :root .cal-now-bar,
   :root .cal-now-time-pill {
