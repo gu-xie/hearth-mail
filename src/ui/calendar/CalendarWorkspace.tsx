@@ -1447,7 +1447,7 @@ export function CalendarWorkspace({
                               "cal-event",
                               calendarColorClass(cal?.color_preset ?? "cobalt"),
                               isSelected ? "is-selected" : "",
-                              heightPx >= 44 ? "is-multiline" : "",
+                              heightPx >= 50 ? "is-multiline" : "",
                               item.event.self_rsvp === "needs_action" ? "is-needs-rsvp" : "",
                               item.event.self_rsvp === "tentative" || item.event.status === "tentative"
                                 ? "is-tentative"

@@ -34,7 +34,7 @@ Hearth Mail is a desktop email and calendar client built with Tauri 2, Rust, SQL
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/hearth-calendar.png" />
-    <img src="docs/images/hearth-calendar-light.png" alt="Hearth Mail Calendar workspace with Week view, dual timezone gutter, Mini Month, Event Inspector, local Meeting Prep, Private Notes, and Up-Next Join pill" width="960" />
+    <img src="docs/images/hearth-calendar-light.png" alt="Hearth Mail Calendar workspace with Week view, dual timezone gutter, Mini Month, Event Inspector with local Meeting Prep, and Up-Next Join pill" width="960" />
   </picture>
 </p>
 
