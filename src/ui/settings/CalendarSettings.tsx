@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   hearthApi,
   type AppConfig,
@@ -6,12 +6,15 @@ import {
   type CalDavPreset,
   type CalDavSyncResult,
   type CalDavTestResult,
+  type Calendar,
   type CalendarConfig,
   type CalendarDefaultView,
   type CalendarWeekStart,
   type ConnectCalDavRequest,
   type GoogleCalendarAccountStatus,
   type GoogleCalendarSyncResult,
+  type ImportIcsRequest,
+  type ImportIcsResult,
   type TestCalDavRequest,
 } from "../../contracts";
 import { DEFAULT_SECONDARY_TIMEZONES } from "../calendar/calendarState";
@@ -49,11 +52,18 @@ export interface GoogleCalendarSettingsApi {
   ) => Promise<GoogleCalendarSyncResult>;
 }
 
+export interface CalendarIcsSettingsApi {
+  listCalendars: () => Promise<Calendar[]>;
+  importIcsEvents: (req: ImportIcsRequest) => Promise<ImportIcsResult>;
+  exportCalendarIcs: (calendarId: string) => Promise<string>;
+}
+
 export interface CalendarSettingsProps {
   config: AppConfig;
   onChange: (nextConfig: AppConfig) => void;
   googleCalendarApi?: GoogleCalendarSettingsApi;
   caldavApi?: CalendarSettingsApi;
+  icsApi?: CalendarIcsSettingsApi;
   onCalendarsChanged?: () => void;
 }
 
@@ -122,6 +132,12 @@ const TAURI_CALDAV_API: CalendarSettingsApi = {
   syncCaldavCalendars: (...args) => hearthApi.syncCaldavCalendars(...args),
 };
 
+const TAURI_ICS_API: CalendarIcsSettingsApi = {
+  listCalendars: () => hearthApi.listCalendars(),
+  importIcsEvents: (req) => hearthApi.importIcsEvents(req),
+  exportCalendarIcs: (calendarId) => hearthApi.exportCalendarIcs(calendarId),
+};
+
 export function resolveCalendarConfig(config: AppConfig): CalendarConfig {
   const c = config.calendar;
   if (!c) return DEFAULT_CALENDAR_CONFIG;
@@ -144,6 +160,7 @@ export function CalendarSettings({
   onChange,
   googleCalendarApi,
   caldavApi,
+  icsApi,
   onCalendarsChanged,
 }: CalendarSettingsProps) {
   const calCfg = resolveCalendarConfig(config);
@@ -159,6 +176,78 @@ export function CalendarSettings({
   const [gcalConfirmDisconnectId, setGcalConfirmDisconnectId] = useState<
     string | null
   >(null);
+  const icsInputRef = useRef<HTMLInputElement | null>(null);
+  const [icsBusy, setIcsBusy] = useState(false);
+  const [icsStatus, setIcsStatus] = useState<string | null>(null);
+  const [icsError, setIcsError] = useState<string | null>(null);
+  const resolvedIcsApi = icsApi ?? (isTauriRuntime() ? TAURI_ICS_API : null);
+
+  const handleImportIcsFile = useCallback(
+    async (file: File) => {
+      if (!resolvedIcsApi) return;
+      setIcsBusy(true);
+      setIcsStatus(null);
+      setIcsError(null);
+      try {
+        const text = await file.text();
+        const cals = await resolvedIcsApi.listCalendars();
+        const target =
+          cals.find((c) => !c.is_read_only && c.is_primary) ??
+          cals.find((c) => !c.is_read_only);
+        if (!target) {
+          setIcsError("No writable calendar available to import into.");
+          return;
+        }
+        const res = await resolvedIcsApi.importIcsEvents({
+          calendar_id: target.id,
+          ics_content: text,
+        });
+        const count = res.imported.length + res.updated_count;
+        setIcsStatus(`Imported ${count} event${count === 1 ? "" : "s"} from ${file.name}.`);
+        onCalendarsChanged?.();
+      } catch (err) {
+        setIcsError(
+          err instanceof Error ? err.message : `Could not import ${file.name}.`,
+        );
+      } finally {
+        setIcsBusy(false);
+      }
+    },
+    [resolvedIcsApi, onCalendarsChanged],
+  );
+
+  const handleExportPrimaryIcs = useCallback(async () => {
+    if (!resolvedIcsApi) return;
+    setIcsBusy(true);
+    setIcsStatus(null);
+    setIcsError(null);
+    try {
+      const cals = await resolvedIcsApi.listCalendars();
+      const primary = cals.find((c) => c.is_primary) ?? cals[0];
+      if (!primary) {
+        setIcsError("No calendar available to export.");
+        return;
+      }
+      const ics = await resolvedIcsApi.exportCalendarIcs(primary.id);
+      const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      try {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${primary.name.toLowerCase().replace(/\s+/g, "-")}.ics`;
+        a.click();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      setIcsStatus(`Exported "${primary.name}" (.ics · private notes omitted).`);
+    } catch (err) {
+      setIcsError(
+        err instanceof Error ? err.message : "Could not export calendar.",
+      );
+    } finally {
+      setIcsBusy(false);
+    }
+  }, [resolvedIcsApi]);
   const [gcalStatus, setGcalStatus] = useState<string | null>(null);
   const [gcalError, setGcalError] = useState<string | null>(null);
   const [caldavExpanded, setCaldavExpanded] = useState(
@@ -1035,6 +1124,72 @@ export function CalendarSettings({
         </div>
         </div>
       </details>
+
+      <section className="hearth-section" data-testid="calendar-ics-section">
+        <div className="hearth-section-head">
+          <div>
+            <h3 className="hearth-section-title">Import &amp; Export (.ics)</h3>
+            <p className="hearth-section-desc">
+              Import standard RFC 5545 calendar files into your primary calendar or
+              export a local copy. Private Event Notes are always omitted from exports.
+            </p>
+          </div>
+          <div className="hearth-row-actions">
+            <input
+              ref={icsInputRef}
+              type="file"
+              accept=".ics,text/calendar"
+              hidden
+              data-testid="calendar-ics-file-input"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleImportIcsFile(file);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="hearth-btn small"
+              disabled={!resolvedIcsApi || icsBusy}
+              data-testid="calendar-ics-import-btn"
+              onClick={() => icsInputRef.current?.click()}
+            >
+              <Icon name="upload" size={12} />
+              <span>Import .ics</span>
+            </button>
+            <button
+              type="button"
+              className="hearth-btn small"
+              disabled={!resolvedIcsApi || icsBusy}
+              data-testid="calendar-ics-export-btn"
+              onClick={() => void handleExportPrimaryIcs()}
+            >
+              <Icon name="download" size={12} />
+              <span>Export</span>
+            </button>
+          </div>
+        </div>
+        {icsStatus && (
+          <div
+            className="hearth-banner is-ok"
+            role="status"
+            data-testid="calendar-ics-status"
+          >
+            <Icon name="check" size={14} />
+            <span>{icsStatus}</span>
+          </div>
+        )}
+        {icsError && (
+          <div
+            className="hearth-banner is-error"
+            role="alert"
+            data-testid="calendar-ics-error"
+          >
+            <Icon name="warning" size={14} />
+            <span>{icsError}</span>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

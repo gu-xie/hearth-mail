@@ -721,4 +721,153 @@ describe("CalendarWorkspace UI", () => {
       "No visible writable calendar available.",
     );
   });
+
+  it("starts Time Zones and Calendars collapsed, omits sidebar ICS buttons, and persists timezone toggles", async () => {
+    const api = createStubApi();
+    const onSecondaryTimezonesChange = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={[]}
+          calendarConfig={{
+            default_view: "week",
+            week_starts_on: "monday",
+            work_day_start_hour: 9,
+            work_day_end_hour: 18,
+            secondary_timezones: ["pt"],
+            caldav_accounts: [],
+          }}
+          onSecondaryTimezonesChange={onSecondaryTimezonesChange}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    // No Import/Export buttons in the sidebar
+    expect(container.querySelector(".cal-sidebar-ics-row")).toBeNull();
+    expect(container.textContent).not.toContain("Import .ics");
+
+    // Both sections start collapsed
+    const tzToggle = container.querySelector('[data-testid="cal-timezones-toggle"]') as HTMLButtonElement;
+    const calToggle = container.querySelector('[data-testid="cal-calendars-toggle"]') as HTMLButtonElement;
+    expect(tzToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(calToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-testid="cal-sidebar-tz-pt"]')).toBeNull();
+    expect(container.querySelector('[data-testid="calendar-toggle-cal-work"]')).toBeNull();
+
+    // Expand Time Zones and uncheck PT -> emits []
+    await act(async () => {
+      tzToggle.click();
+    });
+    expect(tzToggle.getAttribute("aria-expanded")).toBe("true");
+    const ptBtn = container.querySelector('[data-testid="cal-sidebar-tz-pt"]') as HTMLButtonElement;
+    expect(ptBtn).toBeTruthy();
+    await act(async () => {
+      ptBtn.click();
+    });
+    expect(onSecondaryTimezonesChange).toHaveBeenCalledWith([]);
+
+    // Clicking '+' on Calendars auto-expands the section and shows the inline creator
+    await act(async () => {
+      (container!.querySelector('button[aria-label="New calendar"]') as HTMLButtonElement).click();
+    });
+    expect(calToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector('[data-testid="calendar-toggle-cal-work"]')).toBeTruthy();
+    expect(container.querySelector(".cal-inline-create")).toBeTruthy();
+  });
+
+  it("defaults popup to Coming Up instead of oldest event, shows Today/Needs RSVP/Next 14 Days, and navigates on click", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 17, 9, 0, 0));
+      const api = createStubApi();
+      const oldEvent: CalendarEvent = {
+        ...SAMPLE_EVENTS[1],
+        id: "ev-old-2021",
+        title: "Ancient Event",
+        start_at: "2021-03-01T00:00:00Z",
+        end_at: "2021-03-02T00:00:00Z",
+        is_all_day: true,
+        rrule: null,
+      };
+      const todayEvent: CalendarEvent = {
+        ...SAMPLE_EVENTS[0],
+        id: "ev-today",
+        title: "Morning Sync",
+        start_at: new Date(2026, 11, 17, 11, 0, 0).toISOString(),
+        end_at: new Date(2026, 11, 17, 11, 30, 0).toISOString(),
+        self_rsvp: "needs_action",
+      };
+      const futureEvent: CalendarEvent = {
+        ...SAMPLE_EVENTS[1],
+        id: "ev-next-week",
+        title: "Team Offsite",
+        start_at: new Date(2026, 11, 22, 14, 0, 0).toISOString(),
+        end_at: new Date(2026, 11, 22, 15, 0, 0).toISOString(),
+      };
+
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      await act(async () => {
+        root?.render(
+          <CalendarWorkspace
+            calendars={SAMPLE_CALENDARS}
+            events={[oldEvent, todayEvent, futureEvent]}
+            theme="dark"
+            api={api}
+            onSwitchToMail={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onToggleTheme={vi.fn()}
+            showWindowControls={false}
+          />,
+        );
+      });
+
+      // Starts closed; toggling opens Coming Up (not Ancient Event)
+      expect(container.querySelector('[data-testid="cal-inspector"]')).toBeNull();
+      await act(async () => {
+        (
+          container!.querySelector('button[aria-label="Toggle event inspector"]') as HTMLButtonElement
+        ).click();
+      });
+      const comingUpView = container.querySelector('[data-testid="cal-coming-up-view"]');
+      expect(comingUpView).toBeTruthy();
+      expect(comingUpView?.textContent).toContain("Today");
+      expect(comingUpView?.textContent).toContain("Needs RSVP");
+      expect(comingUpView?.textContent).toContain("Next 14 Days");
+      expect(comingUpView?.textContent).toContain("Morning Sync");
+      expect(comingUpView?.textContent).toContain("Team Offsite");
+      expect(comingUpView?.textContent).not.toContain("Ancient Event");
+
+      // Clicking a Coming Up item opens its details; Back returns to Coming Up
+      await act(async () => {
+        (
+          container!.querySelector('[data-testid="cal-coming-up-item-ev-next-week"]') as HTMLButtonElement
+        ).click();
+      });
+      const titleInput = container.querySelector(".cal-insp-title-input") as HTMLInputElement;
+      expect(titleInput.value).toBe("Team Offsite");
+
+      await act(async () => {
+        (
+          container!.querySelector('button[aria-label="Back to Coming Up"]') as HTMLButtonElement
+        ).click();
+      });
+      expect(container.querySelector('[data-testid="cal-coming-up-view"]')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -102,6 +102,7 @@ export interface CalendarWorkspaceProps {
   initialShareMode?: boolean;
   onConsumeInitialFocus?: () => void;
   calendarConfig?: CalendarConfig;
+  onSecondaryTimezonesChange?: (nextIds: string[]) => void;
   hasGoogleCalendarConnected?: boolean;
   localOnlyMode?: boolean;
   onSyncCaldav?: () => Promise<void> | void;
@@ -135,6 +136,7 @@ export function CalendarWorkspace({
   initialShareMode = false,
   onConsumeInitialFocus,
   calendarConfig,
+  onSecondaryTimezonesChange,
   hasGoogleCalendarConnected = false,
   localOnlyMode = false,
   onSyncCaldav,
@@ -173,14 +175,18 @@ export function CalendarWorkspace({
     dir: 0,
   });
   const [selectedEventId, setSelectedEventId] = useState<string | null>(
-    () => initialFocusEventId ?? events[0]?.id ?? null,
+    () => initialFocusEventId ?? null,
   );
   const [inspectorOpen, setInspectorOpen] = useState(() => Boolean(initialFocusEventId));
+  const [timeZonesOpen, setTimeZonesOpen] = useState(false);
+  const [calendarsOpen, setCalendarsOpen] = useState(false);
   const [enabledSecondaryTzIds, setEnabledSecondaryTzIds] = useState<string[]>(() =>
     calendarConfig?.secondary_timezones ? [...calendarConfig.secondary_timezones] : ["pt"],
   );
 
-  const configuredSecondaryTzKey = calendarConfig?.secondary_timezones?.join(",") ?? "";
+  const configuredSecondaryTzKey = calendarConfig?.secondary_timezones
+    ? calendarConfig.secondary_timezones.join(",")
+    : null;
   useEffect(() => {
     if (calendarConfig?.secondary_timezones) {
       setEnabledSecondaryTzIds([...calendarConfig.secondary_timezones]);
@@ -224,7 +230,6 @@ export function CalendarWorkspace({
     undoAction?: CalendarUndoAction;
   } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const icsInputRef = useRef<HTMLInputElement | null>(null);
 
   const hasWindowsChrome = showWindowControls && isWindowsCustomChromeActive();
   const win = isWindows();
@@ -237,7 +242,11 @@ export function CalendarWorkspace({
     return () => window.clearInterval(timer);
   }, []);
   const now = useMemo(() => new Date(nowMs), [nowMs]);
-  const today = useMemo(() => startOfLocalDay(now), [now]);
+  const todayKey = formatLocalDateKey(now);
+  const today = useMemo(() => {
+    const [y, m, d] = todayKey.split("-").map(Number);
+    return new Date(y, m - 1, d);
+  }, [todayKey]);
   const pendingGChordRef = useRef<number | null>(null);
 
   const showToast = useCallback(
@@ -404,7 +413,6 @@ export function CalendarWorkspace({
 
   const visibleEvents = useMemo(() => {
     const candidates = [
-      today,
       visibleDays[0],
       visibleDays[visibleDays.length - 1],
       miniMatrix[0]?.date,
@@ -412,8 +420,9 @@ export function CalendarWorkspace({
       monthMatrix[0]?.date,
       monthMatrix[monthMatrix.length - 1]?.date,
     ].filter((d): d is Date => Boolean(d));
-    let minMs = today.getTime();
-    let maxMs = today.getTime();
+    if (candidates.length === 0) return [];
+    let minMs = candidates[0].getTime();
+    let maxMs = candidates[0].getTime();
     for (const d of candidates) {
       const t = d.getTime();
       if (t < minMs) minMs = t;
@@ -424,7 +433,12 @@ export function CalendarWorkspace({
       addDays(new Date(minMs), -1),
       addDays(new Date(maxMs), 2),
     );
-  }, [rawVisibleEvents, today, visibleDays, miniMatrix, monthMatrix]);
+  }, [rawVisibleEvents, visibleDays, miniMatrix, monthMatrix]);
+
+  const upcomingWindowEvents = useMemo(
+    () => expandEventsForRange(rawVisibleEvents, addDays(today, -1), addDays(today, 15)),
+    [rawVisibleEvents, today],
+  );
 
   const busyDateKeys = useMemo(() => {
     const set = new Set<string>();
@@ -439,9 +453,46 @@ export function CalendarWorkspace({
   }, [visibleEvents]);
 
   const upNext = useMemo(
-    () => findUpNextEvent(visibleEvents, now.getTime()),
-    [visibleEvents, now],
+    () => findUpNextEvent(upcomingWindowEvents, now.getTime()),
+    [upcomingWindowEvents, now],
   );
+
+  const comingUp = useMemo(() => {
+    const tomorrow = addDays(today, 1);
+    const horizonEnd = addDays(today, 14);
+    const horizonEndKey = formatLocalDateKey(horizonEnd);
+    const tomorrowKey = formatLocalDateKey(tomorrow);
+    const active = upcomingWindowEvents
+      .filter((ev) => {
+        if (ev.status === "cancelled" || ev.self_rsvp === "declined") return false;
+        if (ev.is_all_day) {
+          const startKey = formatUtcDateKey(ev.start_at);
+          if (!startKey) return false;
+          const endKey = formatUtcDateKey(ev.end_at);
+          const isOngoingOrFuture = endKey > startKey ? endKey > todayKey : startKey >= todayKey;
+          return isOngoingOrFuture && startKey <= horizonEndKey;
+        }
+        return (
+          new Date(ev.end_at).getTime() > nowMs &&
+          new Date(ev.start_at).getTime() < addDays(horizonEnd, 1).getTime()
+        );
+      })
+      .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
+
+    const todayList = active.filter((ev) => eventOccursOnLocalDay(ev, today));
+    const needsRsvp = active.filter((ev) => ev.self_rsvp === "needs_action").slice(0, 6);
+    const later = active
+      .filter((ev) => {
+        if (eventOccursOnLocalDay(ev, today)) return false;
+        const key = ev.is_all_day
+          ? formatUtcDateKey(ev.start_at)
+          : formatLocalDateKey(new Date(ev.start_at));
+        return key >= tomorrowKey && key <= horizonEndKey;
+      })
+      .slice(0, 12);
+
+    return { todayList, needsRsvp, later };
+  }, [upcomingWindowEvents, today, todayKey, nowMs]);
 
   const parsedQuickAdd = useMemo(
     () => parseNaturalEventInput(quickAddInput, anchorDate, calendars, allEvents),
@@ -927,39 +978,21 @@ export function CalendarWorkspace({
     ],
   );
 
-  const handleExportPrimaryIcs = useCallback(async () => {
-    const primary = calendars.find((c) => c.is_primary) ?? calendars[0];
-    if (!primary) return;
-    try {
-      const ics = await api.exportIcs(primary.id);
-      const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${primary.name.toLowerCase().replace(/\s+/g, "-")}.ics`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast(`Exported "${primary.name}" (.ics · private notes omitted)`);
-    } catch (err) {
-      showToast(formatErrorMessage(err, "Could not export calendar."));
-    }
-  }, [calendars, api, showToast, formatErrorMessage]);
-
-  const handleImportIcsFile = useCallback(
-    async (file: File) => {
-      try {
-        const text = await file.text();
-        const targetCal = calendars.find((c) => c.is_primary)?.id ?? calendars[0]?.id;
-        if (!targetCal) return;
-        const imported = await api.importIcs(targetCal, text);
-        onEventsChanged?.();
-        showToast(`Imported ${imported.length} event(s) from ${file.name}`);
-      } catch (err) {
-        showToast(formatErrorMessage(err, `Could not import ${file.name}.`));
-      }
+  const handleToggleSecondaryTimezone = useCallback(
+    (tzId: string) => {
+      const next = enabledSecondaryTzIds.includes(tzId)
+        ? enabledSecondaryTzIds.filter((id) => id !== tzId)
+        : [...enabledSecondaryTzIds, tzId];
+      setEnabledSecondaryTzIds(next);
+      onSecondaryTimezonesChange?.(next);
     },
-    [calendars, api, onEventsChanged, showToast, formatErrorMessage],
+    [enabledSecondaryTzIds, onSecondaryTimezonesChange],
   );
+
+  const handleCloseInspector = useCallback(() => {
+    setInspectorOpen(false);
+    setSelectedEventId(null);
+  }, []);
 
   // Keyboard shortcuts scoped to Calendar mode
   useEffect(() => {
@@ -1005,13 +1038,17 @@ export function CalendarWorkspace({
           setQuickAddOpen(false);
           return;
         }
+        if (calendarsOpen && newCalOpen) {
+          setNewCalOpen(false);
+          return;
+        }
         if (shareMode) {
           setShareMode(false);
           setShareSlots([]);
           return;
         }
         if (inspectorOpen) {
-          setInspectorOpen(false);
+          handleCloseInspector();
           return;
         }
       }
@@ -1046,19 +1083,24 @@ export function CalendarWorkspace({
         e.preventDefault();
         stepPeriod(-1);
       } else if (k === "d") {
+        setPeriodSlide((prev) => (prev.dir === 0 ? prev : { ...prev, dir: 0 }));
         setCustomDayCount(null);
         setViewMode("day");
       } else if (k === "w") {
+        setPeriodSlide((prev) => (prev.dir === 0 ? prev : { ...prev, dir: 0 }));
         setCustomDayCount(null);
         setViewMode("week");
       } else if (k === "m") {
+        setPeriodSlide((prev) => (prev.dir === 0 ? prev : { ...prev, dir: 0 }));
         setCustomDayCount(null);
         setViewMode("month");
       } else if (k === "a") {
+        setPeriodSlide((prev) => (prev.dir === 0 ? prev : { ...prev, dir: 0 }));
         setCustomDayCount(null);
         setViewMode("agenda");
       } else if (k >= "1" && k <= "7") {
         const count = Number(k);
+        setPeriodSlide((prev) => (prev.dir === 0 ? prev : { ...prev, dir: 0 }));
         setCustomDayCount(count);
         setViewMode(count === 1 ? "day" : count === 3 ? "3day" : "week");
       } else if (k === "c" || k === "q") {
@@ -1068,7 +1110,11 @@ export function CalendarWorkspace({
         e.preventDefault();
         setShareMode((prev) => !prev);
       } else if (k === "i") {
-        setInspectorOpen((prev) => !prev);
+        if (inspectorOpen) {
+          handleCloseInspector();
+        } else {
+          setInspectorOpen(true);
+        }
       } else if (k === "l") {
         onToggleTheme();
       } else if (k === "z" && toast?.undoAction) {
@@ -1089,8 +1135,11 @@ export function CalendarWorkspace({
     selectedEvent,
     api,
     quickAddOpen,
+    calendarsOpen,
+    newCalOpen,
     shareMode,
     inspectorOpen,
+    handleCloseInspector,
     jumpToday,
     stepPeriod,
     openQuickAdd,
@@ -1238,162 +1287,180 @@ export function CalendarWorkspace({
             </div>
           </div>
 
-          {/* Time Zones */}
-          <div className="nav-label">Time Zones</div>
-          <div className="nav-item active">
-            <span className="nav-item-left">
-              <Icon name="globe" size={14} />
-              <span className="truncate">{localTzShort} (Local)</span>
-            </span>
-            <span className="cal-tz-offset">Now</span>
-          </div>
-          {allSecondaryTzsWithDelta.map((tz) => {
-            const on = enabledSecondaryTzIds.includes(tz.id);
-            return (
-              <button
-                key={tz.id}
-                type="button"
-                className="nav-item"
-                onClick={() =>
-                  setEnabledSecondaryTzIds((prev) =>
-                    prev.includes(tz.id) ? prev.filter((id) => id !== tz.id) : [...prev, tz.id],
-                  )
-                }
-              >
-                <span className="nav-item-left">
-                  <span className={`cal-check-box ${on ? "is-checked" : ""}`}>
-                    {on && <Icon name="check" size={12} />}
-                  </span>
-                  <span className="truncate">{tz.label}</span>
-                </span>
-                <span className="cal-tz-offset tabular">
-                  {tz.offsetDeltaHours >= 0 ? `+${tz.offsetDeltaHours}h` : `${tz.offsetDeltaHours}h`}
-                </span>
-              </button>
-            );
-          })}
-
-          {/* Calendars */}
+          {/* Time Zones (collapsed by default) */}
           <div className="cal-section-head">
-            <span className="type-caps">Calendars</span>
             <button
               type="button"
-              className="cal-section-action"
-              aria-label="New calendar"
-              title="New local calendar"
-              onClick={() => setNewCalOpen((o) => !o)}
+              className="cal-section-toggle"
+              aria-expanded={timeZonesOpen}
+              data-testid="cal-timezones-toggle"
+              onClick={() => setTimeZonesOpen((o) => !o)}
             >
-              <Icon name="plus" size={12} />
+              <Icon name={timeZonesOpen ? "chevronDown" : "chevronRight"} size={12} />
+              <span className="type-caps">Time Zones</span>
             </button>
+            <span className="cal-section-count tabular">
+              {1 + activeSecondaryTzs.length}
+            </span>
           </div>
-
-          {newCalOpen && (
-            <div className="cal-inline-create">
-              <input
-                type="text"
-                className="hearth-input"
-                placeholder="Calendar name..."
-                value={newCalName}
-                onChange={(e) => setNewCalName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void handleCreateCalendar();
-                  if (e.key === "Escape") setNewCalOpen(false);
-                }}
-              />
-              <div className="cal-preset-row">
-                {COLOR_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    aria-label={`Color ${preset}`}
-                    className={`cal-preset-swatch ${calendarColorClass(preset)} ${newCalColor === preset ? "is-active" : ""}`}
-                    onClick={() => setNewCalColor(preset)}
-                  />
-                ))}
-              </div>
-              <button
-                type="button"
-                className="hearth-btn-primary"
-                onClick={() => void handleCreateCalendar()}
-              >
-                Create local calendar
-              </button>
-            </div>
-          )}
-
-          {calendars.map((cal) => {
-            const space = cal.space_id ? spaces.find((s) => s.id === cal.space_id) : null;
-            return (
-              <button
-                key={cal.id}
-                type="button"
-                className="nav-item"
-                data-testid={`calendar-toggle-${cal.id}`}
-                onClick={() => void handleToggleCalendarVisible(cal)}
-                title={`${cal.name}${space ? ` · ${space.name}` : ""}${cal.is_local_only ? " · Local only" : ""}`}
-              >
+          {timeZonesOpen && (
+            <>
+              <div className="nav-item active">
                 <span className="nav-item-left">
-                  <span
-                    className={`cal-check-box ${calendarColorClass(cal.color_preset)} ${cal.is_visible ? "is-checked" : ""}`}
+                  <Icon name="globe" size={14} />
+                  <span className="truncate">{localTzShort} (Local)</span>
+                </span>
+                <span className="cal-tz-offset">Now</span>
+              </div>
+              {allSecondaryTzsWithDelta.map((tz) => {
+                const on = enabledSecondaryTzIds.includes(tz.id);
+                return (
+                  <button
+                    key={tz.id}
+                    type="button"
+                    className="nav-item"
+                    data-testid={`cal-sidebar-tz-${tz.id}`}
+                    aria-pressed={on}
+                    onClick={() => handleToggleSecondaryTimezone(tz.id)}
                   >
-                    {cal.is_visible && <Icon name="check" size={12} />}
-                  </span>
-                  <span className="truncate">{cal.name}</span>
-                </span>
-                <span className="nav-item-right">
-                  {cal.is_local_only && <Icon name="lock" size={12} />}
-                </span>
-              </button>
-            );
-          })}
-
-          {!calendars.some((c) => c.provider === "google") && (
-            <div className="cal-sidebar-connect-row">
-              <button
-                type="button"
-                className="hearth-btn-ghost cal-sidebar-connect-btn"
-                onClick={onOpenSettings}
-                title="Connect Google Calendar in Settings → Calendar"
-                data-testid="cal-sidebar-connect-google"
-              >
-                <Icon name="calendar" size={12} />
-                <span>Connect Google Calendar</span>
-              </button>
-            </div>
+                    <span className="nav-item-left">
+                      <span className={`cal-check-box ${on ? "is-checked" : ""}`}>
+                        {on && <Icon name="check" size={12} />}
+                      </span>
+                      <span className="truncate">{tz.label}</span>
+                    </span>
+                    <span className="cal-tz-offset tabular">
+                      {tz.offsetDeltaHours >= 0
+                        ? `+${tz.offsetDeltaHours}h`
+                        : `${tz.offsetDeltaHours}h`}
+                    </span>
+                  </button>
+                );
+              })}
+            </>
           )}
 
-          {/* ICS Import / Export */}
-          <div className="cal-sidebar-ics-row">
-            <input
-              ref={icsInputRef}
-              type="file"
-              accept=".ics,text/calendar"
-              hidden
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleImportIcsFile(file);
-                e.target.value = "";
+          {/* Calendars (collapsed by default) */}
+          <div className="cal-section-head">
+            <button
+              type="button"
+              className="cal-section-toggle"
+              aria-expanded={calendarsOpen}
+              data-testid="cal-calendars-toggle"
+              onClick={() => {
+                if (calendarsOpen) {
+                  setCalendarsOpen(false);
+                  setNewCalOpen(false);
+                } else {
+                  setCalendarsOpen(true);
+                }
               }}
-            />
-            <button
-              type="button"
-              className="hearth-btn-ghost cal-sidebar-ics-btn"
-              onClick={() => icsInputRef.current?.click()}
-              title="Import .ics calendar file locally"
             >
-              <Icon name="upload" size={12} />
-              <span>Import .ics</span>
+              <Icon name={calendarsOpen ? "chevronDown" : "chevronRight"} size={12} />
+              <span className="type-caps">Calendars</span>
             </button>
-            <button
-              type="button"
-              className="hearth-btn-ghost cal-sidebar-ics-btn"
-              onClick={() => void handleExportPrimaryIcs()}
-              title="Export calendar as .ics (private notes excluded)"
-            >
-              <Icon name="download" size={12} />
-              <span>Export</span>
-            </button>
+            <div className="cal-section-head-right">
+              <span className="cal-section-count tabular">{visibleCalendarIds.size}</span>
+              <button
+                type="button"
+                className="cal-section-action"
+                aria-label="New calendar"
+                title="New local calendar"
+                onClick={() => {
+                  if (!calendarsOpen) {
+                    setCalendarsOpen(true);
+                    setNewCalOpen(true);
+                  } else {
+                    setNewCalOpen((o) => !o);
+                  }
+                }}
+              >
+                <Icon name="plus" size={12} />
+              </button>
+            </div>
           </div>
+
+          {calendarsOpen && (
+            <>
+              {newCalOpen && (
+                <div className="cal-inline-create">
+                  <input
+                    type="text"
+                    className="hearth-input"
+                    placeholder="Calendar name..."
+                    value={newCalName}
+                    onChange={(e) => setNewCalName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleCreateCalendar();
+                      if (e.key === "Escape") {
+                        e.stopPropagation();
+                        setNewCalOpen(false);
+                      }
+                    }}
+                  />
+                  <div className="cal-preset-row">
+                    {COLOR_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        aria-label={`Color ${preset}`}
+                        className={`cal-preset-swatch ${calendarColorClass(preset)} ${newCalColor === preset ? "is-active" : ""}`}
+                        onClick={() => setNewCalColor(preset)}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="hearth-btn-primary"
+                    onClick={() => void handleCreateCalendar()}
+                  >
+                    Create local calendar
+                  </button>
+                </div>
+              )}
+
+              {calendars.map((cal) => {
+                const space = cal.space_id ? spaces.find((s) => s.id === cal.space_id) : null;
+                return (
+                  <button
+                    key={cal.id}
+                    type="button"
+                    className="nav-item"
+                    data-testid={`calendar-toggle-${cal.id}`}
+                    onClick={() => void handleToggleCalendarVisible(cal)}
+                    title={`${cal.name}${space ? ` · ${space.name}` : ""}${cal.is_local_only ? " · Local only" : ""}`}
+                  >
+                    <span className="nav-item-left">
+                      <span
+                        className={`cal-check-box ${calendarColorClass(cal.color_preset)} ${cal.is_visible ? "is-checked" : ""}`}
+                      >
+                        {cal.is_visible && <Icon name="check" size={12} />}
+                      </span>
+                      <span className="truncate">{cal.name}</span>
+                    </span>
+                    <span className="nav-item-right">
+                      {cal.is_local_only && <Icon name="lock" size={12} />}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {!calendars.some((c) => c.provider === "google") && (
+                <div className="cal-sidebar-connect-row">
+                  <button
+                    type="button"
+                    className="hearth-btn-ghost cal-sidebar-connect-btn"
+                    onClick={onOpenSettings}
+                    title="Connect Google Calendar in Settings → Calendar"
+                    data-testid="cal-sidebar-connect-google"
+                  >
+                    <Icon name="calendar" size={12} />
+                    <span>Connect Google Calendar</span>
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </div>
 
         {/* Shared Sidebar Footer */}
@@ -1438,6 +1505,7 @@ export function CalendarWorkspace({
             onDoubleClick={toggleWindowMaximizeOnDoubleClick}
           >
             <div className="cal-topbar-inner">
+            <div className="cal-topbar-row">
             <div className="cal-topbar-group">
               <button
                 type="button"
@@ -1503,6 +1571,7 @@ export function CalendarWorkspace({
                   className={`cal-seg-btn ${viewMode === mode ? "active" : ""}`}
                   data-testid={`cal-view-${mode}`}
                   onClick={() => {
+                    setPeriodSlide((prev) => (prev.dir === 0 ? prev : { ...prev, dir: 0 }));
                     setCustomDayCount(null);
                     setViewMode(mode);
                   }}
@@ -1565,11 +1634,18 @@ export function CalendarWorkspace({
                 className="btn-icon"
                 aria-label="Toggle event inspector"
                 aria-pressed={inspectorOpen}
-                title="Toggle Event Inspector (I)"
-                onClick={() => setInspectorOpen((o) => !o)}
+                title="Coming Up & Event Inspector (I)"
+                onClick={() => {
+                  if (inspectorOpen) {
+                    handleCloseInspector();
+                  } else {
+                    setInspectorOpen(true);
+                  }
+                }}
               >
                 <Icon name="paneList" size={14} />
               </button>
+            </div>
             </div>
             </div>
           </header>
@@ -2002,15 +2078,30 @@ export function CalendarWorkspace({
         {inspectorOpen && (
           <aside className="cal-inspector" aria-label="Event details" data-testid="cal-inspector">
             <div className="cal-inspector-topbar">
-              {selectedCal ? (
-                <span className="hearth-chip">
-                  <span
-                    className={`space-dot ${calendarColorClass(selectedCal.color_preset)}`}
-                  />
-                  <span>{selectedCal.name}</span>
-                </span>
+              {selectedEvent ? (
+                <div className="cal-topbar-group">
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    aria-label="Back to Coming Up"
+                    title="Back to Coming Up"
+                    onClick={() => setSelectedEventId(null)}
+                  >
+                    <Icon name="chevronLeft" size={14} />
+                  </button>
+                  {selectedCal ? (
+                    <span className="hearth-chip">
+                      <span
+                        className={`space-dot ${calendarColorClass(selectedCal.color_preset)}`}
+                      />
+                      <span>{selectedCal.name}</span>
+                    </span>
+                  ) : (
+                    <span className="type-caps">Event Details</span>
+                  )}
+                </div>
               ) : (
-                <span className="type-caps">Event Inspector</span>
+                <span className="type-caps">Coming Up</span>
               )}
               <div className="cal-topbar-group">
                 {selectedEvent && (
@@ -2028,8 +2119,8 @@ export function CalendarWorkspace({
                   type="button"
                   className="btn-icon"
                   aria-label="Close inspector"
-                  title="Close Inspector (I)"
-                  onClick={() => setInspectorOpen(false)}
+                  title="Close (I)"
+                  onClick={handleCloseInspector}
                 >
                   <Icon name="close" size={14} />
                 </button>
@@ -2288,10 +2379,70 @@ export function CalendarWorkspace({
                 </div>
               </>
             ) : (
-              <div className="cal-inspector-body">
-                <span className="cal-tz-offset">
-                  Select an event on the calendar or press C to create one.
-                </span>
+              <div className="cal-inspector-body" data-testid="cal-coming-up-view">
+                {comingUp.todayList.length === 0 &&
+                comingUp.needsRsvp.length === 0 &&
+                comingUp.later.length === 0 ? (
+                  <p className="cal-coming-up-empty">
+                    All clear for the next two weeks. Click any slot or press C to add an event.
+                  </p>
+                ) : (
+                  <>
+                    {(
+                      [
+                        ["Today", comingUp.todayList, false],
+                        ["Needs RSVP", comingUp.needsRsvp, true],
+                        ["Next 14 Days", comingUp.later, true],
+                      ] as const
+                    ).map(([label, list, showDate]) => {
+                      if (list.length === 0) return null;
+                      return (
+                        <div key={label} className="cal-coming-up-section">
+                          <div className="type-caps">{label}</div>
+                          <div className="cal-coming-up-list">
+                            {list.map((ev) => {
+                              const cal = calendarById.get(ev.calendar_id);
+                              const evDay = eventStartLocalDay(ev.start_at, ev.is_all_day);
+                              const timeLabel = ev.is_all_day
+                                ? "All day"
+                                : formatEventTimeRange(ev.start_at, ev.end_at);
+                              const meta = showDate
+                                ? `${formatFullDateLabel(evDay)} · ${timeLabel}`
+                                : timeLabel;
+                              return (
+                                <button
+                                  key={`${label}:${ev.id}:${ev.start_at}`}
+                                  type="button"
+                                  className="cal-coming-up-item"
+                                  data-testid={`cal-coming-up-item-${ev.id}`}
+                                  onClick={() => {
+                                    setPeriodSlide((prev) =>
+                                      prev.dir === 0 ? prev : { ...prev, dir: 0 },
+                                    );
+                                    setAnchorDate(evDay);
+                                    setMiniMonthAnchor(evDay);
+                                    setSelectedEventId(ev.id);
+                                  }}
+                                >
+                                  <span
+                                    className={`space-dot ${calendarColorClass(cal?.color_preset ?? "cobalt")}`}
+                                  />
+                                  <span className="cal-coming-up-main">
+                                    <span className="cal-coming-up-title truncate">{ev.title}</span>
+                                    <span className="cal-coming-up-meta tabular">{meta}</span>
+                                  </span>
+                                  {ev.video_url && (
+                                    <Icon name="video" size={12} />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </>
+                )}
               </div>
             )}
           </aside>
