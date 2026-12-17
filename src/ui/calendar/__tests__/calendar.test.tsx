@@ -1046,4 +1046,76 @@ describe("CalendarWorkspace UI", () => {
       vi.useRealTimers();
     }
   });
+
+  it("opens right-click context menu on calendar events with Open, Join, Email, Duplicate, and Delete actions", async () => {
+    const api = createStubApi();
+    const onEmailAttendees = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={SAMPLE_EVENTS}
+          theme="dark"
+          api={api}
+          onEmailAttendees={onEmailAttendees}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    const ev1 = container.querySelector('[data-testid="cal-event-ev-1"]') as HTMLElement;
+    await act(async () => {
+      ev1.dispatchEvent(
+        new MouseEvent("contextmenu", { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(container.querySelector('[data-testid="cal-event-context-menu"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-open"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-join"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-email"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-duplicate"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-delete"]')).toBeTruthy();
+
+    // Join video call
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-ctx-join"]') as HTMLButtonElement).click();
+    });
+    expect(api.openVideoUrl).toHaveBeenCalledWith("https://meet.google.com/abc-defg-hij");
+    expect(container.querySelector('[data-testid="cal-event-context-menu"]')).toBeNull();
+
+    // Re-open and Duplicate (+1h)
+    await act(async () => {
+      ev1.dispatchEvent(
+        new MouseEvent("contextmenu", { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
+      );
+    });
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-ctx-duplicate"]') as HTMLButtonElement).click();
+    });
+    expect(api.createEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        calendar_id: "cal-work",
+        title: "Design Critique",
+      }),
+    );
+    expect(container.querySelector('[data-testid="cal-event-context-menu"]')).toBeNull();
+
+    // Re-open and Delete
+    await act(async () => {
+      ev1.dispatchEvent(
+        new MouseEvent("contextmenu", { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
+      );
+    });
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-ctx-delete"]') as HTMLButtonElement).click();
+    });
+    expect(api.deleteEvent).toHaveBeenCalledWith("ev-1");
+  });
 });

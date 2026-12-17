@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
@@ -244,6 +245,12 @@ export function CalendarWorkspace({
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const dayColumnsRef = useRef<HTMLDivElement | null>(null);
   const suppressNextEventClickRef = useRef(false);
+  const [contextMenu, setContextMenu] = useState<{
+    event: CalendarEvent;
+    x: number;
+    y: number;
+  } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const wheelStateRef = useRef({
     accumX: 0,
     lastEventMs: 0,
@@ -888,68 +895,119 @@ export function CalendarWorkspace({
     [selectedEvent, api, onEventsChanged, showToast, formatErrorMessage],
   );
 
+  const handleDuplicateEvent = useCallback(
+    async (ev: CalendarEvent) => {
+      if (ev.id === DRAFT_EVENT_ID) return;
+      const shiftMs = ev.is_all_day ? 24 * 60 * 60_000 : 60 * 60_000;
+      const nextStart = new Date(new Date(ev.start_at).getTime() + shiftMs).toISOString();
+      const nextEnd = new Date(new Date(ev.end_at).getTime() + shiftMs).toISOString();
+      try {
+        const created = await api.createEvent({
+          calendar_id: ev.calendar_id,
+          title: ev.title,
+          description: ev.description,
+          location: ev.location,
+          video_url: ev.video_url,
+          start_at: nextStart,
+          end_at: nextEnd,
+          timezone: ev.timezone,
+          is_all_day: ev.is_all_day,
+          rrule: null,
+          status: ev.status,
+          self_rsvp: "accepted",
+          is_timeblock: ev.is_timeblock,
+        });
+        setPendingCreatedEvents((prev) => [...prev.filter((e) => e.id !== created.id), created]);
+        setSelectedEventId(created.id);
+        setInspectorOpen(true);
+        onEventsChanged?.();
+        showToast(`Duplicated "${created.title}"`, {
+          message: `Removed duplicate "${created.title}"`,
+          undo: async () => {
+            try {
+              await api.deleteEvent(created.id);
+              setPendingCreatedEvents((prev) => prev.filter((e) => e.id !== created.id));
+              setSelectedEventId((prev) => (prev === created.id ? null : prev));
+              onEventsChanged?.();
+            } catch (err) {
+              showToast(formatErrorMessage(err, "Could not undo duplicate."));
+            }
+          },
+        });
+      } catch (err) {
+        showToast(formatErrorMessage(err, "Could not duplicate event."));
+      }
+    },
+    [api, onEventsChanged, showToast, formatErrorMessage],
+  );
+
+  const handleDeleteEvent = useCallback(
+    async (snapshot: CalendarEvent, savedPrivateNote = "") => {
+      if (snapshot.id === DRAFT_EVENT_ID) {
+        handleDiscardDraft(true);
+        return;
+      }
+      try {
+        await api.deleteEvent(snapshot.id);
+        setOptimisticMoves((prev) => {
+          if (!prev[snapshot.id]) return prev;
+          const copy = { ...prev };
+          delete copy[snapshot.id];
+          return copy;
+        });
+        setPendingCreatedEvents((prev) => prev.filter((e) => e.id !== snapshot.id));
+        setSelectedEventId((prev) => (prev === snapshot.id ? null : prev));
+        onEventsChanged?.();
+        showToast(`Deleted "${snapshot.title}"`, {
+          message: `Restored "${snapshot.title}"`,
+          undo: async () => {
+            try {
+              const recreated = await api.createEvent({
+                calendar_id: snapshot.calendar_id,
+                title: snapshot.title,
+                description: snapshot.description,
+                location: snapshot.location,
+                video_url: snapshot.video_url,
+                start_at: snapshot.start_at,
+                end_at: snapshot.end_at,
+                timezone: snapshot.timezone,
+                is_all_day: snapshot.is_all_day,
+                rrule: snapshot.rrule,
+                status: snapshot.status,
+                self_rsvp: snapshot.self_rsvp,
+                organizer_email: snapshot.organizer_email,
+                organizer_name: snapshot.organizer_name,
+                linked_thread_id: snapshot.linked_thread_id,
+                is_timeblock: snapshot.is_timeblock,
+                attendees: snapshot.attendees,
+                uid: snapshot.uid,
+              });
+              if (savedPrivateNote.trim()) {
+                await api.setPrivateNote(recreated.id, savedPrivateNote).catch(() => {});
+              }
+              setDraftEvent(null);
+              setPendingCreatedEvents((prev) => [
+                ...prev.filter((e) => e.id !== recreated.id),
+                recreated,
+              ]);
+              setSelectedEventId(recreated.id);
+              onEventsChanged?.();
+            } catch (err) {
+              showToast(formatErrorMessage(err, "Could not restore deleted event."));
+            }
+          },
+        });
+      } catch (err) {
+        showToast(formatErrorMessage(err, "Could not delete event."));
+      }
+    },
+    [api, onEventsChanged, showToast, formatErrorMessage, handleDiscardDraft],
+  );
+
   const handleDeleteSelectedEvent = useCallback(async () => {
     if (!selectedEvent) return;
-    if (selectedEvent.id === DRAFT_EVENT_ID) {
-      handleDiscardDraft(true);
-      return;
-    }
-    const snapshot = selectedEvent;
-    const savedPrivateNote = privateNoteDraft;
-    try {
-      await api.deleteEvent(snapshot.id);
-      setOptimisticMoves((prev) => {
-        if (!prev[snapshot.id]) return prev;
-        const copy = { ...prev };
-        delete copy[snapshot.id];
-        return copy;
-      });
-      setPendingCreatedEvents((prev) => prev.filter((e) => e.id !== snapshot.id));
-      setSelectedEventId(null);
-      onEventsChanged?.();
-      showToast(`Deleted "${snapshot.title}"`, {
-        message: `Restored "${snapshot.title}"`,
-        undo: async () => {
-          try {
-            const recreated = await api.createEvent({
-              calendar_id: snapshot.calendar_id,
-              title: snapshot.title,
-              description: snapshot.description,
-              location: snapshot.location,
-              video_url: snapshot.video_url,
-              start_at: snapshot.start_at,
-              end_at: snapshot.end_at,
-              timezone: snapshot.timezone,
-              is_all_day: snapshot.is_all_day,
-              rrule: snapshot.rrule,
-              status: snapshot.status,
-              self_rsvp: snapshot.self_rsvp,
-              organizer_email: snapshot.organizer_email,
-              organizer_name: snapshot.organizer_name,
-              linked_thread_id: snapshot.linked_thread_id,
-              is_timeblock: snapshot.is_timeblock,
-              attendees: snapshot.attendees,
-              uid: snapshot.uid,
-            });
-            if (savedPrivateNote.trim()) {
-              await api.setPrivateNote(recreated.id, savedPrivateNote);
-            }
-            setDraftEvent(null);
-            setPendingCreatedEvents((prev) => [
-              ...prev.filter((e) => e.id !== recreated.id),
-              recreated,
-            ]);
-            setSelectedEventId(recreated.id);
-            onEventsChanged?.();
-          } catch (err) {
-            showToast(formatErrorMessage(err, "Could not restore deleted event."));
-          }
-        },
-      });
-    } catch (err) {
-      showToast(formatErrorMessage(err, "Could not delete event."));
-    }
-  }, [selectedEvent, privateNoteDraft, api, onEventsChanged, showToast, formatErrorMessage, handleDiscardDraft]);
+    await handleDeleteEvent(selectedEvent, privateNoteDraft);
+  }, [selectedEvent, privateNoteDraft, handleDeleteEvent]);
 
   const handleSavePrivateNote = useCallback(async () => {
     if (!selectedEvent || selectedEvent.id === DRAFT_EVENT_ID) return;
@@ -1457,6 +1515,93 @@ export function CalendarWorkspace({
     },
     [enabledSecondaryTzIds, onSecondaryTimezonesChange],
   );
+
+  const handleEventContextMenu = useCallback(
+    (e: ReactMouseEvent<HTMLElement>, ev: CalendarEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (ev.id === DRAFT_EVENT_ID || shareMode) return;
+      const isKeyboard = e.clientX === 0 && e.clientY === 0;
+      const anchorRect = isKeyboard ? e.currentTarget.getBoundingClientRect() : null;
+      const rawX = anchorRect ? anchorRect.left + Math.min(anchorRect.width / 2, 48) : e.clientX;
+      const rawY = anchorRect ? anchorRect.bottom + 4 : e.clientY;
+      const margin = 8;
+      const estW = 216;
+      const estH = 210;
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+      setContextMenu({
+        event: ev,
+        x: Math.max(margin, Math.min(rawX, vw - estW - margin)),
+        y: Math.max(margin, Math.min(rawY, vh - estH - margin)),
+      });
+    },
+    [shareMode],
+  );
+
+  const hasContextMenu = Boolean(contextMenu);
+  useEffect(() => {
+    if (!hasContextMenu) return;
+    const menuEl = contextMenuRef.current;
+    if (menuEl && typeof window !== "undefined") {
+      const rect = menuEl.getBoundingClientRect();
+      const margin = 8;
+      if (rect.width > 0 && rect.height > 0) {
+        const clampedX = Math.max(margin, Math.min(rect.left, window.innerWidth - rect.width - margin));
+        const clampedY = Math.max(margin, Math.min(rect.top, window.innerHeight - rect.height - margin));
+        if (clampedX !== rect.left || clampedY !== rect.top) {
+          setContextMenu((prev) => (prev ? { ...prev, x: clampedX, y: clampedY } : null));
+        }
+      }
+      const firstItem = menuEl.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+      firstItem?.focus();
+    }
+    const close = () => setContextMenu(null);
+    const onPointerDown = (e: PointerEvent) => {
+      const raw = e.target as Node | null;
+      const el = raw instanceof Element ? raw : raw?.parentElement ?? null;
+      if (el?.closest(".cal-context-menu")) return;
+      close();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        close();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const items = Array.from(
+          contextMenuRef.current?.querySelectorAll<HTMLButtonElement>(
+            '[role="menuitem"]:not(:disabled)',
+          ) ?? [],
+        );
+        if (items.length === 0) return;
+        e.preventDefault();
+        const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const nextIdx = curIdx < 0 ? (delta > 0 ? 0 : items.length - 1) : (curIdx + delta + items.length) % items.length;
+        items[nextIdx]?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("blur", close);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [hasContextMenu]);
+
+  useEffect(() => {
+    if (dragState?.started) {
+      setContextMenu(null);
+    }
+  }, [dragState?.started]);
 
   const handleCloseInspector = useCallback(() => {
     setDraftEvent(null);
@@ -2178,6 +2323,7 @@ export function CalendarWorkspace({
                                   setSelectedEventId(ev.id);
                                   setInspectorOpen(true);
                                 }}
+                                onContextMenu={(e) => handleEventContextMenu(e, ev)}
                               >
                                 {ev.title}
                               </button>
@@ -2329,6 +2475,7 @@ export function CalendarWorkspace({
                                 onPointerDown={(e) =>
                                   handleEventPointerDown(e, item.event, dayIndex, isReadOnly)
                                 }
+                                onContextMenu={(e) => handleEventContextMenu(e, item.event)}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   if (suppressNextEventClickRef.current) {
@@ -2490,6 +2637,7 @@ export function CalendarWorkspace({
                             setSelectedEventId(ev.id);
                             setInspectorOpen(true);
                           }}
+                          onContextMenu={(e) => handleEventContextMenu(e, ev)}
                         >
                           {ev.title}
                         </button>
@@ -2532,6 +2680,7 @@ export function CalendarWorkspace({
                             setSelectedEventId(ev.id);
                             setInspectorOpen(true);
                           }}
+                          onContextMenu={(e) => handleEventContextMenu(e, ev)}
                         >
                           <span className="cal-agenda-time tabular">
                             {ev.is_all_day
@@ -3129,6 +3278,106 @@ export function CalendarWorkspace({
           </div>
         </div>
       )}
+
+      {/* Event Context Menu (Right-click / Shift+F10) */}
+      {contextMenu &&
+        (() => {
+          const ev = contextMenu.event;
+          const cal = calendarById.get(ev.calendar_id);
+          const isReadOnly = Boolean(cal?.is_read_only);
+          const hasAttendees = ev.attendees.length > 0 && Boolean(onEmailAttendees);
+          const close = () => setContextMenu(null);
+          return (
+            <div
+              ref={contextMenuRef}
+              className="cal-context-menu"
+              role="menu"
+              aria-label="Event actions"
+              data-testid="cal-event-context-menu"
+              style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="cal-context-item"
+                data-testid="cal-ctx-open"
+                onClick={() => {
+                  setSelectedEventId(ev.id);
+                  setInspectorOpen(true);
+                  close();
+                }}
+              >
+                <Icon name="paneList" size={14} />
+                <span>Open details</span>
+              </button>
+              {ev.video_url && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cal-context-item"
+                  data-testid="cal-ctx-join"
+                  onClick={() => {
+                    void api.openVideoUrl(ev.video_url!);
+                    close();
+                  }}
+                >
+                  <Icon name="video" size={14} />
+                  <span>Join video call</span>
+                </button>
+              )}
+              {hasAttendees && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cal-context-item"
+                  data-testid="cal-ctx-email"
+                  onClick={() => {
+                    onEmailAttendees!(
+                      ev.attendees.map((a) => a.email),
+                      ev.title,
+                    );
+                    close();
+                  }}
+                >
+                  <Icon name="mail" size={14} />
+                  <span>Email attendees</span>
+                </button>
+              )}
+              {!isReadOnly && (
+                <>
+                  <div className="cal-context-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="cal-context-item"
+                    data-testid="cal-ctx-duplicate"
+                    onClick={() => {
+                      close();
+                      void handleDuplicateEvent(ev);
+                    }}
+                  >
+                    <Icon name="copy" size={14} />
+                    <span>Duplicate</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="cal-context-item is-danger"
+                    data-testid="cal-ctx-delete"
+                    onClick={() => {
+                      close();
+                      const master = allEvents.find((item) => item.id === ev.id) ?? ev;
+                      void handleDeleteEvent(master);
+                    }}
+                  >
+                    <Icon name="trash" size={14} />
+                    <span>Delete</span>
+                  </button>
+                </>
+              )}
+            </div>
+          );
+        })()}
 
       {/* Undo Toast */}
       {toast && (
