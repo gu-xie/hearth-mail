@@ -1,13 +1,18 @@
 #!/usr/bin/env node
-// Classifies changed files in a pull request to decide whether CI can skip
-// heavy native builds (macOS Rust & Smoke Test, Windows Rust & Unsigned NSIS Build).
+// Classifies changed files in a pull request or push to decide which CI jobs need to run.
 //
 // Conservative policy:
-//   - Only files strictly inside the docs/site allowlist count as docs-only:
-//       README.md, LICENSE, .github/pull_request_template.md, docs/**, site/**, and *.md.
-//   - Any file outside this allowlist (app code, Cargo/package manifests, lockfiles,
-//     scripts, configs, index.html, workflows, etc.) triggers the heavy jobs.
-//   - Empty file lists or git errors conservatively default to running heavy jobs.
+//   - Docs allowlist (`docsOnly`): README.md, LICENSE, .github/pull_request_template.md,
+//     docs/**, site/**, and *.md. Untested docs skip all jobs; site/** and TRADEMARKS.md
+//     still run `run_frontend` so Vitest site/policy checks run.
+//   - Pure frontend (`src/**`, `public/**`, `index.html`, `tsconfig.json`, `vitest.config.ts`)
+//     and auxiliary scripts/workflows run `run_frontend` without native Rust/NSIS/bench jobs.
+//   - `crates/**` runs `run_frontend` + `run_rust`, and adds `run_bench` for `crates/core/**`.
+//   - Packaging/app-shell files (`src-tauri/**`, `Cargo.toml`, `Cargo.lock`, `package.json`,
+//     `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `vite.config.ts`, `scripts/check-bundle-identity.mjs`,
+//     `scripts/classify-ci-changes.mjs`, `.github/workflows/ci.yml`) trigger `run_windows_nsis`
+//     (and `run_rust`); workspace manifests and CI classifier/workflow changes trigger all jobs.
+//   - Any empty file list, zero base SHA, git error, or unrecognized path conservatively triggers all jobs.
 //
 // Usage:
 //   node scripts/classify-ci-changes.mjs --base <base-sha> --head <head-sha> [--github-output <path>] [--cwd <dir>]
@@ -25,6 +30,51 @@ export const DOCS_ONLY_EXACT_PATHS = new Set([
 export const DOCS_ONLY_DIR_PREFIXES = ["docs/", "site/"];
 
 const MARKDOWN_FILE_RE = /(?:^|\/)[^/]+\.md$/;
+
+export const FRONTEND_ONLY_EXACT_PATHS = new Set([
+  "index.html",
+  "tsconfig.json",
+  "vitest.config.ts",
+]);
+
+export const FRONTEND_ONLY_DIR_PREFIXES = ["src/", "public/"];
+
+export const AUXILIARY_SCRIPT_OR_WORKFLOW_EXACT_PATHS = new Set([
+  "scripts/bump-version.mjs",
+  "scripts/check-oauth-release-wiring.mjs",
+  "scripts/check-pr-issue.mjs",
+  "scripts/make-updater-manifest.mjs",
+  ".github/workflows/pages.yml",
+  ".github/workflows/pr-issue-check.yml",
+  ".github/workflows/release.yml",
+]);
+
+export const AUXILIARY_SCRIPT_OR_WORKFLOW_DIR_PREFIXES = ["scripts/__tests__/"];
+
+export const CORE_BENCH_EXACT_PATHS = new Set([
+  "Cargo.toml",
+  "Cargo.lock",
+  ".github/workflows/ci.yml",
+  "scripts/classify-ci-changes.mjs",
+]);
+
+export const CORE_BENCH_DIR_PREFIXES = ["crates/core/"];
+
+export const PACKAGING_EXACT_PATHS = new Set([
+  "Cargo.toml",
+  "Cargo.lock",
+  "package.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "vite.config.ts",
+  "scripts/check-bundle-identity.mjs",
+  "scripts/classify-ci-changes.mjs",
+  ".github/workflows/ci.yml",
+]);
+
+export const PACKAGING_DIR_PREFIXES = ["src-tauri/"];
+
+const ALL_ZERO_SHA_RE = /^0+$/;
 
 /**
  * Normalizes a repository-relative path for classification.
@@ -74,40 +124,203 @@ export function isDocsOnlyPath(rawPath) {
 }
 
 /**
- * Classifies a list of changed file paths.
- * Conservatively sets `runHeavy: true` if any file is outside the docs-only set
- * or if no changed files are provided.
+ * Returns true if a path is documentation not covered by Vitest assertions
+ * (excludes `site/**` and `TRADEMARKS.md`, which are asserted by frontend tests).
+ * @param {string} rawPath
+ * @returns {boolean}
+ */
+export function isUntestedDocsPath(rawPath) {
+  const filePath = normalizeRepoPath(rawPath);
+  if (!filePath) {
+    return false;
+  }
+  return isDocsOnlyPath(filePath) && !filePath.startsWith("site/") && filePath !== "TRADEMARKS.md";
+}
+
+/**
+ * Returns true if a path is strictly a frontend asset/source/test configuration file
+ * with no Rust crate or packaging dependency.
+ * @param {string} rawPath
+ * @returns {boolean}
+ */
+export function isFrontendOnlyPath(rawPath) {
+  const filePath = normalizeRepoPath(rawPath);
+  if (!filePath || isDocsOnlyPath(filePath)) {
+    return false;
+  }
+  if (FRONTEND_ONLY_EXACT_PATHS.has(filePath)) {
+    return true;
+  }
+  return FRONTEND_ONLY_DIR_PREFIXES.some((prefix) => filePath.startsWith(prefix));
+}
+
+/**
+ * Returns true if a path belongs to non-CI auxiliary scripts or workflows tested by Vitest.
+ * @param {string} rawPath
+ * @returns {boolean}
+ */
+export function isFrontendOnlyScriptOrAuxiliaryWorkflow(rawPath) {
+  const filePath = normalizeRepoPath(rawPath);
+  if (!filePath) {
+    return false;
+  }
+  if (AUXILIARY_SCRIPT_OR_WORKFLOW_EXACT_PATHS.has(filePath)) {
+    return true;
+  }
+  return AUXILIARY_SCRIPT_OR_WORKFLOW_DIR_PREFIXES.some((prefix) => filePath.startsWith(prefix));
+}
+
+/**
+ * Returns true if a path belongs to a workspace Rust library crate under `crates/`.
+ * @param {string} rawPath
+ * @returns {boolean}
+ */
+export function isPureRustLibraryCratePath(rawPath) {
+  const filePath = normalizeRepoPath(rawPath);
+  if (!filePath || isDocsOnlyPath(filePath)) {
+    return false;
+  }
+  return filePath.startsWith("crates/");
+}
+
+/**
+ * Returns true if a path affects `hearth-core` benchmarks or benchmark workflow orchestration.
+ * @param {string} rawPath
+ * @returns {boolean}
+ */
+export function isCoreBenchRelevantPath(rawPath) {
+  const filePath = normalizeRepoPath(rawPath);
+  if (!filePath || isDocsOnlyPath(filePath)) {
+    return false;
+  }
+  if (CORE_BENCH_EXACT_PATHS.has(filePath)) {
+    return true;
+  }
+  return CORE_BENCH_DIR_PREFIXES.some((prefix) => filePath.startsWith(prefix));
+}
+
+/**
+ * Returns true if a path affects the Tauri desktop shell, dependency lockfiles, or bundling.
+ * @param {string} rawPath
+ * @returns {boolean}
+ */
+export function isPackagingOrAppShellPath(rawPath) {
+  const filePath = normalizeRepoPath(rawPath);
+  if (!filePath || isDocsOnlyPath(filePath)) {
+    return false;
+  }
+  if (PACKAGING_EXACT_PATHS.has(filePath)) {
+    return true;
+  }
+  return PACKAGING_DIR_PREFIXES.some((prefix) => filePath.startsWith(prefix));
+}
+
+/**
+ * Classifies a list of changed file paths into granular CI job triggers.
+ * Conservatively defaults to running all jobs if `files` is empty or contains unknown paths.
  * @param {string[]} files
- * @returns {{ docsOnly: boolean, runHeavy: boolean, changedCount: number, triggeringFiles: string[], reason: string }}
+ * @returns {{
+ *   docsOnly: boolean,
+ *   runHeavy: boolean,
+ *   runFrontend: boolean,
+ *   runRust: boolean,
+ *   runWindowsNsis: boolean,
+ *   runBench: boolean,
+ *   changedCount: number,
+ *   triggeringFiles: string[],
+ *   reason: string
+ * }}
  */
 export function classifyChangedFiles(files) {
   if (!Array.isArray(files) || files.length === 0) {
     return {
       docsOnly: false,
       runHeavy: true,
+      runFrontend: true,
+      runRust: true,
+      runWindowsNsis: true,
+      runBench: true,
       changedCount: 0,
       triggeringFiles: [],
-      reason: "no changed files detected; defaulting to running heavy jobs",
+      reason: "no changed files detected; defaulting to running all jobs",
     };
   }
 
-  const triggeringFiles = files.filter((filePath) => !isDocsOnlyPath(filePath));
-  if (triggeringFiles.length === 0) {
-    return {
-      docsOnly: true,
-      runHeavy: false,
-      changedCount: files.length,
-      triggeringFiles: [],
-      reason: "all changed files are within the docs/site allowlist",
-    };
+  let allDocsOnly = true;
+  let runFrontend = false;
+  let runRust = false;
+  let runWindowsNsis = false;
+  let runBench = false;
+  const triggeringFiles = [];
+
+  for (const rawFile of files) {
+    const isDoc = isDocsOnlyPath(rawFile);
+    const isUntestedDoc = isUntestedDocsPath(rawFile);
+    const isFe = isFrontendOnlyPath(rawFile);
+    const isAux = isFrontendOnlyScriptOrAuxiliaryWorkflow(rawFile);
+    const isCrate = isPureRustLibraryCratePath(rawFile);
+    const isPack = isPackagingOrAppShellPath(rawFile);
+    const isBench = isCoreBenchRelevantPath(rawFile);
+    const recognized = isDoc || isFe || isAux || isCrate || isPack;
+
+    if (!isDoc) {
+      allDocsOnly = false;
+    }
+    if (!isUntestedDoc) {
+      runFrontend = true;
+    }
+
+    if (!recognized) {
+      runFrontend = true;
+      runRust = true;
+      runWindowsNsis = true;
+      runBench = true;
+      triggeringFiles.push(rawFile);
+      continue;
+    }
+
+    const needsRust = !isDoc && !isFe && !isAux;
+    const needsWindowsNsis = isPack;
+    const needsBench = isBench;
+
+    if (needsRust) {
+      runRust = true;
+    }
+    if (needsWindowsNsis) {
+      runWindowsNsis = true;
+    }
+    if (needsBench) {
+      runBench = true;
+    }
+    if (needsRust || needsWindowsNsis || needsBench) {
+      triggeringFiles.push(rawFile);
+    }
+  }
+
+  const docsOnly = allDocsOnly;
+  const runHeavy = runRust || runWindowsNsis || runBench;
+
+  let reason;
+  if (docsOnly && !runFrontend) {
+    reason = "all changed files are untested docs; skipping build and native jobs";
+  } else if (docsOnly) {
+    reason = "all changed files are docs/site with site or trademark tests; running frontend only";
+  } else if (!runHeavy) {
+    reason = "all changed files are frontend or auxiliary scripts; skipping native Rust/NSIS/bench jobs";
+  } else {
+    reason = `${triggeringFiles.length} file(s) require native CI jobs (rust=${runRust}, windows_nsis=${runWindowsNsis}, bench=${runBench})`;
   }
 
   return {
-    docsOnly: false,
-    runHeavy: true,
+    docsOnly,
+    runHeavy,
+    runFrontend,
+    runRust,
+    runWindowsNsis,
+    runBench,
     changedCount: files.length,
     triggeringFiles,
-    reason: `${triggeringFiles.length} file(s) outside the docs/site allowlist`,
+    reason,
   };
 }
 
@@ -210,8 +423,46 @@ function parseCliArgs(argv) {
   return opts;
 }
 
+function formatGithubOutputs(result) {
+  return [
+    `run_heavy=${result.runHeavy}`,
+    `docs_only=${result.docsOnly}`,
+    `run_frontend=${result.runFrontend}`,
+    `run_rust=${result.runRust}`,
+    `run_windows_nsis=${result.runWindowsNsis}`,
+    `run_bench=${result.runBench}`,
+  ].join("\n") + "\n";
+}
+
+function fileTag(file) {
+  if (isUntestedDocsPath(file)) return "docs";
+  if (isDocsOnlyPath(file)) return "site/trademarks";
+  if (isFrontendOnlyPath(file)) return "frontend";
+  if (isFrontendOnlyScriptOrAuxiliaryWorkflow(file)) return "aux-script";
+  if (isPackagingOrAppShellPath(file)) return "packaging";
+  if (isCoreBenchRelevantPath(file)) return "core";
+  if (isPureRustLibraryCratePath(file)) return "rust-crate";
+  return "code";
+}
+
 function main() {
   const opts = parseCliArgs(process.argv.slice(2));
+  if (ALL_ZERO_SHA_RE.test(opts.base.trim())) {
+    const fallback = {
+      docsOnly: false,
+      runHeavy: true,
+      runFrontend: true,
+      runRust: true,
+      runWindowsNsis: true,
+      runBench: true,
+    };
+    console.log("Base SHA is all zeros (initial or force push); defaulting to running all jobs.");
+    if (opts.githubOutput) {
+      fs.appendFileSync(opts.githubOutput, formatGithubOutputs(fallback), "utf8");
+    }
+    return;
+  }
+
   const { files, mergeBase, strategy } = getChangedFilesFromGit({
     base: opts.base,
     head: opts.head,
@@ -222,22 +473,17 @@ function main() {
   console.log(`Diff strategy: ${strategy} (base=${mergeBase}, head=${opts.head})`);
   console.log(`Changed files (${result.changedCount}):`);
   for (const file of files.slice(0, 50)) {
-    const tag = isDocsOnlyPath(file) ? "docs" : "code";
-    console.log(`  [${tag}] ${file}`);
+    console.log(`  [${fileTag(file)}] ${file}`);
   }
   if (files.length > 50) {
     console.log(`  ... and ${files.length - 50} more`);
   }
   console.log(
-    `Decision: docs_only=${result.docsOnly} run_heavy=${result.runHeavy} (${result.reason})`
+    `Decision: docs_only=${result.docsOnly} run_heavy=${result.runHeavy} run_frontend=${result.runFrontend} run_rust=${result.runRust} run_windows_nsis=${result.runWindowsNsis} run_bench=${result.runBench} (${result.reason})`
   );
 
   if (opts.githubOutput) {
-    fs.appendFileSync(
-      opts.githubOutput,
-      `run_heavy=${result.runHeavy}\ndocs_only=${result.docsOnly}\n`,
-      "utf8"
-    );
+    fs.appendFileSync(opts.githubOutput, formatGithubOutputs(result), "utf8");
   }
 }
 

@@ -8,6 +8,8 @@ import {
   classifyChangedFiles,
   getChangedFilesFromGit,
   isDocsOnlyPath,
+  isFrontendOnlyPath,
+  isUntestedDocsPath,
   normalizeRepoPath,
 } from "../classify-ci-changes.mjs";
 
@@ -105,45 +107,207 @@ describe("classify-ci-changes", () => {
       ];
       // Note: docs/.md is inside docs/ so docs/** matches it; test bare .md and foo/.md separately.
       for (const p of nonDocs.filter((x) => x !== "docs/.md")) {
-        expect(isDocsOnlyPath(p), `expected ${p} to require heavy jobs`).toBe(false);
+        expect(isDocsOnlyPath(p), `expected ${p} to not be docs-only`).toBe(false);
       }
       expect(isDocsOnlyPath("foo/.md")).toBe(false);
       expect(normalizeRepoPath("docs/../src/App.tsx")).toBeNull();
     });
   });
 
-  describe("classifyChangedFiles", () => {
-    it("skips heavy jobs when every changed file is docs-only", () => {
-      const result = classifyChangedFiles([
+  describe("isUntestedDocsPath and isFrontendOnlyPath", () => {
+    it("treats site/** and TRADEMARKS.md as tested docs rather than untested docs", () => {
+      expect(isUntestedDocsPath("README.md")).toBe(true);
+      expect(isUntestedDocsPath("docs/setup.md")).toBe(true);
+      expect(isUntestedDocsPath("LICENSE")).toBe(true);
+      expect(isUntestedDocsPath(".github/pull_request_template.md")).toBe(true);
+      expect(isUntestedDocsPath("CONTRACTS.md")).toBe(true);
+      expect(isUntestedDocsPath("crates/core/README.md")).toBe(true);
+
+      expect(isUntestedDocsPath("site/index.html")).toBe(false);
+      expect(isUntestedDocsPath("site/privacy.html")).toBe(false);
+      expect(isUntestedDocsPath("TRADEMARKS.md")).toBe(false);
+    });
+
+    it("identifies strict frontend-only paths and excludes Rust/packaging paths", () => {
+      for (const p of [
+        "src/App.tsx",
+        "src/ui/settings/settings.css",
+        "index.html",
+        "public/icon.svg",
+        "tsconfig.json",
+        "vitest.config.ts",
+      ]) {
+        expect(isFrontendOnlyPath(p), `expected ${p} to be frontend-only`).toBe(true);
+      }
+
+      for (const p of [
+        "package.json",
+        "pnpm-lock.yaml",
+        "vite.config.ts",
+        "src-tauri/src/lib.rs",
+        "crates/core/src/lib.rs",
         "README.md",
         "site/index.html",
-        "site/privacy.html",
+        "scripts/check-bundle-identity.mjs",
+        "../src/App.tsx",
+      ]) {
+        expect(isFrontendOnlyPath(p), `expected ${p} not to be frontend-only`).toBe(false);
+      }
+    });
+  });
+
+  describe("classifyChangedFiles", () => {
+    it("skips all jobs for pure untested documentation changes", () => {
+      const result = classifyChangedFiles([
+        "README.md",
         "docs/setup.md",
-        ".github/pull_request_template.md",
         "LICENSE",
+        ".github/pull_request_template.md",
       ]);
       expect(result.docsOnly).toBe(true);
       expect(result.runHeavy).toBe(false);
+      expect(result.runFrontend).toBe(false);
+      expect(result.runRust).toBe(false);
+      expect(result.runWindowsNsis).toBe(false);
+      expect(result.runBench).toBe(false);
       expect(result.triggeringFiles).toEqual([]);
-      expect(result.changedCount).toBe(6);
+      expect(result.changedCount).toBe(4);
     });
 
-    it("runs heavy jobs when a docs change is combined with any code or workflow change", () => {
+    it("runs frontend tests (and skips native jobs) for site/** and TRADEMARKS.md changes", () => {
       const result = classifyChangedFiles([
-        "README.md",
         "site/index.html",
-        ".github/workflows/ci.yml",
+        "site/privacy.html",
+        "TRADEMARKS.md",
+      ]);
+      expect(result.docsOnly).toBe(true);
+      expect(result.runHeavy).toBe(false);
+      expect(result.runFrontend).toBe(true);
+      expect(result.runRust).toBe(false);
+      expect(result.runWindowsNsis).toBe(false);
+      expect(result.runBench).toBe(false);
+      expect(result.triggeringFiles).toEqual([]);
+    });
+
+    it("runs only frontend jobs for pure frontend UI/CSS/TS changes", () => {
+      const result = classifyChangedFiles([
+        "src/App.tsx",
+        "src/ui/settings/settings.css",
+        "index.html",
+        "public/icon.svg",
+        "tsconfig.json",
+        "vitest.config.ts",
+      ]);
+      expect(result.docsOnly).toBe(false);
+      expect(result.runHeavy).toBe(false);
+      expect(result.runFrontend).toBe(true);
+      expect(result.runRust).toBe(false);
+      expect(result.runWindowsNsis).toBe(false);
+      expect(result.runBench).toBe(false);
+      expect(result.triggeringFiles).toEqual([]);
+    });
+
+    it("runs only frontend tests for auxiliary scripts and non-CI workflows", () => {
+      const result = classifyChangedFiles([
+        "scripts/make-updater-manifest.mjs",
+        "scripts/bump-version.mjs",
+        "scripts/check-pr-issue.mjs",
+        "scripts/check-oauth-release-wiring.mjs",
+        "scripts/__tests__/contrast.test.ts",
+        ".github/workflows/pages.yml",
+        ".github/workflows/pr-issue-check.yml",
+        ".github/workflows/release.yml",
+      ]);
+      expect(result.docsOnly).toBe(false);
+      expect(result.runHeavy).toBe(false);
+      expect(result.runFrontend).toBe(true);
+      expect(result.runRust).toBe(false);
+      expect(result.runWindowsNsis).toBe(false);
+      expect(result.runBench).toBe(false);
+      expect(result.triggeringFiles).toEqual([]);
+    });
+
+    it("runs Rust + frontend (without Windows NSIS or core bench) for non-core Rust crates", () => {
+      const result = classifyChangedFiles([
+        "crates/classify/src/rules.rs",
+        "crates/mail-gmail/src/oauth.rs",
       ]);
       expect(result.docsOnly).toBe(false);
       expect(result.runHeavy).toBe(true);
-      expect(result.triggeringFiles).toEqual([".github/workflows/ci.yml"]);
+      expect(result.runFrontend).toBe(true);
+      expect(result.runRust).toBe(true);
+      expect(result.runWindowsNsis).toBe(false);
+      expect(result.runBench).toBe(false);
+      expect(result.triggeringFiles).toEqual([
+        "crates/classify/src/rules.rs",
+        "crates/mail-gmail/src/oauth.rs",
+      ]);
     });
 
-    it("conservatively runs heavy jobs when the changed file list is empty", () => {
-      const result = classifyChangedFiles([]);
+    it("adds encryption benchmarks without Windows NSIS when only crates/core changes", () => {
+      const result = classifyChangedFiles(["crates/core/src/db.rs"]);
       expect(result.docsOnly).toBe(false);
       expect(result.runHeavy).toBe(true);
-      expect(result.changedCount).toBe(0);
+      expect(result.runFrontend).toBe(true);
+      expect(result.runRust).toBe(true);
+      expect(result.runWindowsNsis).toBe(false);
+      expect(result.runBench).toBe(true);
+      expect(result.triggeringFiles).toEqual(["crates/core/src/db.rs"]);
+    });
+
+    it("adds Windows NSIS packaging without core bench for src-tauri and frontend bundling config changes", () => {
+      const result = classifyChangedFiles([
+        "src-tauri/src/lib.rs",
+        "src-tauri/tauri.conf.json",
+        "vite.config.ts",
+        "package.json",
+        "pnpm-lock.yaml",
+        "scripts/check-bundle-identity.mjs",
+      ]);
+      expect(result.docsOnly).toBe(false);
+      expect(result.runHeavy).toBe(true);
+      expect(result.runFrontend).toBe(true);
+      expect(result.runRust).toBe(true);
+      expect(result.runWindowsNsis).toBe(true);
+      expect(result.runBench).toBe(false);
+    });
+
+    it("runs every job when workspace Cargo manifests, classifier, or ci.yml change", () => {
+      for (const file of [
+        "Cargo.toml",
+        "Cargo.lock",
+        ".github/workflows/ci.yml",
+        "scripts/classify-ci-changes.mjs",
+      ]) {
+        const result = classifyChangedFiles(["README.md", file]);
+        expect(result.docsOnly, file).toBe(false);
+        expect(result.runHeavy, file).toBe(true);
+        expect(result.runFrontend, file).toBe(true);
+        expect(result.runRust, file).toBe(true);
+        expect(result.runWindowsNsis, file).toBe(true);
+        expect(result.runBench, file).toBe(true);
+        expect(result.triggeringFiles, file).toEqual([file]);
+      }
+    });
+
+    it("conservatively runs all jobs when changed file list is empty or contains unknown root paths", () => {
+      const empty = classifyChangedFiles([]);
+      expect(empty.docsOnly).toBe(false);
+      expect(empty.runHeavy).toBe(true);
+      expect(empty.runFrontend).toBe(true);
+      expect(empty.runRust).toBe(true);
+      expect(empty.runWindowsNsis).toBe(true);
+      expect(empty.runBench).toBe(true);
+      expect(empty.changedCount).toBe(0);
+
+      const unknown = classifyChangedFiles(["rust-toolchain.toml"]);
+      expect(unknown.docsOnly).toBe(false);
+      expect(unknown.runHeavy).toBe(true);
+      expect(unknown.runFrontend).toBe(true);
+      expect(unknown.runRust).toBe(true);
+      expect(unknown.runWindowsNsis).toBe(true);
+      expect(unknown.runBench).toBe(true);
+      expect(unknown.triggeringFiles).toEqual(["rust-toolchain.toml"]);
     });
   });
 
@@ -186,36 +350,56 @@ describe("classify-ci-changes", () => {
       });
       expect(strategy).toBe("merge-base");
       expect(files.sort()).toEqual(["README.md", "docs/my guide.md", "site/index.html"]);
-      expect(classifyChangedFiles(files).runHeavy).toBe(false);
+      const result = classifyChangedFiles(files);
+      expect(result.docsOnly).toBe(true);
+      expect(result.runFrontend).toBe(true);
+      expect(result.runHeavy).toBe(false);
     });
 
-    it("detects code deletions when a code file is renamed into docs/ (--no-renames)", () => {
+    it("detects code deletions when frontend or Rust code is renamed into docs/ (--no-renames)", () => {
       const dir = createTempRepo();
       const base = writeAndCommit(
         dir,
         {
           "src/helper.ts": "export const x = 1;\nexport const y = 2;\nexport const z = 3;\n",
+          "crates/core/src/helper.rs": "pub fn x() -> i32 { 1 }\npub fn y() -> i32 { 2 }\n",
         },
         "initial"
       );
 
-      execFileSync("git", ["checkout", "-b", "rename-pr"], { cwd: dir });
+      execFileSync("git", ["checkout", "-b", "rename-fe-pr"], { cwd: dir });
       fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
-      execFileSync("git", ["mv", "src/helper.ts", "docs/helper.md"], { cwd: dir });
-      execFileSync("git", ["commit", "-m", "move helper to docs"], { cwd: dir });
-      const head = execFileSync("git", ["rev-parse", "HEAD"], {
+      execFileSync("git", ["mv", "src/helper.ts", "docs/helper-fe.md"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "move frontend helper to docs"], { cwd: dir });
+      const feHead = execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: dir,
         encoding: "utf8",
       }).trim();
 
-      const { files } = getChangedFilesFromGit({ base, head, cwd: dir });
-      expect(files.sort()).toEqual(["docs/helper.md", "src/helper.ts"]);
-      const result = classifyChangedFiles(files);
-      expect(result.runHeavy).toBe(true);
-      expect(result.triggeringFiles).toEqual(["src/helper.ts"]);
+      const feChanged = getChangedFilesFromGit({ base, head: feHead, cwd: dir });
+      expect(feChanged.files.sort()).toEqual(["docs/helper-fe.md", "src/helper.ts"]);
+      const feResult = classifyChangedFiles(feChanged.files);
+      expect(feResult.docsOnly).toBe(false);
+      expect(feResult.runFrontend).toBe(true);
+      expect(feResult.runHeavy).toBe(false);
+
+      execFileSync("git", ["mv", "crates/core/src/helper.rs", "docs/helper-rs.md"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "move rust helper to docs"], { cwd: dir });
+      const rsHead = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: dir,
+        encoding: "utf8",
+      }).trim();
+
+      const rsChanged = getChangedFilesFromGit({ base, head: rsHead, cwd: dir });
+      expect(rsChanged.files).toContain("crates/core/src/helper.rs");
+      const rsResult = classifyChangedFiles(rsChanged.files);
+      expect(rsResult.runHeavy).toBe(true);
+      expect(rsResult.runRust).toBe(true);
+      expect(rsResult.runBench).toBe(true);
+      expect(rsResult.triggeringFiles).toEqual(["crates/core/src/helper.rs"]);
     });
 
-    it("writes run_heavy and docs_only outputs via the CLI --github-output flag", () => {
+    it("writes all six classification outputs via CLI --github-output and handles all-zero base SHAs", () => {
       const dir = createTempRepo();
       const base = writeAndCommit(dir, { "README.md": "v1\n" }, "initial");
       execFileSync("git", ["checkout", "-b", "docs-cli"], { cwd: dir });
@@ -231,7 +415,44 @@ describe("classify-ci-changes", () => {
         { encoding: "utf8" }
       );
 
-      expect(fs.readFileSync(outputFile, "utf8")).toBe("run_heavy=false\ndocs_only=true\n");
+      expect(fs.readFileSync(outputFile, "utf8")).toBe(
+        [
+          "run_heavy=false",
+          "docs_only=true",
+          "run_frontend=false",
+          "run_rust=false",
+          "run_windows_nsis=false",
+          "run_bench=false",
+        ].join("\n") + "\n"
+      );
+
+      const zeroOutputFile = path.join(dir, "github-output-zero.txt");
+      execFileSync(
+        process.execPath,
+        [
+          scriptPath,
+          "--base",
+          "0000000000000000000000000000000000000000",
+          "--head",
+          head,
+          "--cwd",
+          dir,
+          "--github-output",
+          zeroOutputFile,
+        ],
+        { encoding: "utf8" }
+      );
+
+      expect(fs.readFileSync(zeroOutputFile, "utf8")).toBe(
+        [
+          "run_heavy=true",
+          "docs_only=false",
+          "run_frontend=true",
+          "run_rust=true",
+          "run_windows_nsis=true",
+          "run_bench=true",
+        ].join("\n") + "\n"
+      );
     });
   });
 });

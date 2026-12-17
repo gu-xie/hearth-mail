@@ -256,21 +256,45 @@ describe("make-updater-manifest", () => {
     ).toHaveLength(1);
   });
 
-  it("ci.yml includes a windows-latest job running clippy, tests, and unsigned NSIS build without signing secrets", () => {
+  it("ci.yml splits Windows Rust checks and unsigned NSIS build cleanly without signing secrets, and pr-issue-check.yml isolates issue checks", () => {
     const ci = readFileSync(
       path.resolve(__dirname, "../../.github/workflows/ci.yml"),
       "utf8",
     );
-    const winJobIdx = ci.indexOf("  windows-rust-and-nsis:");
-    expect(winJobIdx).toBeGreaterThan(-1);
-    const winJob = ci.slice(winJobIdx);
-    expect(winJob).toContain("runs-on: windows-latest");
-    expect(winJob).toContain("pnpm build");
-    expect(winJob).toContain("cargo clippy --workspace --all-targets -- -D warnings");
-    expect(winJob).toContain("cargo test --workspace");
-    expect(winJob).toContain("--bundles nsis --no-sign");
-    expect(winJob).not.toContain("azure/login");
-    expect(winJob).not.toContain("artifact-signing-action");
-    expect(winJob).not.toContain("id-token: write");
+    const rustIdx = ci.indexOf("  windows-rust-check:");
+    const nsisIdx = ci.indexOf("  windows-nsis-build:");
+    const benchIdx = ci.indexOf("  windows-encryption-bench:");
+    expect(rustIdx).toBeGreaterThan(-1);
+    expect(nsisIdx).toBeGreaterThan(rustIdx);
+    expect(benchIdx).toBeGreaterThan(nsisIdx);
+
+    const rustJob = ci.slice(rustIdx, nsisIdx);
+    expect(rustJob).toContain("runs-on: windows-latest");
+    expect(rustJob).toContain("cargo clippy --workspace --all-targets -- -D warnings");
+    expect(rustJob).toContain("cargo nextest run --workspace --no-fail-fast");
+    expect(rustJob).toContain("cargo test --workspace --doc");
+    expect(rustJob).not.toContain("azure/login");
+    expect(rustJob).not.toContain("artifact-signing-action");
+    expect(rustJob).not.toContain("id-token: write");
+
+    const nsisJob = ci.slice(nsisIdx, benchIdx);
+    expect(nsisJob).toContain("runs-on: windows-latest");
+    expect(nsisJob).toContain("pnpm exec vite build");
+    expect(nsisJob).toContain('"beforeBuildCommand":""');
+    expect(nsisJob).toContain("--bundles nsis --no-sign");
+    expect(nsisJob).not.toContain("azure/login");
+    expect(nsisJob).not.toContain("artifact-signing-action");
+    expect(nsisJob).not.toContain("id-token: write");
+
+    const prIssueCheck = readFileSync(
+      path.resolve(__dirname, "../../.github/workflows/pr-issue-check.yml"),
+      "utf8",
+    );
+    expect(prIssueCheck).toContain("Require linked GitHub Issue");
+    expect(prIssueCheck).toContain("scripts/check-pr-issue.mjs");
+    expect(prIssueCheck).not.toContain("azure/login");
+    expect(prIssueCheck).not.toContain("artifact-signing-action");
+    expect(prIssueCheck).not.toContain("HEARTH_GOOGLE_CLIENT_ID");
+    expect(prIssueCheck).not.toContain("HEARTH_GOOGLE_CLIENT_SECRET");
   });
 });
