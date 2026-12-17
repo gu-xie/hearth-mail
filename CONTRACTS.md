@@ -53,6 +53,7 @@ SQLite opens with `PRAGMA foreign_keys = ON` (and `PRAGMA journal_mode = WAL` fo
 ### Tables
 - `accounts(id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, space_id, created_at, updated_at)`
 - `spaces(id, name, color_preset, sort_order, created_at)` — migration 15 (`0015_spaces.sql`); `accounts.space_id` references `spaces(id) ON DELETE SET NULL`. `color_preset` CHECK allows: `cobalt`, `emerald`, `amber`, `rose`, `violet`, `teal`.
+- `calendars(id, account_id, space_id, provider, provider_calendar_id, name, color_preset, is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order, created_at, updated_at)`, `calendar_events(...)`, `calendar_event_attendees(...)`, and strictly local-only `private_event_notes(event_id, markdown, updated_at)` — migration 16 (`0016_calendar.sql`). Seeds default local calendar `cal-local-personal`. Private notes never serialize into `.ics` exports or external sync payloads.
 - `categories(id, slug, name, description, sort_order, is_system, color, icon)`
   - Seeded default split inbox categories shared across all classifier providers:
     1. `important` ("Important")
@@ -254,6 +255,18 @@ Computed strictly from the provider URL (never user-chosen):
 | `assign_account_space` | `(account_id: String, space_id: Option<String>) -> ()` | `hearthApi.assignAccountSpace(accountId, spaceId)` |
 | `get_active_space` | `() -> Option<String>` | `hearthApi.getActiveSpace()` |
 | `set_active_space` | `(space_id: Option<String>) -> Option<String>` | `hearthApi.setActiveSpace(spaceId)` |
+| `list_calendars` | `() -> Vec<Calendar>` (`src-tauri/src/commands/calendar.rs`) | `hearthApi.listCalendars()` |
+| `create_calendar` | `(req: CreateCalendarRequest) -> Calendar` | `hearthApi.createCalendar(req)` |
+| `update_calendar` | `(req: UpdateCalendarRequest) -> Calendar` | `hearthApi.updateCalendar(req)` |
+| `delete_calendar` | `(calendar_id: String) -> ()` | `hearthApi.deleteCalendar(calendarId)` |
+| `list_calendar_events` | `(req: Option<ListCalendarEventsRequest>) -> Vec<CalendarEvent>` | `hearthApi.listCalendarEvents(req?)` |
+| `create_calendar_event` | `(req: CreateCalendarEventRequest) -> CalendarEvent` | `hearthApi.createCalendarEvent(req)` |
+| `update_calendar_event` | `(req: UpdateCalendarEventRequest) -> CalendarEvent` | `hearthApi.updateCalendarEvent(req)` |
+| `delete_calendar_event` | `(event_id: String) -> ()` | `hearthApi.deleteCalendarEvent(eventId)` |
+| `get_private_event_note` | `(event_id: String) -> Option<PrivateEventNote>` (local-only, never exported/synced) | `hearthApi.getPrivateEventNote(eventId)` |
+| `set_private_event_note` | `(event_id: String, markdown: String) -> PrivateEventNote` | `hearthApi.setPrivateEventNote(eventId, markdown)` |
+| `import_ics_events` | `(req: ImportIcsRequest) -> ImportIcsResult` (pure-Rust RFC 5545 parser, UID dedup) | `hearthApi.importIcsEvents(req)` |
+| `export_calendar_ics` | `(calendar_id: String) -> String` (RFC 5545 `.ics`, private notes omitted) | `hearthApi.exportCalendarIcs(calendarId)` |
 | `start_oauth_login` | `(provider: MailProviderKind) -> OAuthLoginStart` | `hearthApi.startOAuthLogin(provider)` |
 | `remove_account` | `(account_id: String) -> ()` | `hearthApi.removeAccount(accountId)` |
 | `trigger_sync` | `(account_id: String) -> SyncResult` | `hearthApi.triggerSync(accountId)` |

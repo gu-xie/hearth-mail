@@ -52,6 +52,7 @@ export type InboxShortcutAction =
   | { type: "toggle_shortcuts_hud" }
   | { type: "sync_now" }
   | { type: "go_inbox" }
+  | { type: "go_calendar" }
   | { type: "go_drafts" }
   | { type: "go_snoozed" }
   | { type: "go_archived" }
@@ -273,6 +274,9 @@ export function resolveInboxShortcutWithChord(
       if (lower === "i") {
         return { action: { type: "go_inbox" }, nextPendingChord: null, consumed: true };
       }
+      if (lower === "c") {
+        return { action: { type: "go_calendar" }, nextPendingChord: null, consumed: true };
+      }
       if (lower === "d") {
         return { action: { type: "go_drafts" }, nextPendingChord: null, consumed: true };
       }
@@ -340,6 +344,11 @@ export function resolveInboxShortcut(
   // Global: Cmd+, / Ctrl+, opens dedicated Settings panel
   if (hasCmdOrCtrl && !hasAlt && key === ",") {
     return { type: "open_settings" };
+  }
+
+  // Global (macOS): Cmd+2 switches to Calendar without conflicting with Ctrl+0..9 account switching
+  if (event.metaKey && !event.ctrlKey && !hasAlt && !hasShift && key === "2") {
+    return { type: "go_calendar" };
   }
 
   // Global: Cmd+R / Ctrl+R triggers Sync Now (must preventDefault so webview never reloads)
@@ -571,6 +580,7 @@ export interface UseInboxShortcutsOptions {
   onScrollReader?: (direction: 1 | -1) => void;
   onSwitchCategory: (categoryId: string) => void;
   onGoInbox?: () => void;
+  onGoCalendar?: () => void;
   onGoDrafts?: () => void;
   onGoSnoozed?: () => void;
   onGoArchived?: () => void;
@@ -622,6 +632,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onScrollReader,
     onSwitchCategory,
     onGoInbox,
+    onGoCalendar,
     onGoDrafts,
     onGoSnoozed,
     onGoArchived,
@@ -885,6 +896,10 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onGoInbox?.();
           break;
+        case "go_calendar":
+          event.preventDefault();
+          onGoCalendar?.();
+          break;
         case "go_drafts":
           event.preventDefault();
           onGoDrafts?.();
@@ -967,6 +982,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onScrollReader,
     onSwitchCategory,
     onGoInbox,
+    onGoCalendar,
     onGoDrafts,
     onGoSnoozed,
     onGoArchived,

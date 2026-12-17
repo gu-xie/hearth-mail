@@ -10,6 +10,7 @@ use crate::state::AppState;
 use crate::storage;
 
 mod accounts;
+mod calendar;
 mod classify;
 mod contacts;
 mod drafts;
@@ -21,6 +22,7 @@ mod threads;
 mod types;
 
 pub use accounts::*;
+pub use calendar::*;
 pub use classify::*;
 pub use contacts::*;
 pub use drafts::*;

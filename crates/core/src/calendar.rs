@@ -1,0 +1,1162 @@
+//! Local-first Calendar domain types and encrypted SQLCipher storage operations.
+//!
+//! Private notes live in the dedicated `private_event_notes` table and are never
+//! included in `.ics` exports or external provider sync payloads.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::db::Database;
+use crate::error::{HearthError, Result};
+use crate::ics::{export_events_to_ics, extract_video_url, parse_ics_events};
+use crate::types::SpaceColorPreset;
+
+pub const DEFAULT_LOCAL_CALENDAR_ID: &str = "cal-local-personal";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarProviderKind {
+    Local,
+    Caldav,
+    Google,
+}
+
+impl CalendarProviderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Caldav => "caldav",
+            Self::Google => "google",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "caldav" => Self::Caldav,
+            "google" => Self::Google,
+            _ => Self::Local,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventStatus {
+    Confirmed,
+    Tentative,
+    Cancelled,
+}
+
+impl EventStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Tentative => "tentative",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "tentative" => Self::Tentative,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Confirmed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RsvpStatus {
+    Accepted,
+    Tentative,
+    Declined,
+    NeedsAction,
+}
+
+impl RsvpStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Tentative => "tentative",
+            Self::Declined => "declined",
+            Self::NeedsAction => "needs_action",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "accepted" => Self::Accepted,
+            "tentative" => Self::Tentative,
+            "declined" => Self::Declined,
+            _ => Self::NeedsAction,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Calendar {
+    pub id: String,
+    pub account_id: Option<String>,
+    pub space_id: Option<String>,
+    pub provider: CalendarProviderKind,
+    pub provider_calendar_id: Option<String>,
+    pub name: String,
+    pub color_preset: SpaceColorPreset,
+    pub is_primary: bool,
+    pub is_visible: bool,
+    pub is_read_only: bool,
+    pub is_local_only: bool,
+    pub sync_token: Option<String>,
+    pub sort_order: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateCalendarRequest {
+    pub name: String,
+    pub color_preset: SpaceColorPreset,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub is_local_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCalendarRequest {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub color_preset: Option<SpaceColorPreset>,
+    #[serde(default)]
+    pub space_id: Option<Option<String>>,
+    #[serde(default)]
+    pub is_visible: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarAttendee {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub event_id: String,
+    pub email: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default = "default_rsvp_needs_action")]
+    pub rsvp_status: RsvpStatus,
+    #[serde(default)]
+    pub is_optional: bool,
+    #[serde(default)]
+    pub is_organizer: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarEvent {
+    pub id: String,
+    pub calendar_id: String,
+    pub uid: String,
+    pub provider_event_id: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub location: Option<String>,
+    pub video_url: Option<String>,
+    pub start_at: DateTime<Utc>,
+    pub end_at: DateTime<Utc>,
+    pub timezone: String,
+    pub is_all_day: bool,
+    pub rrule: Option<String>,
+    pub status: EventStatus,
+    pub self_rsvp: RsvpStatus,
+    pub organizer_email: Option<String>,
+    pub organizer_name: Option<String>,
+    pub linked_thread_id: Option<String>,
+    pub is_timeblock: bool,
+    #[serde(default)]
+    pub attendees: Vec<CalendarAttendee>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListCalendarEventsRequest {
+    #[serde(default)]
+    pub range_start: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub range_end: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub calendar_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub include_hidden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateCalendarEventRequest {
+    pub calendar_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub video_url: Option<String>,
+    pub start_at: DateTime<Utc>,
+    pub end_at: DateTime<Utc>,
+    #[serde(default = "default_timezone")]
+    pub timezone: String,
+    #[serde(default)]
+    pub is_all_day: bool,
+    #[serde(default)]
+    pub rrule: Option<String>,
+    #[serde(default = "default_event_status")]
+    pub status: EventStatus,
+    #[serde(default = "default_rsvp_accepted")]
+    pub self_rsvp: RsvpStatus,
+    #[serde(default)]
+    pub organizer_email: Option<String>,
+    #[serde(default)]
+    pub organizer_name: Option<String>,
+    #[serde(default)]
+    pub linked_thread_id: Option<String>,
+    #[serde(default)]
+    pub is_timeblock: bool,
+    #[serde(default)]
+    pub attendees: Vec<CalendarAttendee>,
+    #[serde(default)]
+    pub uid: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCalendarEventRequest {
+    pub id: String,
+    #[serde(default)]
+    pub calendar_id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub location: Option<Option<String>>,
+    #[serde(default)]
+    pub video_url: Option<Option<String>>,
+    #[serde(default)]
+    pub start_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub end_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub is_all_day: Option<bool>,
+    #[serde(default)]
+    pub rrule: Option<Option<String>>,
+    #[serde(default)]
+    pub status: Option<EventStatus>,
+    #[serde(default)]
+    pub self_rsvp: Option<RsvpStatus>,
+    #[serde(default)]
+    pub linked_thread_id: Option<Option<String>>,
+    #[serde(default)]
+    pub is_timeblock: Option<bool>,
+    #[serde(default)]
+    pub attendees: Option<Vec<CalendarAttendee>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateEventNote {
+    pub event_id: String,
+    pub markdown: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportIcsRequest {
+    pub calendar_id: String,
+    pub ics_content: String,
+    #[serde(default)]
+    pub linked_thread_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportIcsResult {
+    pub imported: Vec<CalendarEvent>,
+    pub updated_count: usize,
+    pub skipped_count: usize,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_timezone() -> String {
+    "UTC".to_string()
+}
+fn default_event_status() -> EventStatus {
+    EventStatus::Confirmed
+}
+fn default_rsvp_accepted() -> RsvpStatus {
+    RsvpStatus::Accepted
+}
+fn default_rsvp_needs_action() -> RsvpStatus {
+    RsvpStatus::NeedsAction
+}
+
+/// Validates a user-supplied or extracted video URL (strictly `https://`, no whitespace/controls).
+pub fn sanitize_video_url(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.starts_with("https://") {
+        return None;
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn parse_rfc3339_utc(s: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(s)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now())
+}
+
+fn row_to_calendar(row: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
+    let provider_raw: String = row.get(3)?;
+    let color_raw: String = row.get(6)?;
+    let created_raw: String = row.get(13)?;
+    let updated_raw: String = row.get(14)?;
+    Ok(Calendar {
+        id: row.get(0)?,
+        account_id: row.get(1)?,
+        space_id: row.get(2)?,
+        provider: CalendarProviderKind::parse(&provider_raw),
+        provider_calendar_id: row.get(4)?,
+        name: row.get(5)?,
+        color_preset: SpaceColorPreset::parse(&color_raw).unwrap_or(SpaceColorPreset::Cobalt),
+        is_primary: row.get::<_, i64>(7)? != 0,
+        is_visible: row.get::<_, i64>(8)? != 0,
+        is_read_only: row.get::<_, i64>(9)? != 0,
+        is_local_only: row.get::<_, i64>(10)? != 0,
+        sync_token: row.get(11)?,
+        sort_order: row.get(12)?,
+        created_at: parse_rfc3339_utc(&created_raw),
+        updated_at: parse_rfc3339_utc(&updated_raw),
+    })
+}
+
+fn load_attendees_for_events(
+    conn: &Connection,
+    event_ids: &[String],
+) -> Result<HashMap<String, Vec<CalendarAttendee>>> {
+    let mut map: HashMap<String, Vec<CalendarAttendee>> = HashMap::new();
+    if event_ids.is_empty() {
+        return Ok(map);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, event_id, email, display_name, rsvp_status, is_optional, is_organizer
+         FROM calendar_event_attendees
+         ORDER BY is_organizer DESC, email ASC",
+    )?;
+    let id_set: std::collections::HashSet<&str> = event_ids.iter().map(|s| s.as_str()).collect();
+    let rows = stmt.query_map([], |row| {
+        let rsvp_raw: String = row.get(4)?;
+        Ok(CalendarAttendee {
+            id: row.get(0)?,
+            event_id: row.get(1)?,
+            email: row.get(2)?,
+            display_name: row.get(3)?,
+            rsvp_status: RsvpStatus::parse(&rsvp_raw),
+            is_optional: row.get::<_, i64>(5)? != 0,
+            is_organizer: row.get::<_, i64>(6)? != 0,
+        })
+    })?;
+    for att in rows {
+        let att = att?;
+        if id_set.contains(att.event_id.as_str()) {
+            map.entry(att.event_id.clone()).or_default().push(att);
+        }
+    }
+    Ok(map)
+}
+
+fn row_to_event_without_attendees(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalendarEvent> {
+    let start_raw: String = row.get(8)?;
+    let end_raw: String = row.get(9)?;
+    let status_raw: String = row.get(13)?;
+    let rsvp_raw: String = row.get(14)?;
+    let created_raw: String = row.get(19)?;
+    let updated_raw: String = row.get(20)?;
+    Ok(CalendarEvent {
+        id: row.get(0)?,
+        calendar_id: row.get(1)?,
+        uid: row.get(2)?,
+        provider_event_id: row.get(3)?,
+        title: row.get(4)?,
+        description: row.get(5)?,
+        location: row.get(6)?,
+        video_url: row.get(7)?,
+        start_at: parse_rfc3339_utc(&start_raw),
+        end_at: parse_rfc3339_utc(&end_raw),
+        timezone: row.get(10)?,
+        is_all_day: row.get::<_, i64>(11)? != 0,
+        rrule: row.get(12)?,
+        status: EventStatus::parse(&status_raw),
+        self_rsvp: RsvpStatus::parse(&rsvp_raw),
+        organizer_email: row.get(15)?,
+        organizer_name: row.get(16)?,
+        linked_thread_id: row.get(17)?,
+        is_timeblock: row.get::<_, i64>(18)? != 0,
+        attendees: Vec::new(),
+        created_at: parse_rfc3339_utc(&created_raw),
+        updated_at: parse_rfc3339_utc(&updated_raw),
+    })
+}
+
+fn replace_event_attendees(
+    conn: &Connection,
+    event_id: &str,
+    attendees: &[CalendarAttendee],
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM calendar_event_attendees WHERE event_id = ?1",
+        params![event_id],
+    )?;
+    for att in attendees {
+        let email = att.email.trim();
+        if email.is_empty() {
+            continue;
+        }
+        let att_id = if att.id.trim().is_empty() {
+            format!("att-{}", Uuid::new_v4())
+        } else {
+            att.id.clone()
+        };
+        conn.execute(
+            "INSERT INTO calendar_event_attendees (
+                id, event_id, email, display_name, rsvp_status, is_optional, is_organizer
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                att_id,
+                event_id,
+                email,
+                att.display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                att.rsvp_status.as_str(),
+                i64::from(att.is_optional),
+                i64::from(att.is_organizer),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+impl Database {
+    pub fn list_calendars(&self) -> Result<Vec<Calendar>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
+                        is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
+                        created_at, updated_at
+                 FROM calendars
+                 ORDER BY is_primary DESC, sort_order ASC, name COLLATE NOCASE ASC",
+            )?;
+            let rows = stmt.query_map([], row_to_calendar)?;
+            let mut calendars = Vec::new();
+            for row in rows {
+                calendars.push(row?);
+            }
+            Ok(calendars)
+        })
+    }
+
+    pub fn create_calendar(&self, req: &CreateCalendarRequest) -> Result<Calendar> {
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err(HearthError::Config(
+                "Calendar name cannot be empty.".to_string(),
+            ));
+        }
+        if name.chars().count() > 48 {
+            return Err(HearthError::Config(
+                "Calendar name must be 48 characters or fewer.".to_string(),
+            ));
+        }
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let id = format!("cal-{}", Uuid::new_v4());
+
+        self.with_connection(|conn| {
+            let max_order: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM calendars",
+                [],
+                |row| row.get(0),
+            )?;
+            let sort_order = max_order + 1;
+            conn.execute(
+                "INSERT INTO calendars (
+                    id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
+                    is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
+                    created_at, updated_at
+                ) VALUES (?1, ?2, ?3, 'local', NULL, ?4, ?5, 0, 1, 0, ?6, NULL, ?7, ?8, ?9)",
+                params![
+                    id,
+                    req.account_id,
+                    req.space_id,
+                    name,
+                    req.color_preset.as_str(),
+                    i64::from(req.is_local_only),
+                    sort_order,
+                    now_str,
+                    now_str,
+                ],
+            )?;
+            let cal = conn.query_row(
+                "SELECT id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
+                        is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
+                        created_at, updated_at
+                 FROM calendars WHERE id = ?1",
+                params![id],
+                row_to_calendar,
+            )?;
+            Ok(cal)
+        })
+    }
+
+    pub fn update_calendar(&self, req: &UpdateCalendarRequest) -> Result<Calendar> {
+        let now_str = Utc::now().to_rfc3339();
+        self.with_connection(|conn| {
+            let existing: Calendar = conn
+                .query_row(
+                    "SELECT id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
+                            is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
+                            created_at, updated_at
+                     FROM calendars WHERE id = ?1",
+                    params![req.id],
+                    row_to_calendar,
+                )
+                .optional()?
+                .ok_or_else(|| HearthError::Config(format!("Calendar not found: {}", req.id)))?;
+
+            let name = match &req.name {
+                Some(n) => {
+                    let trimmed = n.trim();
+                    if trimmed.is_empty() {
+                        return Err(HearthError::Config(
+                            "Calendar name cannot be empty.".to_string(),
+                        ));
+                    }
+                    trimmed.to_string()
+                }
+                None => existing.name,
+            };
+            let color_preset = req.color_preset.unwrap_or(existing.color_preset);
+            let space_id = match &req.space_id {
+                Some(inner) => inner.clone(),
+                None => existing.space_id,
+            };
+            let is_visible = req.is_visible.unwrap_or(existing.is_visible);
+
+            conn.execute(
+                "UPDATE calendars
+                 SET name = ?1, color_preset = ?2, space_id = ?3, is_visible = ?4, updated_at = ?5
+                 WHERE id = ?6",
+                params![
+                    name,
+                    color_preset.as_str(),
+                    space_id,
+                    i64::from(is_visible),
+                    now_str,
+                    req.id,
+                ],
+            )?;
+            let updated = conn.query_row(
+                "SELECT id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
+                        is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
+                        created_at, updated_at
+                 FROM calendars WHERE id = ?1",
+                params![req.id],
+                row_to_calendar,
+            )?;
+            Ok(updated)
+        })
+    }
+
+    pub fn delete_calendar(&self, calendar_id: &str) -> Result<()> {
+        self.with_connection(|conn| {
+            let is_primary: Option<i64> = conn
+                .query_row(
+                    "SELECT is_primary FROM calendars WHERE id = ?1",
+                    params![calendar_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match is_primary {
+                None => {
+                    return Err(HearthError::Config(format!(
+                        "Calendar not found: {calendar_id}"
+                    )))
+                }
+                Some(1) => {
+                    return Err(HearthError::Config(
+                        "Cannot delete the primary local calendar.".to_string(),
+                    ))
+                }
+                _ => {}
+            }
+            conn.execute("DELETE FROM calendars WHERE id = ?1", params![calendar_id])?;
+            Ok(())
+        })
+    }
+
+    pub fn list_calendar_events(
+        &self,
+        req: &ListCalendarEventsRequest,
+    ) -> Result<Vec<CalendarEvent>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT e.id, e.calendar_id, e.uid, e.provider_event_id, e.title, e.description,
+                        e.location, e.video_url, e.start_at, e.end_at, e.timezone, e.is_all_day,
+                        e.rrule, e.status, e.self_rsvp, e.organizer_email, e.organizer_name,
+                        e.linked_thread_id, e.is_timeblock, e.created_at, e.updated_at,
+                        c.is_visible, c.space_id
+                 FROM calendar_events e
+                 INNER JOIN calendars c ON c.id = e.calendar_id
+                 ORDER BY e.start_at ASC, e.id ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let ev = row_to_event_without_attendees(row)?;
+                let cal_visible = row.get::<_, i64>(21)? != 0;
+                let cal_space_id: Option<String> = row.get(22)?;
+                Ok((ev, cal_visible, cal_space_id))
+            })?;
+
+            let cal_filter: Option<std::collections::HashSet<&str>> = req
+                .calendar_ids
+                .as_ref()
+                .map(|ids| ids.iter().map(|s| s.as_str()).collect());
+
+            let mut filtered = Vec::new();
+            for item in rows {
+                let (ev, cal_visible, cal_space_id) = item?;
+                if !req.include_hidden && !cal_visible {
+                    continue;
+                }
+                if let Some(ref set) = cal_filter {
+                    if !set.contains(ev.calendar_id.as_str()) {
+                        continue;
+                    }
+                }
+                if let Some(ref target_space) = req.space_id {
+                    if cal_space_id.as_deref() != Some(target_space.as_str()) {
+                        continue;
+                    }
+                }
+                if let Some(range_start) = req.range_start {
+                    if ev.end_at <= range_start {
+                        continue;
+                    }
+                }
+                if let Some(range_end) = req.range_end {
+                    if ev.start_at >= range_end {
+                        continue;
+                    }
+                }
+                filtered.push(ev);
+            }
+
+            let event_ids: Vec<String> = filtered.iter().map(|e| e.id.clone()).collect();
+            let mut att_map = load_attendees_for_events(conn, &event_ids)?;
+            for ev in &mut filtered {
+                if let Some(atts) = att_map.remove(&ev.id) {
+                    ev.attendees = atts;
+                }
+            }
+            Ok(filtered)
+        })
+    }
+
+    pub fn get_calendar_event(&self, event_id: &str) -> Result<Option<CalendarEvent>> {
+        self.with_connection(|conn| {
+            let maybe = conn
+                .query_row(
+                    "SELECT id, calendar_id, uid, provider_event_id, title, description,
+                            location, video_url, start_at, end_at, timezone, is_all_day,
+                            rrule, status, self_rsvp, organizer_email, organizer_name,
+                            linked_thread_id, is_timeblock, created_at, updated_at
+                     FROM calendar_events WHERE id = ?1",
+                    params![event_id],
+                    row_to_event_without_attendees,
+                )
+                .optional()?;
+            let Some(mut ev) = maybe else {
+                return Ok(None);
+            };
+            let mut att_map = load_attendees_for_events(conn, std::slice::from_ref(&ev.id))?;
+            ev.attendees = att_map.remove(&ev.id).unwrap_or_default();
+            Ok(Some(ev))
+        })
+    }
+
+    pub fn create_calendar_event(&self, req: &CreateCalendarEventRequest) -> Result<CalendarEvent> {
+        let title = req.title.trim();
+        if title.is_empty() {
+            return Err(HearthError::Config(
+                "Event title cannot be empty.".to_string(),
+            ));
+        }
+        if req.end_at <= req.start_at {
+            return Err(HearthError::Config(
+                "Event end time must be after start time.".to_string(),
+            ));
+        }
+
+        let id = format!("evt-{}", Uuid::new_v4());
+        let uid = req
+            .uid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{id}@hearth.local"));
+        let now = Utc::now().to_rfc3339();
+        let video_url = sanitize_video_url(req.video_url.as_deref())
+            .or_else(|| req.location.as_deref().and_then(extract_video_url))
+            .or_else(|| extract_video_url(&req.description));
+        let location = req
+            .location
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let tz = if req.timezone.trim().is_empty() {
+            "UTC".to_string()
+        } else {
+            req.timezone.trim().to_string()
+        };
+
+        self.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO calendar_events (
+                    id, calendar_id, uid, provider_event_id, title, description, location,
+                    video_url, start_at, end_at, timezone, is_all_day, rrule, status,
+                    self_rsvp, organizer_email, organizer_name, linked_thread_id, is_timeblock,
+                    created_at, updated_at
+                ) VALUES (
+                    ?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                    ?14, ?15, ?16, ?17, ?18, ?19, ?20
+                )",
+                params![
+                    id,
+                    req.calendar_id,
+                    uid,
+                    title,
+                    req.description,
+                    location,
+                    video_url,
+                    req.start_at.to_rfc3339(),
+                    req.end_at.to_rfc3339(),
+                    tz,
+                    i64::from(req.is_all_day),
+                    req.rrule,
+                    req.status.as_str(),
+                    req.self_rsvp.as_str(),
+                    req.organizer_email,
+                    req.organizer_name,
+                    req.linked_thread_id,
+                    i64::from(req.is_timeblock),
+                    now,
+                    now,
+                ],
+            )?;
+            replace_event_attendees(conn, &id, &req.attendees)?;
+            Ok(())
+        })?;
+
+        self.get_calendar_event(&id)?
+            .ok_or_else(|| HearthError::Config("Failed to load created calendar event".to_string()))
+    }
+
+    pub fn update_calendar_event(&self, req: &UpdateCalendarEventRequest) -> Result<CalendarEvent> {
+        let existing = self
+            .get_calendar_event(&req.id)?
+            .ok_or_else(|| HearthError::Config(format!("Calendar event not found: {}", req.id)))?;
+
+        let title = match &req.title {
+            Some(t) => {
+                let trimmed = t.trim();
+                if trimmed.is_empty() {
+                    return Err(HearthError::Config(
+                        "Event title cannot be empty.".to_string(),
+                    ));
+                }
+                trimmed.to_string()
+            }
+            None => existing.title,
+        };
+        let start_at = req.start_at.unwrap_or(existing.start_at);
+        let end_at = req.end_at.unwrap_or(existing.end_at);
+        if end_at <= start_at {
+            return Err(HearthError::Config(
+                "Event end time must be after start time.".to_string(),
+            ));
+        }
+
+        let calendar_id = req.calendar_id.clone().unwrap_or(existing.calendar_id);
+        let description = req.description.clone().unwrap_or(existing.description);
+        let location = match &req.location {
+            Some(inner) => inner
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            None => existing.location,
+        };
+        let video_url = match &req.video_url {
+            Some(inner) => sanitize_video_url(inner.as_deref()),
+            None => existing.video_url,
+        };
+        let timezone = req
+            .timezone
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or(existing.timezone);
+        let is_all_day = req.is_all_day.unwrap_or(existing.is_all_day);
+        let rrule = match &req.rrule {
+            Some(inner) => inner.clone(),
+            None => existing.rrule,
+        };
+        let status = req.status.unwrap_or(existing.status);
+        let self_rsvp = req.self_rsvp.unwrap_or(existing.self_rsvp);
+        let linked_thread_id = match &req.linked_thread_id {
+            Some(inner) => inner.clone(),
+            None => existing.linked_thread_id,
+        };
+        let is_timeblock = req.is_timeblock.unwrap_or(existing.is_timeblock);
+        let now = Utc::now().to_rfc3339();
+
+        self.with_connection(|conn| {
+            conn.execute(
+                "UPDATE calendar_events
+                 SET calendar_id = ?1, title = ?2, description = ?3, location = ?4,
+                     video_url = ?5, start_at = ?6, end_at = ?7, timezone = ?8,
+                     is_all_day = ?9, rrule = ?10, status = ?11, self_rsvp = ?12,
+                     linked_thread_id = ?13, is_timeblock = ?14, updated_at = ?15
+                 WHERE id = ?16",
+                params![
+                    calendar_id,
+                    title,
+                    description,
+                    location,
+                    video_url,
+                    start_at.to_rfc3339(),
+                    end_at.to_rfc3339(),
+                    timezone,
+                    i64::from(is_all_day),
+                    rrule,
+                    status.as_str(),
+                    self_rsvp.as_str(),
+                    linked_thread_id,
+                    i64::from(is_timeblock),
+                    now,
+                    req.id,
+                ],
+            )?;
+            if let Some(ref atts) = req.attendees {
+                replace_event_attendees(conn, &req.id, atts)?;
+            }
+            Ok(())
+        })?;
+
+        self.get_calendar_event(&req.id)?
+            .ok_or_else(|| HearthError::Config("Failed to reload updated event".to_string()))
+    }
+
+    pub fn delete_calendar_event(&self, event_id: &str) -> Result<()> {
+        self.with_connection(|conn| {
+            let deleted = conn.execute(
+                "DELETE FROM calendar_events WHERE id = ?1",
+                params![event_id],
+            )?;
+            if deleted == 0 {
+                return Err(HearthError::Config(format!(
+                    "Calendar event not found: {event_id}"
+                )));
+            }
+            Ok(())
+        })
+    }
+
+    /// Reads strictly local-only private notes for an event (never synced externally).
+    pub fn get_private_event_note(&self, event_id: &str) -> Result<Option<PrivateEventNote>> {
+        self.with_connection(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT event_id, markdown, updated_at FROM private_event_notes WHERE event_id = ?1",
+                    params![event_id],
+                    |row| {
+                        let updated_raw: String = row.get(2)?;
+                        Ok(PrivateEventNote {
+                            event_id: row.get(0)?,
+                            markdown: row.get(1)?,
+                            updated_at: parse_rfc3339_utc(&updated_raw),
+                        })
+                    },
+                )
+                .optional()?;
+            Ok(row)
+        })
+    }
+
+    /// Persists strictly local-only private notes for an event in SQLCipher.
+    pub fn set_private_event_note(
+        &self,
+        event_id: &str,
+        markdown: &str,
+    ) -> Result<PrivateEventNote> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        self.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO private_event_notes (event_id, markdown, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(event_id) DO UPDATE SET markdown = excluded.markdown, updated_at = excluded.updated_at",
+                params![event_id, markdown, now_str],
+            )?;
+            Ok(PrivateEventNote {
+                event_id: event_id.to_string(),
+                markdown: markdown.to_string(),
+                updated_at: now,
+            })
+        })
+    }
+
+    /// Parses an `.ics` payload and inserts or updates matching UIDs inside `calendar_id`.
+    pub fn import_ics_events(&self, req: &ImportIcsRequest) -> Result<ImportIcsResult> {
+        let parsed = parse_ics_events(&req.ics_content);
+        if parsed.is_empty() {
+            return Ok(ImportIcsResult {
+                imported: Vec::new(),
+                updated_count: 0,
+                skipped_count: 0,
+            });
+        }
+
+        let mut imported = Vec::new();
+        let mut updated_count = 0usize;
+
+        for item in parsed {
+            let existing_id: Option<String> = self.with_connection(|conn| {
+                conn.query_row(
+                    "SELECT id FROM calendar_events WHERE calendar_id = ?1 AND uid = ?2 LIMIT 1",
+                    params![req.calendar_id, item.uid],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(HearthError::from)
+            })?;
+
+            if let Some(eid) = existing_id {
+                let updated = self.update_calendar_event(&UpdateCalendarEventRequest {
+                    id: eid,
+                    calendar_id: None,
+                    title: Some(item.title),
+                    description: Some(item.description),
+                    location: Some(item.location),
+                    video_url: Some(item.video_url),
+                    start_at: Some(item.start_at),
+                    end_at: Some(item.end_at),
+                    timezone: Some(item.timezone),
+                    is_all_day: Some(item.is_all_day),
+                    rrule: Some(item.rrule),
+                    status: Some(item.status),
+                    self_rsvp: None,
+                    linked_thread_id: req.linked_thread_id.clone().map(Some),
+                    is_timeblock: None,
+                    attendees: Some(item.attendees),
+                })?;
+                updated_count += 1;
+                imported.push(updated);
+            } else {
+                let is_invite = item
+                    .method
+                    .as_deref()
+                    .map(|m| m.eq_ignore_ascii_case("REQUEST"))
+                    .unwrap_or(false)
+                    || !item.attendees.is_empty();
+                let created = self.create_calendar_event(&CreateCalendarEventRequest {
+                    calendar_id: req.calendar_id.clone(),
+                    title: item.title,
+                    description: item.description,
+                    location: item.location,
+                    video_url: item.video_url,
+                    start_at: item.start_at,
+                    end_at: item.end_at,
+                    timezone: item.timezone,
+                    is_all_day: item.is_all_day,
+                    rrule: item.rrule,
+                    status: item.status,
+                    self_rsvp: if is_invite {
+                        RsvpStatus::NeedsAction
+                    } else {
+                        RsvpStatus::Accepted
+                    },
+                    organizer_email: item.organizer_email,
+                    organizer_name: item.organizer_name,
+                    linked_thread_id: req.linked_thread_id.clone(),
+                    is_timeblock: false,
+                    attendees: item.attendees,
+                    uid: Some(item.uid),
+                })?;
+                imported.push(created);
+            }
+        }
+
+        Ok(ImportIcsResult {
+            imported,
+            updated_count,
+            skipped_count: 0,
+        })
+    }
+
+    /// Exports all events for a calendar as RFC 5545 `.ics` (private notes strictly omitted).
+    pub fn export_calendar_ics(&self, calendar_id: &str) -> Result<String> {
+        let calendars = self.list_calendars()?;
+        let cal = calendars
+            .into_iter()
+            .find(|c| c.id == calendar_id)
+            .ok_or_else(|| HearthError::Config(format!("Calendar not found: {calendar_id}")))?;
+        let events = self.list_calendar_events(&ListCalendarEventsRequest {
+            calendar_ids: Some(vec![calendar_id.to_string()]),
+            include_hidden: true,
+            ..Default::default()
+        })?;
+        Ok(export_events_to_ics(&cal.name, &events))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    #[test]
+    fn calendar_crud_private_notes_and_ics_isolation() {
+        let db = Database::open_in_memory().expect("in-memory db opens");
+        let initial = db.list_calendars().expect("lists seeded calendar");
+        assert!(initial.iter().any(|c| c.id == DEFAULT_LOCAL_CALENDAR_ID && c.is_primary));
+
+        let work = db
+            .create_calendar(&CreateCalendarRequest {
+                name: "Product".to_string(),
+                color_preset: SpaceColorPreset::Cobalt,
+                space_id: None,
+                account_id: None,
+                is_local_only: true,
+            })
+            .expect("creates work calendar");
+        assert_eq!(work.name, "Product");
+        assert!(work.is_local_only);
+
+        let start = Utc::now();
+        let end = start + Duration::hours(1);
+        let ev = db
+            .create_calendar_event(&CreateCalendarEventRequest {
+                calendar_id: work.id.clone(),
+                title: "Design Critique".to_string(),
+                description: "Walk through calendar grid https://meet.google.com/aaa-bbbb-ccc"
+                    .to_string(),
+                location: Some("Studio A".to_string()),
+                video_url: None,
+                start_at: start,
+                end_at: end,
+                timezone: "America/Chicago".to_string(),
+                is_all_day: false,
+                rrule: None,
+                status: EventStatus::Confirmed,
+                self_rsvp: RsvpStatus::Accepted,
+                organizer_email: Some("maya@example.com".to_string()),
+                organizer_name: Some("Maya Lin".to_string()),
+                linked_thread_id: None,
+                is_timeblock: false,
+                attendees: vec![CalendarAttendee {
+                    id: String::new(),
+                    event_id: String::new(),
+                    email: "devon@example.com".to_string(),
+                    display_name: Some("Devon Park".to_string()),
+                    rsvp_status: RsvpStatus::Accepted,
+                    is_optional: false,
+                    is_organizer: false,
+                }],
+                uid: None,
+            })
+            .expect("creates event");
+        assert_eq!(
+            ev.video_url.as_deref(),
+            Some("https://meet.google.com/aaa-bbbb-ccc")
+        );
+        assert_eq!(ev.attendees.len(), 1);
+
+        // Save strictly local private note and confirm `.ics` export NEVER leaks it.
+        db.set_private_event_note(&ev.id, "PRIVATE-LOCAL-ONLY-THOUGHT")
+            .expect("saves private note");
+        let loaded_note = db
+            .get_private_event_note(&ev.id)
+            .expect("reads note")
+            .expect("note exists");
+        assert_eq!(loaded_note.markdown, "PRIVATE-LOCAL-ONLY-THOUGHT");
+
+        let ics = db.export_calendar_ics(&work.id).expect("exports ics");
+        assert!(ics.contains("Design Critique"));
+        assert!(!ics.contains("PRIVATE-LOCAL-ONLY-THOUGHT"));
+
+        // Primary calendar cannot be deleted; secondary calendar can.
+        assert!(db.delete_calendar(DEFAULT_LOCAL_CALENDAR_ID).is_err());
+        db.delete_calendar(&work.id).expect("deletes work calendar");
+        assert!(db.get_calendar_event(&ev.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn import_ics_deduplicates_by_uid() {
+        let db = Database::open_in_memory().expect("in-memory db opens");
+        let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
+UID:dedup-1@example.com\r\nDTSTART:20261217T160000Z\r\nDTEND:20261217T164500Z\r\n\
+SUMMARY:Initial Title\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+        let first = db
+            .import_ics_events(&ImportIcsRequest {
+                calendar_id: DEFAULT_LOCAL_CALENDAR_ID.to_string(),
+                ics_content: ics.to_string(),
+                linked_thread_id: None,
+            })
+            .expect("first import");
+        assert_eq!(first.imported.len(), 1);
+        assert_eq!(first.updated_count, 0);
+        assert_eq!(first.imported[0].self_rsvp, RsvpStatus::NeedsAction);
+
+        let updated_ics = ics.replace("Initial Title", "Updated Title");
+        let second = db
+            .import_ics_events(&ImportIcsRequest {
+                calendar_id: DEFAULT_LOCAL_CALENDAR_ID.to_string(),
+                ics_content: updated_ics,
+                linked_thread_id: None,
+            })
+            .expect("second import");
+        assert_eq!(second.imported.len(), 1);
+        assert_eq!(second.updated_count, 1);
+        assert_eq!(second.imported[0].title, "Updated Title");
+    }
+}

@@ -9,7 +9,7 @@ import { DEFAULT_APP_CONFIG } from "../ui/settings";
 
 export const SETTINGS_SHORTCUT_DEDUPE_MS = 500;
 
-export type AppView = "inbox" | "settings" | "onboarding";
+export type AppView = "inbox" | "calendar" | "settings" | "onboarding";
 export type DemoUpdateState = "available" | "installing" | "ready" | "error";
 
 export type ReplyTarget = {
