@@ -1,0 +1,357 @@
+/*
+ * Hearth Mail — Atmospheres & Paper & Ink
+ *
+ * Layered offline backdrop, graduated frost glass levels, framed pane gutters,
+ * Inbox Zero reveal, local email reading voice, and compose focus desk.
+ * Loaded after tokens.css and before forcedColors.css so default users remain
+ * untouched and Windows High Contrast cleanly overrides all decorative layers.
+ */
+
+.hearth-atmosphere-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+/* Keep app content cleanly above the fixed backdrop without trapping modals */
+.app-frame,
+.hearth-settings-root,
+.hearth-first-run,
+.cal-workspace,
+.storage-recovery {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-atmosphere],
+:root[data-atmosphere] body,
+:root[data-atmosphere] #root,
+:root[data-atmosphere] .app-shell,
+:root[data-atmosphere] .app-frame {
+  background: transparent;
+}
+
+.hearth-atmosphere-media {
+  position: absolute;
+  inset: -24px;
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-position: center;
+  filter: blur(var(--atmo-bg-blur, 9px)) var(--atmo-solar-filter, none);
+  transform: scale(1.03);
+  transform-origin: center;
+  transition: opacity 280ms var(--ease-out), filter 240ms var(--ease-out);
+  will-change: transform, opacity;
+}
+
+/* Subtle procedural contour lines for Topographic Ink (zero network assets) */
+.hearth-atmosphere-media[data-procedural="topo-ink"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.22;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' viewBox='0 0 640 640'%3E%3Cg fill='none' stroke='%23ffffff' stroke-width='1.1'%3E%3Cpath d='M-40 120 C 120 40, 260 220, 440 140 S 600 40, 700 130'/%3E%3Cpath d='M-40 180 C 130 95, 250 275, 450 190 S 610 95, 700 185'/%3E%3Cpath d='M-40 245 C 140 160, 260 330, 460 245 S 620 155, 700 245'/%3E%3Cpath d='M-40 320 C 110 250, 290 405, 470 315 S 620 230, 700 320'/%3E%3Cpath d='M-40 405 C 120 340, 280 490, 480 395 S 620 315, 700 405'/%3E%3Cpath d='M-40 495 C 140 435, 290 565, 490 480 S 625 405, 700 495'/%3E%3Cellipse cx='190' cy='180' rx='95' ry='52'/%3E%3Cellipse cx='190' cy='180' rx='54' ry='28'/%3E%3Cellipse cx='490' cy='430' rx='112' ry='62'/%3E%3Cellipse cx='490' cy='430' rx='66' ry='34'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 640px 640px;
+}
+
+:root[data-theme="light"] .hearth-atmosphere-media[data-procedural="topo-ink"]::after {
+  opacity: 0.14;
+  filter: invert(1);
+}
+
+.hearth-atmosphere-solar {
+  position: absolute;
+  inset: 0;
+  background: var(--atmo-solar-overlay, transparent);
+  transition: background 600ms var(--ease-out);
+}
+
+.hearth-atmosphere-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--atmo-scrim, transparent);
+  transition: background 240ms var(--ease-out);
+}
+
+@keyframes hearthAtmosphereDrift {
+  0% {
+    transform: scale(1.04) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.085) translate3d(-1.2%, -0.8%, 0);
+  }
+  100% {
+    transform: scale(1.04) translate3d(0, 0, 0);
+  }
+}
+
+:root[data-atmosphere][data-ambient-motion="true"] .hearth-atmosphere-media {
+  animation: hearthAtmosphereDrift 56s ease-in-out infinite;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Glass Frost levels when an Atmosphere is active                            */
+/* -------------------------------------------------------------------------- */
+
+:root[data-atmosphere][data-theme="dark"],
+:root[data-atmosphere][data-theme="dark"][data-frost="frosted"],
+:root[data-atmosphere][data-theme="dark"] [data-theme="dark"] {
+  --bg-sidebar: var(--atmo-sidebar-dark-frosted);
+  --bg-list: var(--atmo-list-dark-frosted);
+  --bg-reader: var(--atmo-reader-dark-frosted);
+  --glass-blur: 24px;
+}
+
+:root[data-atmosphere][data-theme="light"],
+:root[data-atmosphere][data-theme="light"][data-frost="frosted"],
+:root[data-atmosphere][data-theme="light"] [data-theme="light"] {
+  --bg-sidebar: var(--atmo-sidebar-light-frosted);
+  --bg-list: var(--atmo-list-light-frosted);
+  --bg-reader: var(--atmo-reader-light-frosted);
+  --glass-blur: 24px;
+}
+
+:root[data-atmosphere][data-theme="dark"][data-frost="crystal"],
+:root[data-atmosphere][data-theme="dark"][data-frost="crystal"] [data-theme="dark"] {
+  --bg-sidebar: var(--atmo-sidebar-dark-crystal);
+  --bg-list: var(--atmo-list-dark-crystal);
+  --bg-reader: var(--atmo-reader-dark-crystal);
+  --glass-blur: 16px;
+}
+
+:root[data-atmosphere][data-theme="light"][data-frost="crystal"],
+:root[data-atmosphere][data-theme="light"][data-frost="crystal"] [data-theme="light"] {
+  --bg-sidebar: var(--atmo-sidebar-light-crystal);
+  --bg-list: var(--atmo-list-light-crystal);
+  --bg-reader: var(--atmo-reader-light-crystal);
+  --glass-blur: 16px;
+}
+
+:root[data-atmosphere][data-theme="dark"][data-frost="solid"],
+:root[data-atmosphere][data-theme="dark"][data-frost="solid"] [data-theme="dark"] {
+  --bg-sidebar: var(--atmo-sidebar-dark-solid);
+  --bg-list: var(--atmo-list-dark-solid);
+  --bg-reader: var(--atmo-reader-dark-solid);
+  --glass-blur: 12px;
+}
+
+:root[data-atmosphere][data-theme="light"][data-frost="solid"],
+:root[data-atmosphere][data-theme="light"][data-frost="solid"] [data-theme="light"] {
+  --bg-sidebar: var(--atmo-sidebar-light-solid);
+  --bg-list: var(--atmo-list-light-solid);
+  --bg-reader: var(--atmo-reader-light-solid);
+  --glass-blur: 12px;
+}
+
+:root[data-atmosphere] .list-pane,
+:root[data-atmosphere] .reader-pane,
+:root[data-atmosphere] .hearth-settings-root {
+  backdrop-filter: blur(var(--glass-blur)) saturate(125%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(125%);
+}
+
+:root[data-atmosphere] {
+  --focus-color: var(--accent);
+  accent-color: var(--accent);
+  --accent-outline: color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Framed pane layout (floating rounded cards with scenic gutters)            */
+/* -------------------------------------------------------------------------- */
+
+:root[data-pane-style="framed"] .app-shell:not([data-narrow]) {
+  padding: var(--space-2);
+  gap: var(--space-2);
+}
+
+:root[data-pane-style="framed"] .app-shell:not([data-narrow]) .sidebar,
+:root[data-pane-style="framed"] .app-shell:not([data-narrow]) .list-pane,
+:root[data-pane-style="framed"] .app-shell:not([data-narrow]) .reader-pane {
+  border-radius: var(--radius-lg);
+  border: var(--hairline) solid var(--border-strong);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Inbox Zero "Open the Window" reveal                                        */
+/* -------------------------------------------------------------------------- */
+
+:root[data-atmosphere][data-inbox-zero-reveal="true"] .reader-pane.is-empty {
+  background: transparent;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+:root[data-atmosphere][data-inbox-zero-reveal="true"] .reader-pane.is-empty .reader-toolbar {
+  background: var(--bg-sidebar);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+:root[data-atmosphere][data-inbox-zero-reveal="true"] .reader-pane.is-empty .reader-empty {
+  background: var(--bg-glass);
+  border: var(--hairline) solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: var(--space-6) var(--space-7);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--shadow-card);
+  max-width: 340px;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Paper & Ink — local email reading voice, paper tint & grain                */
+/* -------------------------------------------------------------------------- */
+
+:root[data-reading-font="serif"] .msg-body {
+  font-family: "New York", "Iowan Old Style", Charter, Georgia, Cambria, "Times New Roman", serif;
+}
+
+:root[data-reading-font="mono"] .msg-body {
+  font-family: var(--font-mono);
+  font-size: var(--text-base);
+}
+
+:root[data-reading-spacing="compact"] .msg-body {
+  line-height: var(--leading-compact);
+}
+
+:root[data-reading-spacing="book"] .msg-body {
+  line-height: var(--leading-book);
+}
+
+:root[data-reading-measure="narrow"] .msg-body,
+:root[data-reading-measure="narrow"] .msg-html {
+  max-width: 62ch;
+}
+
+:root[data-reading-measure="comfortable"] .msg-body,
+:root[data-reading-measure="comfortable"] .msg-html {
+  max-width: 78ch;
+}
+
+:root[data-reading-measure="wide"] .msg-body,
+:root[data-reading-measure="wide"] .msg-html {
+  max-width: none;
+}
+
+:root[data-email-paper="newsprint"] .msg-html-canvas:not([data-canvas]),
+:root[data-email-paper="match"] .msg-html-canvas:not([data-canvas]),
+:root[data-email-paper="frosted"] .msg-html-canvas:not([data-canvas]) {
+  background: var(--email-paper-canvas, var(--email-canvas));
+  border: var(--hairline) solid var(--email-paper-border, var(--border-strong));
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+}
+
+:root[data-email-paper="newsprint"] .msg-html-canvas:not([data-canvas]) .msg-html-frame,
+:root[data-email-paper="match"] .msg-html-canvas:not([data-canvas]) .msg-html-frame,
+:root[data-email-paper="frosted"] .msg-html-canvas:not([data-canvas]) .msg-html-frame {
+  background: var(--email-paper-canvas, var(--email-canvas));
+}
+
+:root[data-email-paper="white"] .msg-html-canvas {
+  background: var(--email-canvas);
+  border: var(--hairline) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+}
+
+:root[data-email-paper="frosted"] .msg-body {
+  background: color-mix(in srgb, var(--email-paper-canvas, var(--bg-surface)) 86%, transparent);
+  color: var(--email-paper-text, var(--text-primary));
+  border: var(--hairline) solid var(--email-paper-border, var(--border-hairline));
+  border-radius: var(--radius-md);
+  padding: var(--space-4) var(--space-5);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+:root[data-theme="dark"][data-email-paper="frosted"] .msg-body {
+  background: var(--atmo-paper-frosted-dark);
+  color: var(--text-primary);
+  border-color: var(--border-hairline);
+}
+
+:root[data-email-paper="newsprint"] .msg-body {
+  background: var(--email-paper-canvas);
+  color: var(--email-paper-text);
+  border: var(--hairline) solid var(--email-paper-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4) var(--space-5);
+}
+
+:root[data-paper-grain="true"] .msg-html-canvas::after,
+:root[data-paper-grain="true"] .reader-pane::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.025;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
+}
+
+:root[data-paper-grain="true"] .reader-pane {
+  position: relative;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Compose Focus Desk (soft calm dim around drafting modal)                   */
+/* -------------------------------------------------------------------------- */
+
+:root[data-focus-desk="true"] .hearth-compose-root.overlay {
+  background: var(--atmo-focus-scrim-dark);
+  backdrop-filter: blur(12px) saturate(90%);
+  -webkit-backdrop-filter: blur(12px) saturate(90%);
+}
+
+:root[data-theme="light"][data-focus-desk="true"] .hearth-compose-root.overlay {
+  background: var(--atmo-focus-scrim-light);
+  backdrop-filter: blur(12px) saturate(95%);
+  -webkit-backdrop-filter: blur(12px) saturate(95%);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reduced motion & reduced transparency accessibility                        */
+/* -------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-atmosphere][data-ambient-motion="true"] .hearth-atmosphere-media {
+    animation: none;
+    transform: scale(1.03);
+  }
+  .hearth-atmosphere-media,
+  .hearth-atmosphere-solar,
+  .hearth-atmosphere-scrim {
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-atmosphere][data-theme="dark"],
+  :root[data-atmosphere][data-theme="dark"] [data-theme="dark"] {
+    --bg-sidebar: var(--atmo-sidebar-dark-opaque);
+    --bg-list: var(--atmo-list-dark-opaque);
+    --bg-reader: var(--atmo-reader-dark-opaque);
+    --glass-blur: 0px;
+  }
+  :root[data-atmosphere][data-theme="light"],
+  :root[data-atmosphere][data-theme="light"] [data-theme="light"] {
+    --bg-sidebar: var(--atmo-sidebar-light-opaque);
+    --bg-list: var(--atmo-list-light-opaque);
+    --bg-reader: var(--atmo-reader-light-opaque);
+    --glass-blur: 0px;
+  }
+  :root[data-atmosphere] .list-pane,
+  :root[data-atmosphere] .reader-pane,
+  :root[data-atmosphere] .hearth-settings-root {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}

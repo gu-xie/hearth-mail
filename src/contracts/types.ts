@@ -627,6 +627,47 @@ export type ColorPalette = "indigo" | "hearth" | "pine";
 export type ThemeMode = "system" | "light" | "dark";
 export type DarkEmailMode = "always" | "needed" | "off";
 export type DarkEmailSenderPref = "original" | "dark";
+export type GlassFrost = "crystal" | "frosted" | "solid";
+export type PaneStyle = "seamless" | "framed";
+export type AccentHarmony =
+  | "auto"
+  | "neutral"
+  | "pine"
+  | "terracotta"
+  | "slate"
+  | "amber"
+  | "lavender"
+  | "rose";
+export type EmailPaper =
+  | "auto"
+  | "white"
+  | "newsprint"
+  | "slate"
+  | "match"
+  | "frosted";
+export type ReadingFont = "sans" | "serif" | "mono";
+export type ReadingSpacing = "compact" | "cozy" | "book";
+export type ReadingMeasure = "narrow" | "comfortable" | "wide";
+
+export interface AppearanceConfig {
+  preset?: string;
+  frost?: GlassFrost;
+  blur?: number;
+  scrim?: number;
+  accent?: AccentHarmony;
+  pane_style?: PaneStyle;
+  solar_drift?: boolean;
+  daily_rotation?: boolean;
+  ambient_motion?: boolean;
+  inbox_zero_reveal?: boolean;
+  email_paper?: EmailPaper;
+  reading_font?: ReadingFont;
+  reading_spacing?: ReadingSpacing;
+  reading_measure?: ReadingMeasure;
+  paper_grain?: boolean;
+  focus_desk?: boolean;
+  custom_accent_hue?: number | null;
+}
 
 export interface LayoutConfig {
   split_inbox: boolean;
@@ -637,6 +678,7 @@ export interface LayoutConfig {
   dark_email_mode?: DarkEmailMode;
   dark_email_dim_images?: boolean;
   dark_email_sender_prefs?: Record<string, DarkEmailSenderPref>;
+  appearance?: AppearanceConfig;
 }
 
 export interface PrivacyConfig {
