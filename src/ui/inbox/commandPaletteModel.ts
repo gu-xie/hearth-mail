@@ -110,6 +110,8 @@ export interface BuildPaletteItemsOptions {
   onOpenSpamFolder?: () => void;
   onOpenMovePicker?: () => void;
   onOpenSnoozePicker?: () => void;
+  onOpenSweep?: () => void;
+  onOpenSweepHistory?: () => void;
   onUnsnooze?: (thread: Thread) => void;
   onOpenSnoozed?: () => void;
   onReply: (thread: Thread) => void;
@@ -202,6 +204,31 @@ export function buildCommandPaletteItems(
         if (selectedThread) opts.onArchive(selectedThread);
       },
     },
+    ...(opts.onOpenSweep
+      ? [
+          {
+            id: "sweep-inbox",
+            label: "Sweep Inbox…",
+            group: "Triage" as const,
+            hint: formatShortcut({ shift: true, key: "E" }),
+            keywords: "clean clear bulk archive inbox zero tidy sweep",
+            disabled: false,
+            run: () => opts.onOpenSweep?.(),
+          },
+        ]
+      : []),
+    ...(opts.onOpenSweepHistory
+      ? [
+          {
+            id: "sweep-history",
+            label: "Sweep History…",
+            group: "Triage" as const,
+            keywords: "sweep undo log history archive batch",
+            disabled: false,
+            run: () => opts.onOpenSweepHistory?.(),
+          },
+        ]
+      : []),
     {
       id: "trash",
       label: "Trash Selected Thread",

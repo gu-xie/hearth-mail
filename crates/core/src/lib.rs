@@ -16,6 +16,7 @@ pub mod search;
 pub mod secrets;
 pub mod send_queue;
 pub mod snippet;
+pub mod sweep;
 pub mod traits;
 pub mod types;
 pub mod unsubscribe;
@@ -25,6 +26,12 @@ pub use calendar::{
     CreateCalendarEventRequest, CreateCalendarRequest, EventStatus, ImportIcsRequest,
     ImportIcsResult, ListCalendarEventsRequest, PrivateEventNote, RsvpStatus,
     UpdateCalendarEventRequest, UpdateCalendarRequest, DEFAULT_LOCAL_CALENDAR_ID,
+};
+pub use sweep::{
+    CommitSweepItem, CommitSweepRequest, CommitSweepResult, SweepBucket, SweepBucketKind,
+    SweepPlan, SweepPlanRequest, SweepProtectedReason, SweepProtectedSummary, SweepRecipe,
+    SweepRun, SweepRunItemRecord, SweepThreadPreview, SweepThreadSnapshot, UndoSweepResult,
+    DEFAULT_SWEEP_HISTORY_LIMIT, MAX_SWEEP_THREADS_PER_PLAN,
 };
 pub use ics::{export_events_to_ics, extract_video_url, parse_ics_events, ParsedIcsEvent};
 pub use config::{

@@ -41,6 +41,12 @@ export {
 } from "./commandPaletteModel";
 
 export { UndoToast, type UndoToastProps } from "./UndoToast";
+export {
+  SweepModal,
+  type SweepModalProps,
+  type SweepModalTab,
+  type SweepScopeContext,
+} from "./SweepModal";
 
 export {
   isEditableEventTarget,

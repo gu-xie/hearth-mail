@@ -255,6 +255,10 @@ Computed strictly from the provider URL (never user-chosen):
 | `assign_account_space` | `(account_id: String, space_id: Option<String>) -> ()` | `hearthApi.assignAccountSpace(accountId, spaceId)` |
 | `get_active_space` | `() -> Option<String>` | `hearthApi.getActiveSpace()` |
 | `set_active_space` | `(space_id: Option<String>) -> Option<String>` | `hearthApi.setActiveSpace(spaceId)` |
+| `plan_sweep` | `(req: SweepPlanRequest) -> SweepPlan` (`src-tauri/src/commands/sweep.rs`, local-only, zero network/AI) | `hearthApi.planSweep(req)` |
+| `commit_sweep_run` | `(req: CommitSweepRequest) -> CommitSweepResult` (enqueues `archive`/`mark_read` via `op_queue`, records `sweep_runs`) | `hearthApi.commitSweepRun(req)` |
+| `undo_sweep_run` | `(run_id: String) -> UndoSweepResult` (atomically reverts persisted `sweep_runs` batch) | `hearthApi.undoSweepRun(runId)` |
+| `list_sweep_runs` | `(limit: Option<usize>) -> Vec<SweepRun>` | `hearthApi.listSweepRuns(limit?)` |
 | `list_calendars` | `() -> Vec<Calendar>` (`src-tauri/src/commands/calendar.rs`) | `hearthApi.listCalendars()` |
 | `create_calendar` | `(req: CreateCalendarRequest) -> Calendar` | `hearthApi.createCalendar(req)` |
 | `update_calendar` | `(req: UpdateCalendarRequest) -> Calendar` | `hearthApi.updateCalendar(req)` |
