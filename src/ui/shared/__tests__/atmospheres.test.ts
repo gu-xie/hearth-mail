@@ -6,6 +6,7 @@ import {
   CUSTOM_PRESET_ID,
   ROTATABLE_PRESETS,
   applyAppearanceToDocument,
+  computeSidebarVisualTokens,
   computeSolarDrift,
   getAtmospherePreset,
   getNextPresetId,
@@ -263,6 +264,29 @@ describe("atmospheres catalog and helpers", () => {
     expect(resolved.email_paper).toBe("newsprint");
     expect(resolved.ambient_motion).toBe(false);
     expect(resolved.inbox_zero_reveal).toBe(false);
+  });
+
+  it("enforces WCAG AA mid-scrim contrast floor on bright and custom photos", () => {
+    const worstCase = {
+      frost: "crystal" as const,
+      scrim: 0,
+      accent: "auto" as const,
+      custom_accent_hue: null,
+    };
+    const compositeWhite = (alpha: number) => {
+      // Composite rgba(10, 12, 18, alpha) over pure #ffffff
+      const r = Math.round(10 * alpha + 255 * (1 - alpha));
+      const g = Math.round(12 * alpha + 255 * (1 - alpha));
+      const b = Math.round(18 * alpha + 255 * (1 - alpha));
+      const hex = (n: number) => n.toString(16).padStart(2, "0");
+      return `#${hex(r)}${hex(g)}${hex(b)}`;
+    };
+    for (const presetId of ["misty-dolomites", "fuji-dawn", CUSTOM_PRESET_ID]) {
+      const tokens = computeSidebarVisualTokens(worstCase, presetId, "light");
+      expect(tokens.scrimAlphas.mid).toBeGreaterThanOrEqual(0.52);
+      const midBg = compositeWhite(tokens.scrimAlphas.mid);
+      expect(contrastRatio("#ffffff", midBg)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it("resolves custom backdrop render when data URL is present", () => {

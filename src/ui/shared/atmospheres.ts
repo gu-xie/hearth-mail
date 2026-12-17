@@ -248,9 +248,9 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     category: "minimal",
     imageUrl: null,
     fallbackDark:
-      "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' viewBox='0 0 640 640'%3E%3Cg fill='none' stroke='rgba(255,255,255,0.16)' stroke-width='1.2'%3E%3Cpath d='M-40 120 C 120 40, 260 220, 440 140 S 600 40, 700 130'/%3E%3Cpath d='M-40 180 C 130 95, 250 275, 450 190 S 610 95, 700 185'/%3E%3Cpath d='M-40 245 C 140 160, 260 330, 460 245 S 620 155, 700 245'/%3E%3Cpath d='M-40 320 C 110 250, 290 405, 470 315 S 620 230, 700 320'/%3E%3Cpath d='M-40 405 C 120 340, 280 490, 480 395 S 620 315, 700 405'/%3E%3Cpath d='M-40 495 C 140 435, 290 565, 490 480 S 625 405, 700 495'/%3E%3Cellipse cx='190' cy='180' rx='95' ry='52'/%3E%3Cellipse cx='190' cy='180' rx='54' ry='28'/%3E%3Cellipse cx='490' cy='430' rx='112' ry='62'/%3E%3Cellipse cx='490' cy='430' rx='66' ry='34'/%3E%3C/g%3E%3C/svg%3E\"), linear-gradient(155deg, #1a1f27 0%, #232a35 55%, #12161c 100%)",
+      "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' viewBox='0 0 640 640'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.16' stroke-width='1.2'%3E%3Cpath d='M-40 120 C 120 40, 260 220, 440 140 S 600 40, 700 130'/%3E%3Cpath d='M-40 180 C 130 95, 250 275, 450 190 S 610 95, 700 185'/%3E%3Cpath d='M-40 245 C 140 160, 260 330, 460 245 S 620 155, 700 245'/%3E%3Cpath d='M-40 320 C 110 250, 290 405, 470 315 S 620 230, 700 320'/%3E%3Cpath d='M-40 405 C 120 340, 280 490, 480 395 S 620 315, 700 405'/%3E%3Cpath d='M-40 495 C 140 435, 290 565, 490 480 S 625 405, 700 495'/%3E%3Cellipse cx='190' cy='180' rx='95' ry='52'/%3E%3Cellipse cx='190' cy='180' rx='54' ry='28'/%3E%3Cellipse cx='490' cy='430' rx='112' ry='62'/%3E%3Cellipse cx='490' cy='430' rx='66' ry='34'/%3E%3C/g%3E%3C/svg%3E\"), linear-gradient(155deg, #1a1f27 0%, #232a35 55%, #12161c 100%)",
     fallbackLight:
-      "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' viewBox='0 0 640 640'%3E%3Cg fill='none' stroke='rgba(255,255,255,0.18)' stroke-width='1.2'%3E%3Cpath d='M-40 120 C 120 40, 260 220, 440 140 S 600 40, 700 130'/%3E%3Cpath d='M-40 180 C 130 95, 250 275, 450 190 S 610 95, 700 185'/%3E%3Cpath d='M-40 245 C 140 160, 260 330, 460 245 S 620 155, 700 245'/%3E%3Cpath d='M-40 320 C 110 250, 290 405, 470 315 S 620 230, 700 320'/%3E%3Cpath d='M-40 405 C 120 340, 280 490, 480 395 S 620 315, 700 405'/%3E%3Cpath d='M-40 495 C 140 435, 290 565, 490 480 S 625 405, 700 495'/%3E%3Cellipse cx='190' cy='180' rx='95' ry='52'/%3E%3Cellipse cx='190' cy='180' rx='54' ry='28'/%3E%3Cellipse cx='490' cy='430' rx='112' ry='62'/%3E%3Cellipse cx='490' cy='430' rx='66' ry='34'/%3E%3C/g%3E%3C/svg%3E\"), linear-gradient(155deg, #323946 0%, #485263 55%, #232933 100%)",
+      "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' viewBox='0 0 640 640'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.18' stroke-width='1.2'%3E%3Cpath d='M-40 120 C 120 40, 260 220, 440 140 S 600 40, 700 130'/%3E%3Cpath d='M-40 180 C 130 95, 250 275, 450 190 S 610 95, 700 185'/%3E%3Cpath d='M-40 245 C 140 160, 260 330, 460 245 S 620 155, 700 245'/%3E%3Cpath d='M-40 320 C 110 250, 290 405, 470 315 S 620 230, 700 320'/%3E%3Cpath d='M-40 405 C 120 340, 280 490, 480 395 S 620 315, 700 405'/%3E%3Cpath d='M-40 495 C 140 435, 290 565, 490 480 S 625 405, 700 495'/%3E%3Cellipse cx='190' cy='180' rx='95' ry='52'/%3E%3Cellipse cx='190' cy='180' rx='54' ry='28'/%3E%3Cellipse cx='490' cy='430' rx='112' ry='62'/%3E%3Cellipse cx='490' cy='430' rx='66' ry='34'/%3E%3C/g%3E%3C/svg%3E\"), linear-gradient(155deg, #323946 0%, #485263 55%, #232933 100%)",
     hue: 242,
     secondaryHue: 218,
     chroma: 0.07,
@@ -869,6 +869,77 @@ export function resolveBackdropRender(
   };
 }
 
+export interface SidebarVisualTokens {
+  sidebarScrim: string;
+  scrimAlphas: { top: number; mid: number; bottom: number };
+  listTint: string;
+  readerTint: string;
+  accentGradient: string;
+}
+
+/**
+ * Computes contrast-safe Scenic Sidebar scrim, subtle pane tints, and the 2px dual-hue
+ * top accent gradient. Shared between `applyAppearanceToDocument` and `AppearanceStudio`
+ * so the live preview matches the real workspace exactly.
+ */
+export function computeSidebarVisualTokens(
+  appearance: Pick<AppearanceConfig, "frost" | "scrim" | "accent" | "custom_accent_hue">,
+  presetId: string,
+  theme: ResolvedTheme,
+): SidebarVisualTokens {
+  const preset = getAtmospherePreset(presetId);
+  const frost = appearance.frost ?? "frosted";
+  const scrimVal = appearance.scrim ?? 45;
+  const frostDelta = frost === "crystal" ? -0.06 : frost === "solid" ? 0.14 : 0;
+  const userDelta = ((scrimVal - 45) / 100) * 0.24;
+  // Treat custom uploads conservatively like light artwork so bright photos keep AA contrast.
+  const isBrightArtwork = preset.tone === "light" || presetId === CUSTOM_PRESET_ID;
+  const lightPhotoBoost = isBrightArtwork ? 0.14 : 0;
+  const clampAlpha = (base: number, min: number, max: number) =>
+    Math.min(max, Math.max(min, base + frostDelta + userDelta + lightPhotoBoost));
+
+  const top = clampAlpha(0.70, isBrightArtwork ? 0.63 : 0.54, 0.94);
+  const mid = clampAlpha(0.52, isBrightArtwork ? 0.57 : 0.46, 0.86);
+  const bottom = clampAlpha(0.80, isBrightArtwork ? 0.69 : 0.62, 0.96);
+
+  const sidebarScrim = `linear-gradient(180deg, rgba(10, 12, 18, ${top.toFixed(3)}) 0%, rgba(10, 12, 18, ${mid.toFixed(3)}) 48%, rgba(8, 10, 16, ${bottom.toFixed(3)}) 100%)`;
+
+  const sceneHue =
+    presetId === CUSTOM_PRESET_ID ? appearance.custom_accent_hue ?? 245 : preset.hue;
+  const listTint =
+    theme === "dark"
+      ? oklchToHex(0.195, 0.008, sceneHue)
+      : oklchToHex(0.985, 0.004, sceneHue);
+  const readerTint =
+    theme === "dark"
+      ? oklchToHex(0.215, 0.007, sceneHue)
+      : oklchToHex(0.996, 0.003, sceneHue);
+
+  const accentHarmony = appearance.accent ?? "auto";
+  const chosenHc = resolveAccentHue(accentHarmony, presetId, appearance.custom_accent_hue);
+  const accentGradient = chosenHc
+    ? `linear-gradient(90deg, ${oklchToHex(
+        theme === "dark" ? 0.68 : 0.56,
+        Math.min(chosenHc.chroma * 1.15, 0.13),
+        chosenHc.hue,
+      )} 0%, ${oklchToHex(
+        theme === "dark" ? 0.62 : 0.52,
+        Math.min(chosenHc.chroma * 0.9, 0.11),
+        accentHarmony === "auto"
+          ? preset.secondaryHue ?? (chosenHc.hue + 36) % 360
+          : (chosenHc.hue + 32) % 360,
+      )} 58%, transparent 100%)`
+    : "none";
+
+  return {
+    sidebarScrim,
+    scrimAlphas: { top, mid, bottom },
+    listTint,
+    readerTint,
+    accentGradient,
+  };
+}
+
 function setOrRemoveProp(style: CSSStyleDeclaration, name: string, value: string | null): void {
   if (value === null) style.removeProperty(name);
   else style.setProperty(name, value);
@@ -954,53 +1025,10 @@ export function applyAppearanceToDocument(
         ? `rgba(10, 12, 16, ${scrimOpacity.toFixed(3)})`
         : `rgba(244, 246, 250, ${scrimOpacity.toFixed(3)})`;
 
-    // Scenic Sidebar layers: sharp photo + subtle top/bottom vertical dark scrim so white
-    // nav labels stay crisp across every photo in both dark and light modes.
-    const frostDelta =
-      appearance.frost === "crystal" ? -0.10 : appearance.frost === "solid" ? 0.18 : 0;
-    const userDelta = ((appearance.scrim - 45) / 100) * 0.28;
-    const lightPhotoBoost = preset.tone === "light" ? 0.12 : 0;
-    const clampAlpha = (base: number, min: number, max: number) =>
-      Math.min(max, Math.max(min, base + frostDelta + userDelta + lightPhotoBoost)).toFixed(3);
-    const sidebarScrim = `linear-gradient(180deg, rgba(10, 12, 18, ${clampAlpha(0.58, 0.34, 0.88)}) 0%, rgba(10, 12, 18, ${clampAlpha(0.24, 0.10, 0.72)}) 48%, rgba(8, 10, 16, ${clampAlpha(0.76, 0.48, 0.94)}) 100%)`;
-
     const sceneBg = render.imageUrl
       ? `url("${render.imageUrl}"), ${render.fallback}`
       : render.fallback;
-
-    // Subtle hue-matched calm tint for list & reader panes so they harmonize without losing clarity.
-    const sceneHue =
-      render.presetId === CUSTOM_PRESET_ID
-        ? appearance.custom_accent_hue ?? 245
-        : preset.hue;
-    const listTint =
-      theme === "dark"
-        ? oklchToHex(0.195, 0.008, sceneHue)
-        : oklchToHex(0.985, 0.004, sceneHue);
-    const readerTint =
-      theme === "dark"
-        ? oklchToHex(0.215, 0.007, sceneHue)
-        : oklchToHex(0.996, 0.003, sceneHue);
-
-    // 2px signature top gradient hairline pairing chosen accent & companion scene hues.
-    const chosenHc = resolveAccentHue(
-      appearance.accent,
-      render.presetId,
-      appearance.custom_accent_hue,
-    );
-    const accentGradient = chosenHc
-      ? `linear-gradient(90deg, ${oklchToHex(
-          theme === "dark" ? 0.68 : 0.56,
-          Math.min(chosenHc.chroma * 1.15, 0.13),
-          chosenHc.hue,
-        )} 0%, ${oklchToHex(
-          theme === "dark" ? 0.62 : 0.52,
-          Math.min(chosenHc.chroma * 0.9, 0.11),
-          appearance.accent === "auto"
-            ? preset.secondaryHue ?? (chosenHc.hue + 36) % 360
-            : (chosenHc.hue + 32) % 360,
-        )} 58%, transparent 100%)`
-      : "none";
+    const visual = computeSidebarVisualTokens(appearance, render.presetId, theme);
 
     setOrRemoveProp(style, "--atmo-bg-blur", `${bgBlurPx}px`);
     setOrRemoveProp(style, "--atmo-scrim", scrimColor);
@@ -1013,10 +1041,10 @@ export function applyAppearanceToDocument(
     );
     setOrRemoveProp(style, "--atmo-scene-bg", sceneBg);
     setOrRemoveProp(style, "--atmo-scene-pos", render.position);
-    setOrRemoveProp(style, "--atmo-sidebar-scrim", sidebarScrim);
-    setOrRemoveProp(style, "--atmo-list-tint", listTint);
-    setOrRemoveProp(style, "--atmo-reader-tint", readerTint);
-    setOrRemoveProp(style, "--atmo-accent-gradient", accentGradient);
+    setOrRemoveProp(style, "--atmo-sidebar-scrim", visual.sidebarScrim);
+    setOrRemoveProp(style, "--atmo-list-tint", visual.listTint);
+    setOrRemoveProp(style, "--atmo-reader-tint", visual.readerTint);
+    setOrRemoveProp(style, "--atmo-accent-gradient", visual.accentGradient);
   } else {
     setOrRemoveProp(style, "--atmo-bg-blur", null);
     setOrRemoveProp(style, "--atmo-scrim", null);

@@ -1997,6 +1997,26 @@
     border: 1px solid CanvasText !important;
   }
 
+  :root[data-atmosphere] .sidebar,
+  :root[data-atmosphere] .hearth-settings-subnav {
+    color-scheme: normal !important;
+    border-right: 1px solid CanvasText !important;
+    --text-primary: CanvasText !important;
+    --text-secondary: CanvasText !important;
+    --text-muted: CanvasText !important;
+    --text-faint: CanvasText !important;
+    --bg-surface: Canvas !important;
+    --bg-surface-hover: Canvas !important;
+    --bg-surface-active: Highlight !important;
+    --bg-input: Field !important;
+    --border-hairline: CanvasText !important;
+    --border-strong: CanvasText !important;
+    --border-specular: CanvasText !important;
+    --accent-text: HighlightText !important;
+    --kbd-bg: ButtonFace !important;
+    --kbd-border: ButtonBorder !important;
+  }
+
   :root[data-focus-desk="true"] .hearth-compose-root.overlay {
     background: Canvas !important;
     backdrop-filter: none !important;

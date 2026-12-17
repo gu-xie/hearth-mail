@@ -17,6 +17,7 @@ import {
   CUSTOM_PRESET_ID,
   EMAIL_PAPER_OPTIONS,
   clearCustomBackdropDataUrl,
+  computeSidebarVisualTokens,
   computeSolarDrift,
   getAtmospherePreset,
   processCustomBackdropFile,
@@ -54,9 +55,9 @@ export interface AppearanceStudioProps {
 }
 
 const FROST_OPTIONS: readonly { id: GlassFrost; label: string }[] = [
-  { id: "crystal", label: "Crystal" },
-  { id: "frosted", label: "Frosted" },
-  { id: "solid", label: "Solid" },
+  { id: "crystal", label: "Light" },
+  { id: "frosted", label: "Balanced" },
+  { id: "solid", label: "Deep" },
 ];
 
 const PANE_STYLE_OPTIONS: readonly { id: PaneStyle; label: string }[] = [
@@ -178,6 +179,14 @@ export function AppearanceStudio({
       miniRender.presetId,
       resolvedTheme,
     ],
+  );
+
+  const miniVisual = useMemo(
+    () =>
+      miniRender.active
+        ? computeSidebarVisualTokens(previewAppearance, miniRender.presetId, resolvedTheme)
+        : null,
+    [previewAppearance, miniRender.active, miniRender.presetId, resolvedTheme],
   );
 
   const activePresetLabel =
@@ -328,22 +337,23 @@ export function AppearanceStudio({
             />
           )}
           <div className="hearth-atmo-stage-shell">
-            {miniRender.active && previewAppearance.pane_style !== "framed" && previewAppearance.accent !== "neutral" && (
-              <span
-                className="hearth-atmo-stage-accent-line"
-                style={{
-                  backgroundImage: `linear-gradient(90deg, ${miniAccentColor} 0%, transparent 100%)`,
-                }}
-              />
-            )}
+            {miniRender.active &&
+              previewAppearance.pane_style !== "framed" &&
+              miniVisual &&
+              miniVisual.accentGradient !== "none" && (
+                <span
+                  className="hearth-atmo-stage-accent-line"
+                  style={{ backgroundImage: miniVisual.accentGradient }}
+                />
+              )}
             <div
               className={`hearth-atmo-stage-sidebar${miniRender.active ? " is-scenic" : ""}`}
               style={
-                miniRender.active
+                miniRender.active && miniVisual
                   ? {
-                      backgroundImage: `linear-gradient(180deg, rgba(10,12,18,0.56) 0%, rgba(10,12,18,0.22) 50%, rgba(8,10,16,0.74) 100%), ${miniBgImage}`,
-                      backgroundPosition: `center, ${miniRender.position}`,
-                      backgroundSize: "cover, cover",
+                      backgroundImage: `${miniVisual.sidebarScrim}, ${miniRender.solarOverlay === "transparent" ? "none" : miniRender.solarOverlay}, ${miniBgImage}`,
+                      backgroundPosition: `center, center, ${miniRender.position}`,
+                      backgroundSize: "cover, cover, cover",
                     }
                   : undefined
               }
@@ -356,7 +366,10 @@ export function AppearanceStudio({
               <span className="hearth-atmo-stage-line" />
               <span className="hearth-atmo-stage-line is-short" />
             </div>
-            <div className="hearth-atmo-stage-list">
+            <div
+              className="hearth-atmo-stage-list"
+              style={miniVisual ? { background: miniVisual.listTint } : undefined}
+            >
               <div className="hearth-atmo-stage-row is-selected">
                 <i style={{ background: miniAccentColor }} />
                 <div>
@@ -377,7 +390,10 @@ export function AppearanceStudio({
                 </div>
               </div>
             </div>
-            <div className="hearth-atmo-stage-reader">
+            <div
+              className="hearth-atmo-stage-reader"
+              style={miniVisual ? { background: miniVisual.readerTint } : undefined}
+            >
               <div
                 className={`hearth-atmo-stage-paper${miniPaper.frosted ? " is-frosted" : ""}`}
                 style={{
@@ -578,7 +594,7 @@ export function AppearanceStudio({
             data-testid="atmosphere-tune-toggle"
             onClick={() => setTuneOpen((open) => !open)}
           >
-            <span>Tune glass, color &amp; mood</span>
+            <span>Tune scene, color &amp; mood</span>
             <span className={`hearth-atmo-chevron${tuneOpen ? " is-open" : ""}`} aria-hidden="true">
               <Icon name="chevronDown" size={12} />
             </span>
@@ -588,8 +604,8 @@ export function AppearanceStudio({
             <div className="hearth-atmo-tune-body">
               <div className="hearth-atmo-tune-row">
                 <div className="hearth-atmo-tune-field">
-                  <span className="hearth-field-heading">Glass frost</span>
-                  <div className="hearth-segmented" role="radiogroup" aria-label="Glass frost">
+                  <span className="hearth-field-heading">Sidebar tint</span>
+                  <div className="hearth-segmented" role="radiogroup" aria-label="Sidebar tint">
                     {FROST_OPTIONS.map((opt) => (
                       <button
                         key={opt.id}
@@ -658,7 +674,7 @@ export function AppearanceStudio({
               <div className="hearth-atmo-sliders">
                 <label className="hearth-atmo-slider">
                   <span className="hearth-atmo-slider-head">
-                    <span>Backdrop blur</span>
+                    <span>Backdrop blur (Framed &amp; empty reader)</span>
                     <span className="tabular">{appearance.blur}%</span>
                   </span>
                   <input
@@ -667,6 +683,9 @@ export function AppearanceStudio({
                     max={100}
                     step={5}
                     value={appearance.blur}
+                    disabled={
+                      appearance.pane_style !== "framed" && !appearance.inbox_zero_reveal
+                    }
                     onChange={(e) => update({ blur: Number(e.target.value) })}
                   />
                 </label>
@@ -720,8 +739,8 @@ export function AppearanceStudio({
                     onChange={(e) => update({ ambient_motion: e.target.checked })}
                   />
                   <span>
-                    Subtle ambient motion — slow drift (pauses when unfocused; honors
-                    Reduced Motion)
+                    Subtle ambient motion — slow drift in Framed &amp; empty reader
+                    (pauses when unfocused; honors Reduced Motion)
                   </span>
                 </label>
 
