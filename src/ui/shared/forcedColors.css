@@ -1828,6 +1828,28 @@
     color: HighlightText !important;
   }
 
+  :root .cal-event.is-draft {
+    border-style: dashed !important;
+  }
+
+  :root .cal-event.is-drag-origin {
+    opacity: 1 !important;
+    border-style: dashed !important;
+  }
+
+  :root .cal-event.is-dragging {
+    background: Canvas !important;
+    color: CanvasText !important;
+    border: 2px solid Highlight !important;
+    outline: 2px solid Highlight !important;
+    box-shadow: none !important;
+  }
+
+  :root .cal-day-col.is-drop-target {
+    outline: 1px dashed Highlight !important;
+    outline-offset: -1px !important;
+  }
+
   :root .cal-now-dot,
   :root .cal-now-bar,
   :root .cal-now-time-pill {

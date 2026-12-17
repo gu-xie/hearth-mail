@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import type {
@@ -122,6 +123,25 @@ export interface CalendarWorkspaceProps {
   showWindowControls?: boolean;
 }
 
+const DRAFT_EVENT_ID = "__hearth_draft_event__";
+const DRAG_THRESHOLD_PX = 5;
+const SNAP_MINUTES = 15;
+
+interface EventDragState {
+  event: CalendarEvent;
+  masterStartMs: number;
+  masterEndMs: number;
+  origStartMs: number;
+  origEndMs: number;
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  startRectTop: number;
+  started: boolean;
+  targetDayIndex: number;
+  targetStartMinutes: number;
+}
+
 interface CalendarUndoAction {
   message: string;
   undo: () => Promise<void>;
@@ -213,6 +233,17 @@ export function CalendarWorkspace({
   const pendingFocusEventIdRef = useRef<string | null>(null);
   const slotCreateInFlightRef = useRef(false);
   const [pendingCreatedEvents, setPendingCreatedEvents] = useState<CalendarEvent[]>([]);
+  const [draftEvent, setDraftEvent] = useState<CalendarEvent | null>(null);
+  const [optimisticMoves, setOptimisticMoves] = useState<
+    Record<string, { start_at: string; end_at: string }>
+  >({});
+  const [dragState, setDragState] = useState<EventDragState | null>(null);
+  const dragStateRef = useRef<EventDragState | null>(null);
+  const [justDroppedEventId, setJustDroppedEventId] = useState<string | null>(null);
+  const dropAnimTimerRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const dayColumnsRef = useRef<HTMLDivElement | null>(null);
+  const suppressNextEventClickRef = useRef(false);
   const wheelStateRef = useRef({
     accumX: 0,
     lastEventMs: 0,
@@ -291,12 +322,70 @@ export function CalendarWorkspace({
     });
   }, [events]);
 
-  const allEvents = useMemo(() => {
-    if (pendingCreatedEvents.length === 0) return events;
-    const ids = new Set(events.map((e) => e.id));
-    const extras = pendingCreatedEvents.filter((e) => !ids.has(e.id));
-    return extras.length === 0 ? events : [...events, ...extras];
+  useEffect(() => {
+    return () => {
+      if (dropAnimTimerRef.current) window.clearTimeout(dropAnimTimerRef.current);
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    setOptimisticMoves((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next = { ...prev };
+      const pendingIds = new Set(pendingCreatedEvents.map((p) => p.id));
+      for (const id of keys) {
+        const match = events.find((e) => e.id === id);
+        if (!match && !pendingIds.has(id)) {
+          delete next[id];
+          changed = true;
+          continue;
+        }
+        if (
+          match &&
+          Date.parse(match.start_at) === Date.parse(prev[id].start_at) &&
+          Date.parse(match.end_at) === Date.parse(prev[id].end_at)
+        ) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   }, [events, pendingCreatedEvents]);
+
+  // Discard any unsaved slot-click draft when leaving time-grid views or entering Share Times.
+  useEffect(() => {
+    if (!draftEvent) return;
+    if (viewMode === "month" || viewMode === "agenda" || shareMode) {
+      setDraftEvent(null);
+      setEditingTitle("");
+      setPrivateNoteDraft("");
+      setSelectedEventId((prev) => (prev === DRAFT_EVENT_ID ? null : prev));
+      setInspectorOpen(false);
+    }
+  }, [draftEvent, viewMode, shareMode]);
+
+  const allEvents = useMemo(() => {
+    const hasMoves = Object.keys(optimisticMoves).length > 0;
+    const base = hasMoves
+      ? events.map((e) => {
+          const mv = optimisticMoves[e.id];
+          return mv ? { ...e, start_at: mv.start_at, end_at: mv.end_at } : e;
+        })
+      : events;
+    const ids = new Set(base.map((e) => e.id));
+    const extras = pendingCreatedEvents
+      .filter((e) => !ids.has(e.id))
+      .map((e) => {
+        const mv = optimisticMoves[e.id];
+        return mv ? { ...e, start_at: mv.start_at, end_at: mv.end_at } : e;
+      });
+    return extras.length === 0 ? base : [...base, ...extras];
+  }, [events, pendingCreatedEvents, optimisticMoves]);
 
   const rawVisibleEvents = useMemo(
     () => allEvents.filter((ev) => visibleCalendarIds.has(ev.calendar_id)),
@@ -304,9 +393,13 @@ export function CalendarWorkspace({
   );
 
   const selectedEvent = useMemo(
-    () => allEvents.find((e) => e.id === selectedEventId) ?? null,
-    [allEvents, selectedEventId],
+    () =>
+      selectedEventId === DRAFT_EVENT_ID
+        ? draftEvent
+        : (allEvents.find((e) => e.id === selectedEventId) ?? null),
+    [allEvents, selectedEventId, draftEvent],
   );
+  const isDraftSelected = selectedEvent?.id === DRAFT_EVENT_ID;
 
   useEffect(() => {
     if (
@@ -323,9 +416,12 @@ export function CalendarWorkspace({
     pendingFocusEventIdRef.current = null;
     input.focus();
     input.select();
-  }, [inspectorOpen, quickAddOpen, newCalOpen, selectedEvent?.id]);
+  }, [inspectorOpen, quickAddOpen, newCalOpen, selectedEvent?.id, draftEvent?.start_at]);
 
   useEffect(() => {
+    if (selectedEvent?.id === DRAFT_EVENT_ID) {
+      return;
+    }
     setEditingTitle(selectedEvent?.title ?? "");
     setPendingRsvpConfirm(null);
     setPrivateNoteSaved(false);
@@ -637,8 +733,69 @@ export function CalendarWorkspace({
     formatErrorMessage,
   ]);
 
+  const handleDiscardDraft = useCallback((closeInspector = true) => {
+    setDraftEvent(null);
+    setEditingTitle("");
+    setPrivateNoteDraft("");
+    setPrivateNoteSaved(false);
+    setSelectedEventId((prev) => (prev === DRAFT_EVENT_ID ? null : prev));
+    if (closeInspector) {
+      setInspectorOpen(false);
+    }
+  }, []);
+
+  const handleCommitDraft = useCallback(async () => {
+    if (!draftEvent || slotCreateInFlightRef.current) return;
+    const title = editingTitle.trim() || "New Event";
+    const noteToSave = privateNoteDraft;
+    slotCreateInFlightRef.current = true;
+    try {
+      const created = await api.createEvent({
+        calendar_id: draftEvent.calendar_id,
+        title,
+        start_at: draftEvent.start_at,
+        end_at: draftEvent.end_at,
+        timezone: draftEvent.timezone,
+        is_all_day: false,
+        self_rsvp: "accepted",
+      });
+      let noteFailed = false;
+      if (noteToSave.trim()) {
+        await api.setPrivateNote(created.id, noteToSave).catch(() => {
+          noteFailed = true;
+        });
+      }
+      setDraftEvent(null);
+      setPendingCreatedEvents((prev) => [...prev.filter((e) => e.id !== created.id), created]);
+      setEditingTitle(created.title);
+      setSelectedEventId(created.id);
+      setInspectorOpen(true);
+      onEventsChanged?.();
+      const createdMsg = noteFailed
+        ? `Created "${created.title}" (private note could not be saved)`
+        : `Created "${created.title}"`;
+      showToast(createdMsg, {
+        message: `Created "${created.title}"`,
+        undo: async () => {
+          try {
+            await api.deleteEvent(created.id);
+            setPendingCreatedEvents((prev) => prev.filter((e) => e.id !== created.id));
+            setSelectedEventId((prev) => (prev === created.id ? null : prev));
+            onEventsChanged?.();
+          } catch (err) {
+            showToast(formatErrorMessage(err, "Could not undo event creation."));
+          }
+        },
+      });
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not create event."));
+    } finally {
+      slotCreateInFlightRef.current = false;
+    }
+  }, [draftEvent, editingTitle, privateNoteDraft, api, onEventsChanged, showToast, formatErrorMessage]);
+
   const handleSaveTitle = useCallback(async () => {
-    if (!selectedEvent) return;
+    if (!selectedEvent || selectedEvent.id === DRAFT_EVENT_ID) return;
     const trimmed = editingTitle.trim();
     if (!trimmed || trimmed === selectedEvent.title) return;
     const prevTitle = selectedEvent.title;
@@ -678,8 +835,18 @@ export function CalendarWorkspace({
       const prevEnd = selectedEvent.end_at;
       const nextStart = new Date(new Date(prevStart).getTime() + deltaMinutes * 60_000).toISOString();
       const nextEnd = new Date(new Date(prevEnd).getTime() + deltaMinutes * 60_000).toISOString();
+      if (selectedEvent.id === DRAFT_EVENT_ID) {
+        setDraftEvent((prev) => (prev ? { ...prev, start_at: nextStart, end_at: nextEnd } : prev));
+        return;
+      }
       try {
         await api.updateEvent({ id: selectedEvent.id, start_at: nextStart, end_at: nextEnd });
+        setOptimisticMoves((prev) => {
+          if (!prev[selectedEvent.id]) return prev;
+          const copy = { ...prev };
+          delete copy[selectedEvent.id];
+          return copy;
+        });
         setPendingCreatedEvents((prev) =>
           prev.some((e) => e.id === selectedEvent.id)
             ? prev.map((e) =>
@@ -693,6 +860,12 @@ export function CalendarWorkspace({
           undo: async () => {
             try {
               await api.updateEvent({ id: selectedEvent.id, start_at: prevStart, end_at: prevEnd });
+              setOptimisticMoves((prev) => {
+                if (!prev[selectedEvent.id]) return prev;
+                const copy = { ...prev };
+                delete copy[selectedEvent.id];
+                return copy;
+              });
               setPendingCreatedEvents((prev) =>
                 prev.some((e) => e.id === selectedEvent.id)
                   ? prev.map((e) =>
@@ -717,10 +890,20 @@ export function CalendarWorkspace({
 
   const handleDeleteSelectedEvent = useCallback(async () => {
     if (!selectedEvent) return;
+    if (selectedEvent.id === DRAFT_EVENT_ID) {
+      handleDiscardDraft(true);
+      return;
+    }
     const snapshot = selectedEvent;
     const savedPrivateNote = privateNoteDraft;
     try {
       await api.deleteEvent(snapshot.id);
+      setOptimisticMoves((prev) => {
+        if (!prev[snapshot.id]) return prev;
+        const copy = { ...prev };
+        delete copy[snapshot.id];
+        return copy;
+      });
       setPendingCreatedEvents((prev) => prev.filter((e) => e.id !== snapshot.id));
       setSelectedEventId(null);
       onEventsChanged?.();
@@ -751,6 +934,7 @@ export function CalendarWorkspace({
             if (savedPrivateNote.trim()) {
               await api.setPrivateNote(recreated.id, savedPrivateNote);
             }
+            setDraftEvent(null);
             setPendingCreatedEvents((prev) => [
               ...prev.filter((e) => e.id !== recreated.id),
               recreated,
@@ -765,10 +949,10 @@ export function CalendarWorkspace({
     } catch (err) {
       showToast(formatErrorMessage(err, "Could not delete event."));
     }
-  }, [selectedEvent, privateNoteDraft, api, onEventsChanged, showToast, formatErrorMessage]);
+  }, [selectedEvent, privateNoteDraft, api, onEventsChanged, showToast, formatErrorMessage, handleDiscardDraft]);
 
   const handleSavePrivateNote = useCallback(async () => {
-    if (!selectedEvent) return;
+    if (!selectedEvent || selectedEvent.id === DRAFT_EVENT_ID) return;
     try {
       await api.setPrivateNote(selectedEvent.id, privateNoteDraft);
       setPrivateNoteSaved(true);
@@ -779,7 +963,7 @@ export function CalendarWorkspace({
 
   const handleConfirmRsvp = useCallback(
     async (status: CalendarRsvpStatus) => {
-      if (!selectedEvent) return;
+      if (!selectedEvent || selectedEvent.id === DRAFT_EVENT_ID) return;
       try {
         await api.updateEvent({ id: selectedEvent.id, self_rsvp: status });
         setPendingRsvpConfirm(null);
@@ -795,7 +979,11 @@ export function CalendarWorkspace({
   );
 
   const handleGridSlotClick = useCallback(
-    async (day: Date, hour: number) => {
+    (day: Date, hour: number) => {
+      if (suppressNextEventClickRef.current) {
+        suppressNextEventClickRef.current = false;
+        return;
+      }
       const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, 0, 0, 0);
       const end = new Date(start.getTime() + 60 * 60_000);
       if (shareMode) {
@@ -807,7 +995,6 @@ export function CalendarWorkspace({
         );
         return;
       }
-      if (slotCreateInFlightRef.current) return;
       const targetCal =
         calendars.find((c) => !c.is_read_only && visibleCalendarIds.has(c.id) && c.is_primary) ??
         calendars.find((c) => !c.is_read_only && visibleCalendarIds.has(c.id));
@@ -815,48 +1002,330 @@ export function CalendarWorkspace({
         showToast("No visible writable calendar available.");
         return;
       }
-      slotCreateInFlightRef.current = true;
-      try {
-        const created = await api.createEvent({
-          calendar_id: targetCal.id,
-          title: "New Event",
-          start_at: start.toISOString(),
-          end_at: end.toISOString(),
-          timezone: localTzIana,
-          is_all_day: false,
-          self_rsvp: "accepted",
-        });
-        setPendingCreatedEvents((prev) => [...prev.filter((e) => e.id !== created.id), created]);
-        pendingFocusEventIdRef.current = created.id;
-        setEditingTitle(created.title);
-        setSelectedEventId(created.id);
-        setInspectorOpen(true);
-        onEventsChanged?.();
-        showToast(`Created "${created.title}"`, {
-          message: `Created "${created.title}"`,
-          undo: async () => {
-            try {
-              await api.deleteEvent(created.id);
-              setPendingCreatedEvents((prev) => prev.filter((e) => e.id !== created.id));
-              setSelectedEventId((prev) => (prev === created.id ? null : prev));
-              onEventsChanged?.();
-            } catch (err) {
-              showToast(formatErrorMessage(err, "Could not undo event creation."));
-            }
-          },
-        });
-      } catch (err) {
-        showToast(formatErrorMessage(err, "Could not create event."));
-      } finally {
-        slotCreateInFlightRef.current = false;
+      const nowIso = new Date().toISOString();
+      const draft: CalendarEvent = {
+        id: DRAFT_EVENT_ID,
+        calendar_id: targetCal.id,
+        uid: `${DRAFT_EVENT_ID}@local`,
+        provider_event_id: null,
+        title: "",
+        description: "",
+        location: null,
+        video_url: null,
+        start_at: start.toISOString(),
+        end_at: end.toISOString(),
+        timezone: localTzIana,
+        is_all_day: false,
+        rrule: null,
+        status: "confirmed",
+        self_rsvp: "accepted",
+        organizer_email: null,
+        organizer_name: null,
+        linked_thread_id: null,
+        is_timeblock: false,
+        attendees: [],
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      pendingFocusEventIdRef.current = DRAFT_EVENT_ID;
+      setDraftEvent(draft);
+      setEditingTitle("");
+      setPrivateNoteDraft("");
+      setPrivateNoteSaved(false);
+      setSelectedEventId(DRAFT_EVENT_ID);
+      setInspectorOpen(true);
+    },
+    [shareMode, calendars, visibleCalendarIds, localTzIana, showToast],
+  );
+
+  // Discard an unsaved slot-click draft whenever the user clicks outside the floating popup.
+  const hasDraft = Boolean(draftEvent);
+  useEffect(() => {
+    if (!hasDraft) return;
+    const onPointerDownOutside = (e: PointerEvent) => {
+      if (dragStateRef.current?.started) return;
+      const raw = e.target as Node | null;
+      const el = raw instanceof Element ? raw : raw?.parentElement ?? null;
+      if (
+        el?.closest(
+          `.cal-inspector, [data-testid="cal-event-${DRAFT_EVENT_ID}"], [data-testid="cal-toast"]`,
+        )
+      ) {
+        return;
       }
+      const clickingAnotherTarget = Boolean(
+        el?.closest(
+          ".cal-hour-slot, .cal-event, .cal-allday-pill, .cal-month-ev-chip, .cal-agenda-row",
+        ),
+      );
+      setDraftEvent(null);
+      setEditingTitle("");
+      setPrivateNoteDraft("");
+      setSelectedEventId((prev) => (prev === DRAFT_EVENT_ID ? null : prev));
+      if (!clickingAnotherTarget) {
+        setInspectorOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDownOutside);
+    return () => document.removeEventListener("pointerdown", onPointerDownOutside);
+  }, [hasDraft]);
+
+  const handleEventPointerDown = useCallback(
+    (
+      e: ReactPointerEvent<HTMLButtonElement>,
+      occurrence: CalendarEvent,
+      dayIndex: number,
+      isReadOnly: boolean,
+    ) => {
+      if (e.button !== 0 || shareMode || isReadOnly || occurrence.is_all_day) return;
+      const master =
+        occurrence.id === DRAFT_EVENT_ID
+          ? occurrence
+          : (allEvents.find((ev) => ev.id === occurrence.id) ?? occurrence);
+      const origStart = new Date(occurrence.start_at);
+      const origEnd = new Date(occurrence.end_at);
+      const origStartMinutes = origStart.getHours() * 60 + origStart.getMinutes();
+      const durationMinutes = Math.max(
+        SNAP_MINUTES,
+        Math.round((origEnd.getTime() - origStart.getTime()) / 60_000),
+      );
+      const startRectTop = dayColumnsRef.current?.getBoundingClientRect().top ?? 0;
+      const initial: EventDragState = {
+        event: occurrence,
+        masterStartMs: new Date(master.start_at).getTime(),
+        masterEndMs: new Date(master.end_at).getTime(),
+        origStartMs: origStart.getTime(),
+        origEndMs: origEnd.getTime(),
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startRectTop,
+        started: false,
+        targetDayIndex: dayIndex,
+        targetStartMinutes: origStartMinutes,
+      };
+      if (dragCleanupRef.current) {
+        dragCleanupRef.current();
+        setDragState(null);
+      }
+      dragStateRef.current = initial;
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("keydown", onKeyDown, true);
+        document.body.style.cursor = "";
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
+      };
+      dragCleanupRef.current = cleanup;
+
+      const onMove = (ev: PointerEvent) => {
+        const cur = dragStateRef.current;
+        if (!cur || ev.pointerId !== cur.pointerId) return;
+        const dist = Math.hypot(ev.clientX - cur.startClientX, ev.clientY - cur.startClientY);
+        if (!cur.started && dist < DRAG_THRESHOLD_PX) return;
+        const started = true;
+        if (!cur.started) {
+          document.body.style.cursor = "grabbing";
+        }
+        const rect = dayColumnsRef.current?.getBoundingClientRect();
+        let nextDayIdx = cur.targetDayIndex;
+        if (rect && rect.width > 0 && visibleDays.length > 0) {
+          const colWidth = rect.width / visibleDays.length;
+          nextDayIdx = Math.max(
+            0,
+            Math.min(visibleDays.length - 1, Math.floor((ev.clientX - rect.left) / colWidth)),
+          );
+        }
+        const deltaY =
+          ev.clientY - (rect?.top ?? cur.startRectTop) - (cur.startClientY - cur.startRectTop);
+        const deltaMin = Math.round(((deltaY / hourHeightPx) * 60) / SNAP_MINUTES) * SNAP_MINUTES;
+        const minStart = GRID_START_HOUR * 60;
+        const maxStart = Math.max(minStart, GRID_END_HOUR * 60 - durationMinutes);
+        const nextStartMin = Math.max(minStart, Math.min(maxStart, origStartMinutes + deltaMin));
+
+        const updated: EventDragState = {
+          ...cur,
+          started,
+          targetDayIndex: nextDayIdx,
+          targetStartMinutes: nextStartMin,
+        };
+        dragStateRef.current = updated;
+        setDragState(updated);
+      };
+
+      const onCancel = () => {
+        const wasStarted = Boolean(dragStateRef.current?.started);
+        dragStateRef.current = null;
+        setDragState(null);
+        cleanup();
+        if (wasStarted) {
+          suppressNextEventClickRef.current = true;
+          window.setTimeout(() => {
+            suppressNextEventClickRef.current = false;
+          }, 0);
+        }
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape" && dragStateRef.current?.started) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+          onCancel();
+        }
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        const cur = dragStateRef.current;
+        if (!cur || ev.pointerId !== cur.pointerId) return;
+        cleanup();
+        dragStateRef.current = null;
+        setDragState(null);
+        if (!cur.started) return;
+
+        suppressNextEventClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextEventClickRef.current = false;
+        }, 0);
+
+        const targetDay = visibleDays[cur.targetDayIndex];
+        if (!targetDay) return;
+        const nextOccStart = new Date(
+          targetDay.getFullYear(),
+          targetDay.getMonth(),
+          targetDay.getDate(),
+          Math.floor(cur.targetStartMinutes / 60),
+          cur.targetStartMinutes % 60,
+          0,
+          0,
+        );
+        const deltaMs = nextOccStart.getTime() - cur.origStartMs;
+        if (deltaMs === 0) return;
+
+        if (dropAnimTimerRef.current) window.clearTimeout(dropAnimTimerRef.current);
+        setJustDroppedEventId(cur.event.id);
+        dropAnimTimerRef.current = window.setTimeout(() => setJustDroppedEventId(null), 240);
+
+        const nextMasterStart = new Date(cur.masterStartMs + deltaMs).toISOString();
+        const nextMasterEnd = new Date(cur.masterEndMs + deltaMs).toISOString();
+
+        if (cur.event.id === DRAFT_EVENT_ID) {
+          setDraftEvent((prev) =>
+            prev ? { ...prev, start_at: nextMasterStart, end_at: nextMasterEnd } : prev,
+          );
+          return;
+        }
+
+        const prevStartIso = new Date(cur.masterStartMs).toISOString();
+        const prevEndIso = new Date(cur.masterEndMs).toISOString();
+        const eventId = cur.event.id;
+        const eventTitle = cur.event.title;
+
+        setOptimisticMoves((prev) => ({
+          ...prev,
+          [eventId]: { start_at: nextMasterStart, end_at: nextMasterEnd },
+        }));
+        setPendingCreatedEvents((prev) =>
+          prev.some((item) => item.id === eventId)
+            ? prev.map((item) =>
+                item.id === eventId
+                  ? { ...item, start_at: nextMasterStart, end_at: nextMasterEnd }
+                  : item,
+              )
+            : prev,
+        );
+
+        void api
+          .updateEvent({ id: eventId, start_at: nextMasterStart, end_at: nextMasterEnd })
+          .then(() => {
+            onEventsChanged?.();
+            showToast(`Moved "${eventTitle}"`, {
+              message: "Move undone",
+              undo: async () => {
+                try {
+                  setOptimisticMoves((prev) => ({
+                    ...prev,
+                    [eventId]: { start_at: prevStartIso, end_at: prevEndIso },
+                  }));
+                  await api.updateEvent({
+                    id: eventId,
+                    start_at: prevStartIso,
+                    end_at: prevEndIso,
+                  });
+                  setPendingCreatedEvents((prev) =>
+                    prev.some((item) => item.id === eventId)
+                      ? prev.map((item) =>
+                          item.id === eventId
+                            ? { ...item, start_at: prevStartIso, end_at: prevEndIso }
+                            : item,
+                        )
+                      : prev,
+                  );
+                  onEventsChanged?.();
+                } catch (err) {
+                  setOptimisticMoves((prev) => {
+                    if (
+                      prev[eventId]?.start_at !== prevStartIso ||
+                      prev[eventId]?.end_at !== prevEndIso
+                    ) {
+                      return prev;
+                    }
+                    const copy = { ...prev };
+                    delete copy[eventId];
+                    return copy;
+                  });
+                  showToast(formatErrorMessage(err, "Could not undo move."));
+                }
+              },
+            });
+          })
+          .catch((err) => {
+            setOptimisticMoves((prev) => {
+              if (
+                prev[eventId]?.start_at !== nextMasterStart ||
+                prev[eventId]?.end_at !== nextMasterEnd
+              ) {
+                return prev;
+              }
+              const copy = { ...prev };
+              delete copy[eventId];
+              return copy;
+            });
+            setPendingCreatedEvents((prev) =>
+              prev.some(
+                (item) =>
+                  item.id === eventId &&
+                  item.start_at === nextMasterStart &&
+                  item.end_at === nextMasterEnd,
+              )
+                ? prev.map((item) =>
+                    item.id === eventId &&
+                    item.start_at === nextMasterStart &&
+                    item.end_at === nextMasterEnd
+                      ? { ...item, start_at: prevStartIso, end_at: prevEndIso }
+                      : item,
+                  )
+                : prev,
+            );
+            showToast(formatErrorMessage(err, "Could not move event."));
+          });
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("keydown", onKeyDown, true);
     },
     [
       shareMode,
-      calendars,
-      visibleCalendarIds,
+      allEvents,
+      visibleDays,
+      hourHeightPx,
       api,
-      localTzIana,
       onEventsChanged,
       showToast,
       formatErrorMessage,
@@ -990,6 +1459,7 @@ export function CalendarWorkspace({
   );
 
   const handleCloseInspector = useCallback(() => {
+    setDraftEvent(null);
     setInspectorOpen(false);
     setSelectedEventId(null);
   }, []);
@@ -1760,16 +2230,25 @@ export function CalendarWorkspace({
 
                   {/* Day Columns */}
                   <div
+                    ref={dayColumnsRef}
                     key={`cols-${periodSlide.seq}`}
-                    className={`cal-day-columns ${shareMode ? "is-share-mode" : ""} ${slideClass}`}
+                    className={`cal-day-columns ${shareMode ? "is-share-mode" : ""} ${dragState?.started ? "is-dragging-active" : ""} ${slideClass}`}
                     style={{ gridTemplateColumns: `repeat(${visibleDays.length}, 1fr)` }}
                   >
-                    {visibleDays.map((day) => {
+                    {visibleDays.map((day, dayIndex) => {
                       const isWeekend = day.getDay() === 0 || day.getDay() === 6;
                       const isTodayCol = isSameLocalDay(day, today);
-                      const dayEvents = visibleEvents.filter(
+                      const isDropTarget =
+                        Boolean(dragState?.started) && dragState?.targetDayIndex === dayIndex;
+                      const baseDayEvents = visibleEvents.filter(
                         (ev) => !ev.is_all_day && isSameLocalDay(new Date(ev.start_at), day),
                       );
+                      const dayEvents =
+                        draftEvent &&
+                        visibleCalendarIds.has(draftEvent.calendar_id) &&
+                        isSameLocalDay(new Date(draftEvent.start_at), day)
+                          ? [...baseDayEvents, draftEvent]
+                          : baseDayEvents;
                       const positioned = layoutDayEvents(dayEvents);
                       const dayShareSlots = shareSlots.filter((slot) =>
                         isSameLocalDay(new Date(slot.startIso), day),
@@ -1778,13 +2257,13 @@ export function CalendarWorkspace({
                       return (
                         <div
                           key={formatLocalDateKey(day)}
-                          className={`cal-day-col ${isWeekend ? "is-weekend" : ""}`}
+                          className={`cal-day-col ${isWeekend ? "is-weekend" : ""} ${isDropTarget ? "is-drop-target" : ""}`}
                         >
                           {hours.map((h) => (
                             <div
                               key={h}
                               className={`cal-hour-slot ${h < workStartHour || h >= workEndHour ? "is-offhours" : ""}`}
-                              onClick={() => void handleGridSlotClick(day, h)}
+                              onClick={() => handleGridSlotClick(day, h)}
                             />
                           ))}
 
@@ -1806,10 +2285,24 @@ export function CalendarWorkspace({
                             const widthPct = 100 / item.colCount;
                             const leftPct = item.colIndex * widthPct;
                             const isSelected = item.event.id === selectedEventId;
+                            const isDraft = item.event.id === DRAFT_EVENT_ID;
+                            const isReadOnly = Boolean(cal?.is_read_only);
+                            const isDragOrigin =
+                              Boolean(dragState?.started) &&
+                              dragState?.event.id === item.event.id &&
+                              dragState?.event.start_at === item.event.start_at;
+                            const isJustDropped = justDroppedEventId === item.event.id;
+                            const displayTitle = isDraft
+                              ? editingTitle.trim() || "New Event"
+                              : item.event.title;
                             const stateClass = [
                               "cal-event",
                               calendarColorClass(cal?.color_preset ?? "cobalt"),
+                              !shareMode && !isReadOnly ? "is-draggable" : "",
                               isSelected ? "is-selected" : "",
+                              isDraft ? "is-draft" : "",
+                              isDragOrigin ? "is-drag-origin" : "",
+                              isJustDropped ? "is-just-dropped" : "",
                               heightPx >= 50 ? "is-multiline" : "",
                               item.event.self_rsvp === "needs_action" ? "is-needs-rsvp" : "",
                               item.event.self_rsvp === "tentative" || item.event.status === "tentative"
@@ -1817,7 +2310,9 @@ export function CalendarWorkspace({
                                 : "",
                               item.event.self_rsvp === "declined" ? "is-declined" : "",
                               item.event.is_timeblock ? "is-timeblock" : "",
-                            ].join(" ");
+                            ]
+                              .filter(Boolean)
+                              .join(" ");
 
                             return (
                               <button
@@ -1831,14 +2326,21 @@ export function CalendarWorkspace({
                                   left: `calc(${leftPct}% + 3px)`,
                                   width: `calc(${widthPct}% - 6px)`,
                                 }}
+                                onPointerDown={(e) =>
+                                  handleEventPointerDown(e, item.event, dayIndex, isReadOnly)
+                                }
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  if (suppressNextEventClickRef.current) {
+                                    suppressNextEventClickRef.current = false;
+                                    return;
+                                  }
                                   setSelectedEventId(item.event.id);
                                   setInspectorOpen(true);
                                 }}
                               >
                                 <div className="cal-ev-head">
-                                  <span className="cal-ev-title">{item.event.title}</span>
+                                  <span className="cal-ev-title">{displayTitle}</span>
                                   {item.event.self_rsvp === "needs_action" && (
                                     <span className="cal-rsvp-dot" title="Needs RSVP" />
                                   )}
@@ -1892,6 +2394,61 @@ export function CalendarWorkspace({
                         </div>
                       );
                     })}
+
+                    {dragState?.started &&
+                      (() => {
+                        const targetDay = visibleDays[dragState.targetDayIndex];
+                        if (!targetDay) return null;
+                        const durationMs = Math.max(
+                          SNAP_MINUTES * 60_000,
+                          dragState.origEndMs - dragState.origStartMs,
+                        );
+                        const previewStart = new Date(
+                          targetDay.getFullYear(),
+                          targetDay.getMonth(),
+                          targetDay.getDate(),
+                          Math.floor(dragState.targetStartMinutes / 60),
+                          dragState.targetStartMinutes % 60,
+                          0,
+                          0,
+                        );
+                        const previewEnd = new Date(previewStart.getTime() + durationMs);
+                        const startHr = dragState.targetStartMinutes / 60;
+                        const durHr = durationMs / 3_600_000;
+                        const clampedEndHr = Math.min(GRID_END_HOUR, startHr + durHr);
+                        const topPx = (startHr - GRID_START_HOUR) * hourHeightPx;
+                        const heightPx = Math.max(24, (clampedEndHr - startHr) * hourHeightPx - 3);
+                        const colPct = 100 / Math.max(1, visibleDays.length);
+                        const leftPct = dragState.targetDayIndex * colPct;
+                        const cal = calendarById.get(dragState.event.calendar_id);
+                        const title =
+                          dragState.event.id === DRAFT_EVENT_ID
+                            ? editingTitle.trim() || "New Event"
+                            : dragState.event.title;
+                        return (
+                          <div
+                            className={`cal-event is-dragging ${calendarColorClass(cal?.color_preset ?? "cobalt")}`}
+                            data-testid="cal-drag-preview"
+                            aria-hidden="true"
+                            style={{
+                              top: `${topPx}px`,
+                              height: `${heightPx}px`,
+                              left: `calc(${leftPct}% + 3px)`,
+                              width: `calc(${colPct}% - 6px)`,
+                            }}
+                          >
+                            <div className="cal-ev-head">
+                              <span className="cal-ev-title">{title}</span>
+                            </div>
+                            <div className="cal-ev-meta tabular">
+                              {`${formatDayShortHeader(targetDay)} · ${formatEventTimeRange(
+                                previewStart.toISOString(),
+                                previewEnd.toISOString(),
+                              )}`}
+                            </div>
+                          </div>
+                        );
+                      })()}
                   </div>
                 </div>
               </div>
@@ -2085,7 +2642,10 @@ export function CalendarWorkspace({
                     className="btn-icon"
                     aria-label="Back to Coming Up"
                     title="Back to Coming Up"
-                    onClick={() => setSelectedEventId(null)}
+                    onClick={() => {
+                      setDraftEvent(null);
+                      setSelectedEventId(null);
+                    }}
                   >
                     <Icon name="chevronLeft" size={14} />
                   </button>
@@ -2104,7 +2664,7 @@ export function CalendarWorkspace({
                 <span className="type-caps">Coming Up</span>
               )}
               <div className="cal-topbar-group">
-                {selectedEvent && (
+                {selectedEvent && !isDraftSelected && (
                   <button
                     type="button"
                     className="btn-icon"
@@ -2135,11 +2695,19 @@ export function CalendarWorkspace({
                     type="text"
                     className="cal-insp-title-input"
                     value={editingTitle}
+                    placeholder={isDraftSelected ? "New Event" : undefined}
                     aria-label="Event title"
                     onChange={(e) => setEditingTitle(e.target.value)}
                     onBlur={() => void handleSaveTitle()}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") void handleSaveTitle();
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        if (isDraftSelected) {
+                          void handleCommitDraft();
+                        } else {
+                          void handleSaveTitle();
+                        }
+                      }
                     }}
                   />
 
@@ -2322,7 +2890,28 @@ export function CalendarWorkspace({
 
                 {/* Explicit Outbound RSVP Footer (Hard Rule #1) */}
                 <div className="cal-inspector-footer">
-                  {selectedEvent.attendees.length > 0 ? (
+                  {isDraftSelected ? (
+                    <div className="cal-draft-actions">
+                      <button
+                        type="button"
+                        className="hearth-btn-ghost"
+                        data-testid="cal-draft-cancel-btn"
+                        onClick={() => handleDiscardDraft(true)}
+                      >
+                        <span>Cancel</span>
+                        <KeyboardHint subtle>Esc</KeyboardHint>
+                      </button>
+                      <button
+                        type="button"
+                        className="hearth-btn-primary"
+                        data-testid="cal-draft-save-btn"
+                        onClick={() => void handleCommitDraft()}
+                      >
+                        <span>Save</span>
+                        <KeyboardHint>↵</KeyboardHint>
+                      </button>
+                    </div>
+                  ) : selectedEvent.attendees.length > 0 ? (
                     <>
                       <div className="cal-rsvp-group" role="group" aria-label="RSVP response">
                         <button
