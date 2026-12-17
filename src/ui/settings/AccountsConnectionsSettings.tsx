@@ -331,6 +331,7 @@ export function AccountsConnectionsSettings({
   const [resettingSetup, setResettingSetup] = useState(false);
   const [setupMessage, setSetupMessage] = useState<string | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
+  const diagnosticsRef = useRef<HTMLDetailsElement | null>(null);
 
   const rerunSetup = async () => {
     if (!onRerunSetup || resettingSetup) return;
@@ -569,18 +570,62 @@ export function AccountsConnectionsSettings({
   const gmailSigningIn = gmail.phase === "starting" || gmail.phase === "waiting";
   const selectedAddMeta = addImapPreset ? getImapPresetMeta(addImapPreset) : null;
 
+  const openDiagnostics = () => {
+    const el = diagnosticsRef.current;
+    if (!el) return;
+    el.open = true;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView?.({
+      block: "center",
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+  };
+
   return (
     <div>
       <h1 className="hearth-page-h1">Accounts &amp; Connections</h1>
       <p className="hearth-page-sub">
         Mail accounts (IMAP + app password or Google OAuth), credentials, and local AI discovery.
-        Passwords and tokens stay in {secretStoreName()}, never in{" "}
-        <code className="hearth-mono">config.toml</code>.
+        Passwords and tokens stay exclusively in {secretStoreName()}.
       </p>
+
+      <div
+        className="hearth-summary-strip hearth-section-gap"
+        data-testid="accounts-overview-strip"
+      >
+        <span
+          className={`hearth-status-dot ${TONE_CLASS[healthTone]}`}
+          aria-hidden="true"
+        />
+        <span className="hearth-summary-strip-text">
+          {accounts.length === 0
+            ? "No mail accounts connected yet"
+            : `${accounts.length} ${
+                accounts.length === 1 ? "account" : "accounts"
+              } connected`}
+          {" · "}
+          {healthSummary}
+        </span>
+        {config && (
+          <span className="hearth-badge hearth-badge-neutral">
+            Classifier: {config.classifier.active}
+          </span>
+        )}
+        <button
+          type="button"
+          className="hearth-btn small"
+          onClick={openDiagnostics}
+        >
+          Diagnostics
+        </button>
+      </div>
 
       <DefaultMailAppRow api={defaultMailApi} />
 
-      <div className="hearth-section-card">
+      <div className="hearth-section-card" data-setting-id="accounts-list">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Mail accounts</span>
           <div className="hearth-accounts-head-actions">
@@ -774,7 +819,7 @@ export function AccountsConnectionsSettings({
           </p>
         ) : (
           <ul className="hearth-account-list">
-            {accounts.map((a) => {
+            {accounts.map((a, idx) => {
               const h = byId.get(a.id);
               const isImap = a.provider === "imap";
               const isGmailOAuth = a.provider === "gmail";
@@ -947,6 +992,7 @@ export function AccountsConnectionsSettings({
                   <div
                     className="hearth-account-draft-sync-row"
                     data-testid={`settings-draft-sync-row-${a.id}`}
+                    data-setting-id={idx === 0 ? "accounts-draft-sync" : undefined}
                   >
                     {isGmailOAuth ? (
                       <>
@@ -1292,7 +1338,10 @@ export function AccountsConnectionsSettings({
             }
           }}
         >
-          <summary className="hearth-disclosure-summary">
+          <summary
+            className="hearth-disclosure-summary"
+            data-setting-id="accounts-oauth"
+          >
             <span className="hearth-disclosure-main">
               <span
                 className={`hearth-status-dot ${TONE_CLASS[oauthTone]}`}
@@ -1343,7 +1392,10 @@ export function AccountsConnectionsSettings({
       <div className="hearth-subsection-label">Diagnostics &amp; setup</div>
 
       {config && onConfigChange && (
-        <details className="hearth-disclosure-card">
+        <details
+          className="hearth-disclosure-card"
+          data-setting-id="accounts-ai-discovery"
+        >
           <summary className="hearth-disclosure-summary">
             <span className="hearth-disclosure-main">
               <span className="hearth-disclosure-title">
@@ -1368,7 +1420,12 @@ export function AccountsConnectionsSettings({
         </details>
       )}
 
-      <details className="hearth-disclosure-card" aria-label="Connection health">
+      <details
+        ref={diagnosticsRef}
+        className="hearth-disclosure-card"
+        aria-label="Connection health"
+        data-setting-id="accounts-diagnostics"
+      >
         <summary className="hearth-disclosure-summary">
           <span className="hearth-disclosure-main">
             <span
@@ -1434,7 +1491,10 @@ export function AccountsConnectionsSettings({
       </details>
 
       {onRerunSetup && (
-        <div className="hearth-utility-card">
+        <div
+          className="hearth-utility-card"
+          data-setting-id="accounts-rerun-setup"
+        >
           <div className="hearth-utility-row">
             <div className="hearth-utility-main">
               <div className="hearth-utility-title">First-run setup</div>

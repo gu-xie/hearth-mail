@@ -481,9 +481,7 @@ export function AiClassifierSettings({
             Hearth hosts no classifier. Fast email triage defaults to a local
             model on this {deviceNoun()} or your LAN. Optional cloud AI activates only once
             you enter your own API key. Privacy badges are computed strictly
-            from each endpoint URL—never user-selected. Mirrors{" "}
-            <code className="hearth-mono">[classifier]</code> in{" "}
-            <code className="hearth-mono">config.toml</code>.
+            from each endpoint URL—never user-selected.
           </p>
         </div>
       ) : (
@@ -493,14 +491,15 @@ export function AiClassifierSettings({
             Hearth hosts no classifier. Classification defaults to a local model
             on this {deviceNoun()} or your LAN; optional cloud AI activates only after you
             enter your own API key. Privacy badges are computed strictly from
-            each endpoint URL—never user-selected. Mirrors{" "}
-            <code className="hearth-mono">[classifier]</code> in{" "}
-            <code className="hearth-mono">config.toml</code>.
+            each endpoint URL—never user-selected.
           </p>
         </>
       )}
 
-      <div className="hearth-section-card">
+      <div
+        className="hearth-section-card"
+        data-setting-id="ai-classifier-active"
+      >
         <div className="hearth-section-head">
           <div>
             <span className="hearth-section-title">Active Provider &amp; Parameters</span>
@@ -516,7 +515,7 @@ export function AiClassifierSettings({
               htmlFor="classifier-active-select"
               className="hearth-config-field-label"
             >
-              active
+              Active profile
             </label>
             <select
               id="classifier-active-select"
@@ -580,7 +579,7 @@ export function AiClassifierSettings({
               htmlFor="classifier-timeout-input"
               className="hearth-config-field-label"
             >
-              timeout_ms
+              Request timeout (ms)
             </label>
             <input
               id="classifier-timeout-input"
@@ -603,6 +602,76 @@ export function AiClassifierSettings({
                 }
               }}
             />
+          </div>
+
+          <div
+            className="hearth-config-field hearth-config-field-full"
+            data-testid="classifier-confidence-field"
+          >
+            <div className="hearth-slider-head">
+              <label
+                htmlFor="classifier-confidence-input"
+                className="hearth-config-field-label"
+              >
+                Confidence threshold
+              </label>
+              <span
+                className="hearth-badge hearth-badge-neutral hearth-tabular"
+                data-testid="classifier-confidence-badge"
+              >
+                {Math.round(config.classifier.min_confidence * 100)}%
+              </span>
+            </div>
+            <div className="hearth-slider-row">
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                aria-label="Confidence threshold slider"
+                data-testid="classifier-confidence-slider"
+                className="hearth-slider"
+                value={config.classifier.min_confidence}
+                onChange={(e) => {
+                  const parsed = Number(e.target.value);
+                  if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+                    onChange({
+                      ...config,
+                      classifier: {
+                        ...config.classifier,
+                        min_confidence: Math.round(parsed * 100) / 100,
+                      },
+                    });
+                  }
+                }}
+              />
+              <input
+                id="classifier-confidence-input"
+                type="number"
+                min={0}
+                max={1}
+                step={0.05}
+                data-testid="classifier-confidence-input"
+                className="hearth-input hearth-tabular hearth-slider-num"
+                value={config.classifier.min_confidence}
+                onChange={(e) => {
+                  const parsed = Number(e.target.value);
+                  if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+                    onChange({
+                      ...config,
+                      classifier: {
+                        ...config.classifier,
+                        min_confidence: Math.round(parsed * 100) / 100,
+                      },
+                    });
+                  }
+                }}
+              />
+            </div>
+            <div className="hearth-toggle-desc">
+              Minimum model certainty required before filing mail out of the
+              default view.
+            </div>
           </div>
         </div>
 
@@ -638,7 +707,10 @@ export function AiClassifierSettings({
         </div>
       </div>
 
-      <div className="hearth-section-card">
+      <div
+        className="hearth-section-card"
+        data-setting-id="ai-classifier-backfill"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">
             Classify Existing Mail &amp; Live Status
@@ -741,7 +813,11 @@ export function AiClassifierSettings({
         </div>
       </div>
 
-      <div className="hearth-section-card" data-testid="account-tab-sources-card">
+      <div
+        className="hearth-section-card"
+        data-testid="account-tab-sources-card"
+        data-setting-id="ai-classifier-sources"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">
             Inbox Tab Source by Account
@@ -795,7 +871,11 @@ export function AiClassifierSettings({
         )}
       </div>
 
-      <div className="hearth-section-card" data-testid="learned-sender-rules-section">
+      <div
+        className="hearth-section-card"
+        data-testid="learned-sender-rules-section"
+        data-setting-id="ai-classifier-rules"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">
             Learned Sender Rules ({learnedRules.length})
@@ -888,7 +968,11 @@ export function AiClassifierSettings({
         )}
       </div>
 
-      <div className="hearth-section-card" data-testid="classifier-categories-card">
+      <div
+        className="hearth-section-card"
+        data-testid="classifier-categories-card"
+        data-setting-id="ai-classifier-categories"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">
             Inbox Tabs &amp; Updates Sub-labels
@@ -938,7 +1022,10 @@ export function AiClassifierSettings({
         </div>
       </div>
 
-      <div className="hearth-section-card">
+      <div
+        className="hearth-section-card"
+        data-setting-id="ai-classifier-profiles"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">
             Classifier Profiles ({profileEntries.length})
@@ -1342,6 +1429,7 @@ export function AiClassifierSettings({
 
       <FallbackChainEditor
         title="Classifier Fallback Chain Order"
+        settingId="ai-classifier-fallback"
         fallback={config.classifier.fallback}
         availableProfiles={fallbackMeta}
         onChange={(nextFallback) =>
@@ -1360,7 +1448,10 @@ export function AiClassifierSettings({
         onOpenNetworkLog={effectiveOpenNetworkLog}
       />
 
-      <div className="hearth-section-card">
+      <div
+        className="hearth-section-card"
+        data-setting-id="ai-classifier-compare"
+      >
         <div className="hearth-section-head">
           <div>
             <span className="hearth-section-title">
@@ -1386,8 +1477,7 @@ export function AiClassifierSettings({
                 </div>
                 <div className="hearth-toggle-desc">
                   Runs secondary classifier alongside primary for side-by-side
-                  accuracy benchmarking. Mirrors{" "}
-                  <code className="hearth-mono">[classifier.compare]</code>.
+                  accuracy benchmarking.
                 </div>
               </div>
               <button
@@ -1417,7 +1507,7 @@ export function AiClassifierSettings({
                   htmlFor="classifier-compare-primary"
                   className="hearth-config-field-label"
                 >
-                  compare.primary
+                  Primary profile
                 </label>
                 <select
                   id="classifier-compare-primary"
@@ -1449,7 +1539,7 @@ export function AiClassifierSettings({
                   htmlFor="classifier-compare-secondary"
                   className="hearth-config-field-label"
                 >
-                  compare.secondary
+                  Secondary profile
                 </label>
                 <select
                   id="classifier-compare-secondary"
