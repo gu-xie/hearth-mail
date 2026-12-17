@@ -489,19 +489,25 @@ export function useLiveAppEvents({
                       retryAfterSecs: payload.retry_after_secs ?? null,
                       message: "",
                     };
+            const nowMs = Date.now();
             const retryAtMs = computeRetryAtMs(
               payload.retry_at,
               payload.retry_after_secs ?? classified.retryAfterSecs,
+              nowMs,
             );
             setSyncFailures((prev) => ({
               ...prev,
-              [payload.account_id]: {
-                kind: classified.kind,
-                retryAfterSecs: payload.retry_after_secs ?? classified.retryAfterSecs,
-                retryAtMs,
-                message: classified.message || null,
-                reconnectRequired: classified.kind === "auth_dead_token",
-              },
+              [payload.account_id]: mergeSyncIssue(
+                prev[payload.account_id],
+                {
+                  kind: classified.kind,
+                  retryAfterSecs: payload.retry_after_secs ?? classified.retryAfterSecs,
+                  retryAtMs,
+                  message: classified.message || null,
+                  reconnectRequired: classified.kind === "auth_dead_token",
+                },
+                nowMs,
+              ),
             }));
           } else {
             setSyncFailures((prev) => {
@@ -759,16 +765,21 @@ export function useLiveAppEvents({
             return refreshInboxData();
           })
           .catch((err) => {
+            const nowMs = Date.now();
             const classified = classifySyncError(err);
             setSyncFailures((prev) => ({
               ...prev,
-              [accountId]: {
-                kind: classified.kind,
-                retryAfterSecs: classified.retryAfterSecs,
-                retryAtMs: computeRetryAtMs(null, classified.retryAfterSecs),
-                message: classified.message || null,
-                reconnectRequired: classified.kind === "auth_dead_token",
-              },
+              [accountId]: mergeSyncIssue(
+                prev[accountId],
+                {
+                  kind: classified.kind,
+                  retryAfterSecs: classified.retryAfterSecs,
+                  retryAtMs: computeRetryAtMs(null, classified.retryAfterSecs, nowMs),
+                  message: classified.message || null,
+                  reconnectRequired: classified.kind === "auth_dead_token",
+                },
+                nowMs,
+              ),
             }));
             const next = { ...syncProgressRef.current };
             delete next[accountId];

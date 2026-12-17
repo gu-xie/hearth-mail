@@ -2916,6 +2916,102 @@ async fn incremental_sync_checkpoints_cursor_and_uses_metadata_on_bulk_catchup()
 }
 
 #[tokio::test]
+async fn incremental_sync_refetches_thread_when_later_history_page_has_newer_history_id() {
+    let fetched_count = Arc::new(AtomicUsize::new(0));
+    let fetched_srv = Arc::clone(&fetched_count);
+
+    let server = MockHttpServer::start_with_headers(move |req| {
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/history?") {
+            if req.target.contains("pageToken=p2") {
+                // Page 2 has a newer mutation (historyId 150) on the same thread fetched on page 1.
+                (
+                    200,
+                    vec![],
+                    json!({
+                        "history": [{
+                            "id": "150",
+                            "labelsAdded": [{
+                                "message": { "id": "m-1", "threadId": "thr-x" }
+                            }]
+                        }],
+                        "historyId": "150"
+                    })
+                    .to_string(),
+                )
+            } else {
+                (
+                    200,
+                    vec![],
+                    json!({
+                        "history": [{
+                            "id": "101",
+                            "messagesAdded": [{
+                                "message": { "id": "m-1", "threadId": "thr-x" }
+                            }]
+                        }],
+                        "nextPageToken": "p2",
+                        "historyId": "110"
+                    })
+                    .to_string(),
+                )
+            }
+        } else if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads/thr-x") {
+            let n = fetched_srv.fetch_add(1, Ordering::SeqCst);
+            let hist = if n == 0 { "110" } else { "150" };
+            (
+                200,
+                vec![],
+                json!({
+                    "id": "thr-x",
+                    "historyId": hist,
+                    "messages": [{
+                        "id": "m-1",
+                        "threadId": "thr-x",
+                        "labelIds": ["INBOX"],
+                        "snippet": "Cross page",
+                        "internalDate": "1734179400000",
+                        "payload": {
+                            "headers": [
+                                { "name": "From", "value": "Alex <alex@example.com>" },
+                                { "name": "Subject", "value": "Cross page subject" }
+                            ]
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+        } else {
+            (404, vec![], json!({ "error": { "message": "not found" } }).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-xpage-token");
+    let provider = GmailProvider::with_dependencies_and_clock(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            spam_sync_max_threads: 0,
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+        Arc::new(VirtualQuotaClock::new(Utc::now(), 1.0)) as Arc<dyn QuotaClock>,
+    );
+
+    let details = provider
+        .sync_detailed(&sample_account(Some("100")))
+        .await
+        .unwrap();
+    assert_eq!(details.result.new_sync_cursor.as_deref(), Some("150"));
+    assert_eq!(
+        fetched_count.load(Ordering::SeqCst),
+        2,
+        "thread mutated at historyId 150 > page 1 bound 110 must be re-fetched"
+    );
+}
+
+#[tokio::test]
 async fn rate_limit_exhaustion_returns_structured_rate_limited_and_blocks_tight_loop() {
     let request_count = Arc::new(AtomicUsize::new(0));
     let req_count_srv = Arc::clone(&request_count);

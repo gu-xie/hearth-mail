@@ -698,7 +698,11 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
                             END,
                             is_unread = excluded.is_unread,
                             is_draft = excluded.is_draft,
-                            has_attachments = excluded.has_attachments,
+                            has_attachments = CASE
+                                WHEN excluded.has_attachments = 1 THEN 1
+                                WHEN excluded.body_text IS NULL AND excluded.body_html IS NULL THEN messages.has_attachments
+                                ELSE excluded.has_attachments
+                            END,
                             headers_json = COALESCE(excluded.headers_json, messages.headers_json)",
                         params![
                             target_msg_id,
@@ -2314,7 +2318,11 @@ pub fn upsert_sent_backfill_threads(
                                 WHEN excluded.search_text != '' THEN excluded.search_text
                                 ELSE COALESCE(messages.search_text, excluded.search_text)
                             END,
-                            has_attachments = excluded.has_attachments,
+                            has_attachments = CASE
+                                WHEN excluded.has_attachments = 1 THEN 1
+                                WHEN excluded.body_text IS NULL AND excluded.body_html IS NULL THEN messages.has_attachments
+                                ELSE excluded.has_attachments
+                            END,
                             headers_json = COALESCE(excluded.headers_json, messages.headers_json)",
                         params![
                             target_msg_id,

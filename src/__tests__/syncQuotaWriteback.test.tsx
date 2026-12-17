@@ -218,6 +218,36 @@ describe("Sync quota, dead-token Reconnect, and write-back status UI", () => {
       "Alex Synthetic: Gmail is busy — syncing slowly in the background",
     );
     expect(document.querySelector(`[data-testid="inbox-reconnect-btn-${GMAIL_ACCOUNT.id}"]`)).toBeNull();
+
+    // A rate-limit failure classified from error text (without explicit error_kind) also uses the stall timer.
+    await act(async () => {
+      emitEvent(HEARTH_EVENTS.SYNC_PROGRESS, {
+        account_id: GMAIL_ACCOUNT.id,
+        phase: "complete",
+        processed: 1,
+        done: true,
+        updated_at: "2026-12-15T12:05:05Z",
+      } satisfies SyncProgressEvent);
+    });
+    expect(document.body.textContent).not.toContain("Gmail is busy");
+
+    await act(async () => {
+      emitEvent(HEARTH_EVENTS.SYNC_PROGRESS, {
+        account_id: GMAIL_ACCOUNT.id,
+        phase: "failed",
+        processed: 0,
+        done: true,
+        updated_at: "2026-12-15T12:05:06Z",
+        error: "HTTP 429 Too Many Requests",
+      } satisfies SyncProgressEvent);
+    });
+    expect(document.body.textContent).not.toContain("Gmail is busy");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(181_000);
+    });
+    expect(document.body.textContent).toContain(
+      "Alex Synthetic: Gmail is busy — syncing slowly in the background",
+    );
   });
 
   it("shows Reconnect button for dead-token Gmail errors, launches Hearth Google sign-in #103 in place, and preserves local mail", async () => {

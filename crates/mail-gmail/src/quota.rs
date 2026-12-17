@@ -462,7 +462,9 @@ impl GmailQuotaManager {
         bucket.clean_streak = 0;
         bucket.rate_factor = (bucket.rate_factor + AIMD_RATE_RECOVERY_STEP).min(1.0);
         if let Some(cap) = bucket.adaptive_batch_cap {
-            bucket.adaptive_batch_cap = Some(cap.saturating_add(1));
+            let next_cap = cap.saturating_add(1);
+            bucket.adaptive_batch_cap = (next_cap < crate::batch::GMAIL_BATCH_HARD_LIMIT)
+                .then_some(next_cap);
         }
         if bucket.rate_factor >= 0.5 {
             bucket.throttled_single_flight = false;
@@ -470,7 +472,8 @@ impl GmailQuotaManager {
     }
 
     /// Returns the effective batch size for `account_id`, clamped by `configured_max` and any
-    /// active AIMD throttle cap.
+    /// active AIMD throttle cap. Pure read: never clears `adaptive_batch_cap` so smaller
+    /// sub-slices (or `format=full` caps) cannot reset AIMD recovery early.
     pub fn effective_batch_size(&self, account_id: &str, configured_max: usize) -> usize {
         let max = configured_max.max(1);
         let state = {
@@ -483,16 +486,12 @@ impl GmailQuotaManager {
         let Some(state) = state else {
             return max;
         };
-        let mut bucket = state
+        let bucket = state
             .bucket
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match bucket.adaptive_batch_cap {
-            Some(cap) if cap >= max => {
-                bucket.adaptive_batch_cap = None;
-                max
-            }
-            Some(cap) => cap.max(1),
+            Some(cap) => cap.clamp(1, max),
             None => max,
         }
     }
@@ -555,7 +554,7 @@ impl GmailQuotaManager {
         let cost_f = f64::from(units.max(1));
         let burst_f = f64::from(self.effective_burst()).max(cost_f);
         let base_rate = self.units_per_sec();
-        let max_permits = self.config.max_in_flight_per_account.max(1) as u32;
+        let max_permits = self.config.max_in_flight_per_account.clamp(1, u32::MAX as usize) as u32;
         let floor = match priority {
             QuotaPriority::Interactive => 0.0,
             QuotaPriority::Background => {
@@ -622,9 +621,16 @@ impl GmailQuotaManager {
                 .await
                 .expect("quota semaphore is never closed");
 
-            // Re-check cooldown after acquiring the concurrency permit so a 403 triggered
-            // while queued pauses us before sending.
-            if let Some(remaining) = self.remaining_cooldown(account_id) {
+            // Re-check cooldown and single-flight throttling after acquiring the permit so a 403
+            // triggered while queued pauses us or upgrades us to exclusive concurrency.
+            let upgraded_single_flight = permits_needed < max_permits
+                && state
+                    .bucket
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .throttled_single_flight;
+            let remaining = self.remaining_cooldown(account_id);
+            if remaining.is_some() || upgraded_single_flight {
                 drop(permit);
                 // Refund tokens because we did not send yet.
                 {
@@ -641,12 +647,14 @@ impl GmailQuotaManager {
                         .saturating_sub(u64::from(units.max(1)));
                 }
 
-                if remaining > max_cooldown_wait {
-                    return Err(CooldownActive {
-                        retry_after_secs: ceil_secs(remaining).max(1),
-                    });
+                if let Some(remaining) = remaining {
+                    if remaining > max_cooldown_wait {
+                        return Err(CooldownActive {
+                            retry_after_secs: ceil_secs(remaining).max(1),
+                        });
+                    }
+                    self.clock.sleep(remaining).await;
                 }
-                self.clock.sleep(remaining).await;
                 continue;
             }
 
@@ -902,6 +910,10 @@ mod tests {
 
         mgr.record_batch_rate_limit("acc-1", Duration::from_secs(4), 5);
         assert_eq!(mgr.effective_units_per_minute("acc-1"), 1_500);
+        assert_eq!(mgr.effective_batch_size("acc-1", 10), 2);
+        // Querying with a smaller configured_max (e.g. a 2-item sub-slice or format=full cap)
+        // must NOT clear the active AIMD cap for larger queries.
+        assert_eq!(mgr.effective_batch_size("acc-1", 2), 2);
         assert_eq!(mgr.effective_batch_size("acc-1", 10), 2);
 
         mgr.record_batch_rate_limit("acc-1", Duration::from_secs(8), 2);

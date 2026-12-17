@@ -3217,8 +3217,10 @@ export function SplitInboxView({
     return () => window.clearInterval(timer);
   }, [hasRateLimitedOpCountdown]);
   useEffect(() => {
+    if (hasRateLimitedOpCountdown) return;
     const now = Date.now();
     let soonest: number | null = null;
+    let needsImmediateReveal = false;
     for (const { issue } of scopedAccountIssues) {
       if (
         issue.kind === "rate_limited" &&
@@ -3226,10 +3228,18 @@ export function SplitInboxView({
         Number.isFinite(issue.firstSeenAtMs)
       ) {
         const remaining = issue.firstSeenAtMs + RATE_LIMIT_VISIBLE_STALL_MS - now;
-        if (remaining > 0 && (soonest === null || remaining < soonest)) {
+        if (remaining <= 0) {
+          if (!isSyncIssueVisibleInBanner(issue, countdownNowMs)) {
+            needsImmediateReveal = true;
+          }
+        } else if (soonest === null || remaining < soonest) {
           soonest = remaining;
         }
       }
+    }
+    if (needsImmediateReveal) {
+      setCountdownNowMs(now);
+      return;
     }
     if (soonest === null) return;
     const timer = window.setTimeout(
@@ -3237,7 +3247,7 @@ export function SplitInboxView({
       Math.max(100, soonest + 50),
     );
     return () => window.clearTimeout(timer);
-  }, [scopedAccountIssues, countdownNowMs]);
+  }, [scopedAccountIssues, countdownNowMs, hasRateLimitedOpCountdown]);
   const visibleAccountIssues = useMemo(
     () =>
       scopedAccountIssues.filter(({ issue }) =>
