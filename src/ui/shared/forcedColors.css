@@ -1858,6 +1858,36 @@
     outline-offset: -1px !important;
   }
 
+  :root .cal-event.is-resizing,
+  :root .cal-share-slot.is-resizing {
+    border: 2px solid Highlight !important;
+    outline: 1px solid Highlight !important;
+    box-shadow: none !important;
+  }
+
+  :root .cal-share-slot.is-preview {
+    border-style: dashed !important;
+    border-color: Highlight !important;
+    opacity: 1 !important;
+  }
+
+  :root .cal-resize-handle::after {
+    background: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .cal-event.is-selected .cal-resize-handle::after {
+    background: HighlightText !important;
+  }
+
+  :root .cal-event:hover .cal-resize-handle::after,
+  :root .cal-event.is-selected .cal-resize-handle::after,
+  :root .cal-event.is-resizing .cal-resize-handle::after,
+  :root .cal-share-slot:hover .cal-resize-handle::after,
+  :root .cal-share-slot.is-resizing .cal-resize-handle::after {
+    opacity: 1 !important;
+  }
+
   :root .cal-now-dot,
   :root .cal-now-bar,
   :root .cal-now-time-pill {
@@ -1877,6 +1907,7 @@
 
   :root .cal-inspector,
   :root .cal-context-menu,
+  :root .cal-zoom-pill,
   :root .cal-upnext-pill,
   :root .cal-share-bar,
   :root .cal-quickadd-sheet,
