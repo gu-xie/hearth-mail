@@ -1643,7 +1643,6 @@ function MainApp() {
     calendars: calendarList,
     events: calendarEvents,
     calendarApi,
-    calendarUpNextLabel,
     refreshCalendars,
     refreshEvents,
   } = useCalendarState({
@@ -2072,7 +2071,6 @@ function MainApp() {
               activeSpaceId={activeSpaceId}
               onActiveSpaceChange={handleActiveSpaceChange}
               onSwitchToCalendar={handleOpenCalendar}
-              calendarUpNextLabel={calendarUpNextLabel}
               calendars={calendarList}
               calendarEvents={calendarEvents}
               onTimeblockThread={(thr) => void handleTimeblockThread(thr)}

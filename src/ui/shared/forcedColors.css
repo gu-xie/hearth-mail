@@ -196,6 +196,7 @@
     border-bottom: 1px solid CanvasText;
   }
 
+  :root .sidebar-mode-switch-wrap,
   :root .sidebar-footer,
   :root .list-sync-footer,
   :root .mail-search-footer,

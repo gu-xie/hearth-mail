@@ -953,4 +953,28 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     await pressKey("ArrowRight");
     expect(activeNavTestId()).toBe("sidebar-inbox-nav");
   });
+
+  it("places the Mail/Calendar switcher directly above the Settings footer with no up-next badge", async () => {
+    const onSwitchToCalendar = vi.fn();
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={makeFixtureThreads()}
+          accounts={ACCOUNTS}
+          onSwitchToCalendar={onSwitchToCalendar}
+        />,
+      );
+    });
+
+    const sidebar = container.querySelector<HTMLElement>("#inbox-sidebar")!;
+    const switcher = sidebar.querySelector<HTMLElement>(".sidebar-mode-switch-wrap")!;
+    const footer = sidebar.querySelector<HTMLElement>(".sidebar-footer")!;
+    expect(switcher).toBeTruthy();
+    expect(switcher.nextElementSibling).toBe(footer);
+    expect(switcher.querySelector(".cal-mode-upnext-chip")).toBeNull();
+    expect(switcher.querySelector('[data-testid="mode-switch-calendar"]')?.textContent?.trim()).toBe(
+      "Calendar",
+    );
+  });
 });

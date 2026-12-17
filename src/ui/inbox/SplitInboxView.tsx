@@ -216,8 +216,6 @@ export interface SplitInboxViewProps {
   onOpenSettings?: (tab?: SettingsTabId) => void;
   /** Optional handler to switch into the integrated Calendar workspace. */
   onSwitchToCalendar?: (options?: { focusEventId?: string; startShareMode?: boolean }) => void;
-  /** Optional short countdown label (e.g. "8m") shown on the Calendar switcher when a meeting starts soon. */
-  calendarUpNextLabel?: string | null;
   /** Local calendars & events for Calendar Peek rail and inline invite conflict detection. */
   calendars?: readonly Calendar[];
   calendarEvents?: readonly CalendarEvent[];
@@ -483,7 +481,6 @@ export function SplitInboxView({
   extraPaletteItems = [],
   onOpenSettings,
   onSwitchToCalendar,
-  calendarUpNextLabel = null,
   calendars = [],
   calendarEvents = [],
   onTimeblockThread,
@@ -3726,39 +3723,6 @@ export function SplitInboxView({
           </div>
         </div>
 
-        {onSwitchToCalendar && (
-          <div className="sidebar-mode-switch-wrap">
-            <div className="sidebar-mode-switch" role="tablist" aria-label="Workspace mode">
-              <button
-                type="button"
-                role="tab"
-                aria-selected="true"
-                className="cal-mode-btn active"
-                data-testid="mode-switch-mail"
-                title={isWindows() ? "Mail (G I)" : "Mail (⌘1)"}
-              >
-                <Icon name="mail" size={14} />
-                <span>Mail</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected="false"
-                className="cal-mode-btn"
-                data-testid="mode-switch-calendar"
-                onClick={() => onSwitchToCalendar()}
-                title={isWindows() ? "Calendar (G C)" : "Calendar (⌘2 · G C)"}
-              >
-                <Icon name="calendar" size={14} />
-                <span>Calendar</span>
-                {calendarUpNextLabel && (
-                  <span className="cal-mode-upnext-chip tabular">{calendarUpNextLabel}</span>
-                )}
-              </button>
-            </div>
-          </div>
-        )}
-
         <div className="sidebar-top-actions">
           <button
             type="button"
@@ -4133,6 +4097,36 @@ export function SplitInboxView({
           </nav>
 
         </div>
+
+        {onSwitchToCalendar && (
+          <div className="sidebar-mode-switch-wrap">
+            <div className="sidebar-mode-switch" role="tablist" aria-label="Workspace mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="true"
+                className="cal-mode-btn active"
+                data-testid="mode-switch-mail"
+                title={isWindows() ? "Mail (G I)" : "Mail (⌘1)"}
+              >
+                <Icon name="mail" size={14} />
+                <span>Mail</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                className="cal-mode-btn"
+                data-testid="mode-switch-calendar"
+                onClick={() => onSwitchToCalendar()}
+                title={isWindows() ? "Calendar (G C)" : "Calendar (⌘2 · G C)"}
+              >
+                <Icon name="calendar" size={14} />
+                <span>Calendar</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="sidebar-footer">
           <button

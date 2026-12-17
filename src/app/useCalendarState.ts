@@ -10,7 +10,7 @@ import {
   BROWSER_DEMO_CALENDARS,
   createBrowserDemoCalendarEvents,
 } from "../demoFallback";
-import { findUpNextEvent, type CalendarWorkspaceApi } from "../ui/calendar";
+import { type CalendarWorkspaceApi } from "../ui/calendar";
 
 export function useCalendarState({
   tauri,
@@ -35,12 +35,6 @@ export function useCalendarState({
   );
   const demoNotesRef = useRef(new Map<string, PrivateEventNote>());
   const demoSeqRef = useRef(0);
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   const refreshCalendars = useCallback(async () => {
     if (!tauri || showDemoData || storageStatus.status !== "ready") return;
@@ -270,21 +264,11 @@ export function useCalendarState({
 
   const shownCalendars = showDemoData ? demoCalendars : calendars;
   const shownEvents = showDemoData ? demoEvents : events;
-  const upNext = useMemo(
-    () => findUpNextEvent(shownEvents, nowMs),
-    [shownEvents, nowMs],
-  );
-  const calendarUpNextLabel = upNext
-    ? upNext.isLive
-      ? "now"
-      : `${upNext.minutesUntil}m`
-    : null;
 
   return {
     calendars: shownCalendars,
     events: shownEvents,
     calendarApi: showDemoData ? demoApi : tauriApi,
-    calendarUpNextLabel,
     refreshCalendars,
     refreshEvents,
   };

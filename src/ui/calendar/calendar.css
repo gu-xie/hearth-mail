@@ -5,7 +5,9 @@
 
 /* Mode Switcher inside shared 224px Sidebar */
 .sidebar-mode-switch-wrap {
-  padding: var(--space-2) var(--space-2) var(--space-1);
+  padding: var(--space-2);
+  border-top: var(--hairline) solid var(--border-hairline);
+  flex-shrink: 0;
 }
 
 .sidebar-mode-switch {
@@ -47,18 +49,6 @@
   border-color: var(--accent-outline);
   box-shadow: var(--specular-top);
   color: var(--text-primary);
-}
-
-.cal-mode-upnext-chip {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-pill);
-  background: var(--green-soft);
-  color: var(--green);
-  border: var(--hairline) solid var(--green-outline);
-  line-height: var(--leading-tight);
 }
 
 /* Mini Month Calendar in Sidebar */
