@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import type { MailProviderKind } from "../../contracts/types";
 import {
   AttachmentPreviewLightbox,
@@ -411,52 +412,58 @@ export function AttachmentChipStrip({
             </div>
           )}
 
-          {contextMenu && (
-            <div
-              className="attach-context-menu"
-              role="menu"
-              data-testid="attach-chip-context-menu"
-              style={{ left: contextMenu.x, top: contextMenu.y }}
-              onPointerDown={(event) => event.stopPropagation()}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                className="attach-context-menu-item"
-                onClick={() => {
-                  const id = contextMenu.localId;
-                  setContextMenu(null);
-                  onShowInBody(id);
+          {contextMenu &&
+            typeof document !== "undefined" &&
+            createPortal(
+              <div
+                className="attach-context-menu"
+                role="menu"
+                data-testid="attach-chip-context-menu"
+                style={{
+                  left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 196)),
+                  top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 136)),
                 }}
+                onPointerDown={(event) => event.stopPropagation()}
               >
-                Show in body
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="attach-context-menu-item"
-                onClick={() => {
-                  const id = contextMenu.localId;
-                  setContextMenu(null);
-                  onPreview(id);
-                }}
-              >
-                Preview
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="attach-context-menu-item is-danger"
-                onClick={() => {
-                  const id = contextMenu.localId;
-                  setContextMenu(null);
-                  onRemove(id);
-                }}
-              >
-                Remove
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="attach-context-menu-item"
+                  onClick={() => {
+                    const id = contextMenu.localId;
+                    setContextMenu(null);
+                    onShowInBody(id);
+                  }}
+                >
+                  Show in body
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="attach-context-menu-item"
+                  onClick={() => {
+                    const id = contextMenu.localId;
+                    setContextMenu(null);
+                    onPreview(id);
+                  }}
+                >
+                  Preview
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="attach-context-menu-item is-danger"
+                  onClick={() => {
+                    const id = contextMenu.localId;
+                    setContextMenu(null);
+                    onRemove(id);
+                  }}
+                >
+                  Remove
+                </button>
+              </div>,
+              document.body,
+            )}
         </div>
       )}
 

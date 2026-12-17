@@ -166,7 +166,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
               className={`palette-item ${item === active ? "active" : ""}`}
               onMouseEnter={() => { if (!item.disabled) setActiveIndex(enabled.indexOf(item)); }}
               onClick={() => executeItem(item)}>
-              <span className="palette-item-left"><span className="palette-group">{item.group}</span><span>{item.label}</span></span>
+              <span className="palette-item-left"><span className="palette-group">{item.group}</span><span className="palette-item-label">{item.label}</span></span>
               {item.hint && <KeyboardHint>{item.hint}</KeyboardHint>}
             </button>
           ))}

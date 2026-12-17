@@ -196,18 +196,13 @@
 
 .mail-search-pills {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
-  padding: var(--space-1-5) var(--space-4);
+  padding: var(--space-2) var(--space-4);
   border-bottom: var(--hairline) solid var(--border-hairline);
   background: color-mix(in srgb, var(--bg-surface) 55%, transparent);
-  overflow-x: auto;
   flex-shrink: 0;
-  scrollbar-width: none;
-}
-
-.mail-search-pills::-webkit-scrollbar {
-  display: none;
 }
 
 .mail-search-pills-divider {
@@ -222,6 +217,7 @@
   align-items: center;
   gap: var(--space-1);
   height: 24px;
+  max-width: 180px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-pill);
   border: var(--hairline) solid var(--border-hairline);
@@ -232,6 +228,8 @@
   font-weight: 500;
   line-height: var(--leading-none);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   flex-shrink: 0;
   transition: background var(--dur-fast) var(--ease-snappy),
@@ -447,17 +445,17 @@
 .mail-search-row-heading {
   display: flex;
   align-items: baseline;
-  gap: var(--space-1-5);
+  gap: var(--space-2);
   min-width: 0;
   overflow: hidden;
 }
 
 .mail-search-row-sender {
   font-size: var(--text-md);
-  font-weight: 600;
-  color: var(--text-primary);
+  font-weight: 500;
+  color: var(--text-secondary);
   flex-shrink: 0;
-  max-width: 180px;
+  max-width: 170px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -465,8 +463,8 @@
 
 .mail-search-row-subject {
   font-size: var(--text-md);
-  font-weight: 500;
-  color: var(--text-secondary);
+  font-weight: 600;
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -530,7 +528,7 @@
 
 .mail-search-row-account {
   font-size: var(--text-xs);
-  color: var(--text-faint);
+  color: var(--text-muted);
   flex-shrink: 0;
   max-width: 140px;
   overflow: hidden;

@@ -3,13 +3,15 @@
 .app-shell[data-resizing] { cursor: col-resize; user-select: none; -webkit-user-select: none; }
 .app-shell[data-sidebar="rail"] { --rail-width: 52px; }
 .app-shell[data-sidebar="rail"] .sidebar { width: var(--rail-width); }
-.app-shell[data-sidebar="rail"] .titlebar { padding: 0; }
-.app-shell[data-sidebar="rail"] .brand-tag { visibility: hidden; }
+.app-shell[data-sidebar="rail"] .titlebar { padding: 0; justify-content: center; }
+.app-shell[data-sidebar="rail"] .brand-tag > span { display: none; }
+.app-shell[data-sidebar="rail"] .brand-tag { justify-content: center; }
 .app-shell[data-sidebar="rail"] .sidebar-top-actions { flex-direction: column; align-items: center; }
 .app-shell[data-sidebar="rail"] .btn-compose { flex: none; width: 32px; justify-content: center; padding: 0; }
 .app-shell[data-sidebar="rail"] .nav-label { display: none; }
 .app-shell[data-sidebar="rail"] .nav-item { justify-content: center; padding: 0; }
 .app-shell[data-sidebar="rail"] .nav-mailbox-list { margin-top: var(--space-1); }
+.app-shell[data-sidebar="rail"] .nav-spaces-list,
 .app-shell[data-sidebar="rail"] .nav-accounts-list {
   margin-top: var(--space-2);
   padding-top: var(--space-2);
@@ -31,7 +33,16 @@
   position: absolute; width: 1px; height: 1px; padding: 0; margin: calc(-1 * var(--hairline));
   overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
-.pane-divider { position: relative; flex: 0 0 5px; cursor: col-resize; touch-action: none; outline: none; z-index: 1; }
+.pane-divider {
+  position: relative;
+  flex: 0 0 5px;
+  margin-left: calc(-1 * var(--space-0-5) - var(--hairline));
+  margin-right: calc(-1 * var(--space-0-5));
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  z-index: 4;
+}
 .pane-divider::after { content: ""; position: absolute; inset: 0 2px; background: transparent; }
 .pane-divider:hover::after, .pane-divider:focus-visible::after, .pane-divider[data-dragging]::after { background: var(--accent); }
 .pane-control {
@@ -82,11 +93,13 @@
 }
 .list-pane[hidden], .reader-wrapper[hidden] { display: none; }
 .app-shell[data-list-hidden]:not([data-narrow]) .list-pane { width: 0; overflow: hidden; border: 0; pointer-events: none; }
-.app-shell[data-sidebar="rail"] .list-topbar { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
+.app-shell[data-sidebar="rail"] .list-topbar,
+.app-shell[data-sidebar="rail"] .drafts-pane-head { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
 .app-shell[data-sidebar="rail"][data-list-hidden] .reader-toolbar,
 .app-shell[data-sidebar="rail"][data-narrow][data-reading] .reader-toolbar { padding-left: max(var(--space-4), calc(var(--titlebar-inset) - var(--rail-width))); }
 @media (max-width: 760px) {
   .list-pane { width: 100%; flex: 1; border-right: 0; }
+  .drafts-list-pane { width: 100%; min-width: 0; flex: 1 1 50%; }
   .reader-scroll { padding-left: var(--space-3); padding-right: var(--space-3); }
   .hearth-settings-root { min-height: 0; }
   .hearth-settings-subnav { flex-direction: row; overflow-x: auto; padding: var(--space-2); }
@@ -105,7 +118,7 @@
 @container (max-width: 420px) {
   .reader-toolbar { padding: 0 var(--space-2-5); }
   .thread-subject-row { flex-wrap: wrap; }
-  .msg-head { flex-wrap: wrap; }
+  .msg-head-row { flex-wrap: wrap; }
   .msg-from-email, .msg-recipients { overflow-wrap: anywhere; }
 }
 
@@ -122,10 +135,15 @@
 /* Compose is mounted only while open; the inbox's generic overlay defaults to hidden. */
 .hearth-compose-root.overlay { display: flex; }
 /* Keep dialogs and their scrolling content inside the zoomed viewport. */
-.hearth-compose-root.overlay, .command-palette-overlay {
+.hearth-compose-root.overlay {
   box-sizing: border-box;
   height: 100%;
   padding: var(--space-4) 0;
+}
+.command-palette-overlay {
+  box-sizing: border-box;
+  height: 100%;
+  padding: min(11vh, calc(var(--space-12) + var(--space-8))) var(--space-4) var(--space-4);
 }
 .hearth-compose-root .compose-modal { max-height: 100%; }
 .command-palette-overlay .command-palette { display: flex; flex-direction: column; max-height: 100%; }

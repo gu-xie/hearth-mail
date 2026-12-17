@@ -336,7 +336,7 @@ describe("AttachmentChipStrip", () => {
         }),
       );
     });
-    const menu = host.querySelector('[data-testid="attach-chip-context-menu"]')!;
+    const menu = document.querySelector('[data-testid="attach-chip-context-menu"]')!;
     expect(menu).not.toBeNull();
     act(() => {
       menu.querySelector<HTMLButtonElement>("button")!.click();

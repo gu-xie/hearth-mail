@@ -37,8 +37,8 @@
   padding-right: calc(var(--win-caption-width) + var(--space-2));
 }
 
-.app-shell[data-windows-chrome="true"] .drafts-preview-pane {
-  padding-top: var(--topbar-height);
+.app-shell[data-windows-chrome="true"] .drafts-preview-topbar {
+  padding-right: calc(var(--win-caption-width) + var(--space-3));
 }
 
 .app-shell *,
@@ -82,11 +82,18 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
   font-family: var(--font-display);
   font-size: var(--text-md);
   font-weight: 600;
   letter-spacing: var(--tracking-heading);
   color: var(--text-primary);
+}
+.brand-tag > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hearth-emblem {
@@ -307,7 +314,7 @@
 }
 
 .sidebar-util-btn {
-  width: 30px;
+  width: 32px;
   height: 32px;
 }
 
@@ -437,6 +444,9 @@
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
+.sync-btn[data-sync-state="syncing"] .hearth-icon {
+  animation: hearth-spin 900ms linear infinite;
+}
 
 @keyframes hearth-spin {
   from {
@@ -496,6 +506,7 @@
 /* Virtualized Thread List */
 .thread-list {
   flex: 1;
+  overflow-x: hidden;
   overflow-y: auto;
   min-height: 0;
   position: relative;
@@ -510,13 +521,21 @@
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-3);
   border-bottom: var(--hairline) solid var(--border-hairline);
   cursor: pointer;
+  overflow: hidden;
   transition: background var(--dur-fast) var(--ease-snappy);
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: var(--space-1);
 }
-.thread-list:not([data-triage-hover-lock]) .thread-row:hover {
+.thread-row.dense {
+  padding: var(--space-1-5) var(--space-3);
+  gap: var(--space-0-5);
+}
+.thread-row.dense .row-line-3 {
+  display: none;
+}
+.thread-list:not([data-triage-hover-lock]) .thread-row:not(.selected):hover {
   background: var(--bg-surface-hover);
 }
 .thread-row.selected {
@@ -602,7 +621,7 @@
   color: var(--red);
 }
 .bulk-triage-btn:active:not(:disabled) {
-  filter: brightness(0.92);
+  filter: brightness(0.9);
   transform: none;
 }
 
@@ -667,17 +686,9 @@
 }
 
 .row-actions-hover {
-  display: none;
+  display: flex;
   align-items: center;
   gap: var(--space-1);
-}
-.thread-list:not([data-triage-hover-lock]) .thread-row:hover .row-actions-hover,
-.thread-list:not([data-triage-hover-lock]) .thread-row:focus-within .row-actions-hover {
-  display: inline-flex;
-}
-.thread-list:not([data-triage-hover-lock]) .thread-row:hover .row-time,
-.thread-list:not([data-triage-hover-lock]) .thread-row:focus-within .row-time {
-  display: none;
 }
 
 .mini-act {
@@ -845,7 +856,7 @@
 
 .thread-list-end {
   font-size: var(--text-xs);
-  opacity: 0.75;
+  color: var(--text-muted);
 }
 
 .thread-list-spinner {
@@ -986,6 +997,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-2);
   cursor: pointer;
   font-size: var(--text-md);
   text-align: left;
@@ -993,7 +1005,7 @@
     color var(--dur-fast) var(--ease-snappy);
 }
 .palette-item.active,
-.palette-item:hover {
+.palette-item:hover:not([aria-disabled="true"]) {
   background: var(--accent-soft);
   color: var(--text-primary);
 }
@@ -1002,6 +1014,14 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.palette-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   min-width: 0;
 }
 
@@ -1012,6 +1032,8 @@
   letter-spacing: var(--tracking-caps);
   color: var(--text-muted);
   min-width: 72px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .palette-empty {
@@ -1089,6 +1111,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background var(--dur-fast) var(--ease-snappy),
     border-color var(--dur-fast) var(--ease-snappy);
 }
@@ -1204,9 +1228,15 @@
   font-size: var(--text-lg);
   line-height: var(--leading-none);
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: var(--radius-xs);
   padding: var(--space-0-5) var(--space-1);
 }
 .toast-close:hover {
+  background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
 
@@ -1312,8 +1342,7 @@
   padding: 0 var(--space-2);
 }
 .toast.send-delay-toast .btn-undo:focus-visible {
-  outline: var(--focus-width) solid var(--focus-color);
-  outline-offset: var(--focus-offset);
+  outline: 1px solid transparent;
   box-shadow: var(--focus-ring);
 }
 .toast.send-delay-toast.send-undone-toast {
@@ -1386,8 +1415,7 @@
 }
 
 .toast.schedule-toast .btn-undo:focus-visible {
-  outline: var(--focus-width) solid var(--focus-color);
-  outline-offset: var(--focus-offset);
+  outline: 1px solid transparent;
   box-shadow: var(--focus-ring);
 }
 
@@ -1399,7 +1427,11 @@
   border-bottom: var(--hairline) solid var(--border-hairline);
   background: var(--bg-surface);
   overflow-x: auto;
+  scrollbar-width: none;
   flex-shrink: 0;
+}
+.updates-sublabel-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .updates-sublabel-tab {
@@ -1585,6 +1617,7 @@
 .outbox-status-failed {
   color: var(--red);
   white-space: normal;
+  overflow-wrap: anywhere;
   text-align: right;
   max-width: 60%;
 }
@@ -1599,12 +1632,17 @@
 
 .outbox-row-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
   margin-top: var(--space-0-5);
 }
 
 .outbox-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
   height: 24px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-xs);
@@ -1653,8 +1691,7 @@
   padding: var(--space-4);
   z-index: 1200;
   background: var(--overlay-scrim);
-  backdrop-filter: blur(var(--surface-overlay-blur));
-  -webkit-backdrop-filter: blur(var(--surface-overlay-blur));
+  animation: hearthBackdropIn var(--dur-enter) var(--ease-out) both;
 }
 
 .quit-queued-dialog {
@@ -1663,11 +1700,12 @@
   border-radius: var(--radius-lg);
   border: var(--hairline) solid var(--border-strong);
   background: var(--bg-elevated);
-  box-shadow: var(--specular-top);
+  box-shadow: var(--specular-top), var(--shadow-popover);
   color: var(--text-primary);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  animation: hearthPopoverIn var(--dur-enter) var(--ease-spring) both;
 }
 
 .quit-queued-header {
@@ -1714,6 +1752,7 @@
 
 .quit-queued-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
@@ -1721,6 +1760,10 @@
 }
 
 .quit-queued-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
   height: 30px;
   padding: 0 var(--space-3);
   border-radius: var(--radius-sm);
@@ -1790,6 +1833,9 @@
   background: var(--space-color);
   pointer-events: none;
   z-index: 6;
+}
+.app-shell[data-windows-chrome="true"].has-active-space::after {
+  z-index: 21;
 }
 
 .nav-spaces-list {

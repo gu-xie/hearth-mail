@@ -1739,7 +1739,7 @@ export function VirtualizedThreadList({
                   }
                 }}
                 style={{ height: `${rowHeight}px` }}
-                className={`thread-row ${item.inBundleId ? "bundle-child" : ""} ${
+                className={`thread-row ${dense ? "dense" : ""} ${item.inBundleId ? "bundle-child" : ""} ${
                   thread.is_unread ? "unread" : ""
                 } ${isSelected ? "selected" : ""} ${
                   isMultiSelected ? "multi-selected" : ""

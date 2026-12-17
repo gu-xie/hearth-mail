@@ -64,16 +64,14 @@
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
   gap: var(--space-2);
 }
 
 .attachment-item {
   border: var(--hairline) solid var(--border-hairline);
   border-radius: var(--radius-md);
-  background: var(--bg-glass);
-  backdrop-filter: blur(16px) saturate(125%);
-  -webkit-backdrop-filter: blur(16px) saturate(125%);
+  background: var(--bg-surface);
   box-shadow: var(--specular-top);
   transition:
     border-color var(--dur-fast) var(--ease-snappy),
@@ -121,7 +119,7 @@
 }
 
 .attachment-card-main:focus-visible {
-  outline: none;
+  outline: 1px solid transparent;
   box-shadow: var(--focus-ring);
 }
 
@@ -354,14 +352,14 @@
 }
 
 .attachment-fallback-link:focus-visible {
-  outline: none;
+  outline: 1px solid transparent;
   border-radius: var(--radius-xs);
   box-shadow: var(--focus-ring);
 }
 
 .attachment-fallback-link:disabled {
-  opacity: 0.5;
-  cursor: default;
+  color: var(--fg-disabled);
+  cursor: not-allowed;
 }
 
 .message-attachments .btn-triage:focus-visible {
@@ -374,14 +372,12 @@
 .attachment-lightbox-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: 200;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: var(--space-6);
   background: var(--overlay-scrim);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   animation: attachment-fade-in var(--dur-mid) var(--ease-out) both;
 }
 
@@ -450,7 +446,7 @@
   height: 28px;
   border-radius: var(--radius-sm);
   border: var(--hairline) solid var(--border-hairline);
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   color: var(--text-secondary);
   box-shadow: var(--specular-top);
   display: inline-flex;
@@ -470,7 +466,7 @@
 }
 
 .attachment-lightbox-close:focus-visible {
-  outline: none;
+  outline: 1px solid transparent;
   border-color: var(--accent-outline);
   box-shadow: var(--focus-ring);
 }
@@ -479,8 +475,8 @@
   flex: 1;
   min-height: 0;
   display: flex;
-  background: var(--bg-canvas);
-  overflow: auto;
+  background: var(--bg-surface);
+  overflow: hidden;
 }
 
 .attachment-lightbox-image-stage {
@@ -488,14 +484,14 @@
   min-width: 0;
   min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
   padding: var(--space-5);
   overflow: auto;
 }
 
 .attachment-lightbox-image {
   display: block;
+  margin: auto;
+  flex-shrink: 0;
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;

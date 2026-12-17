@@ -543,12 +543,20 @@
   transition: background var(--dur-fast) var(--ease-snappy);
 }
 
-.hearth-net-raw-summary::-webkit-details-marker {
+.hearth-net-raw-summary::-webkit-details-marker,
+.hearth-net-raw-summary::marker {
   display: none;
+  content: "";
 }
 
 .hearth-net-raw-summary:hover {
   background: var(--bg-surface-hover);
+}
+
+.hearth-net-raw-summary:focus-visible {
+  outline: 1px solid transparent;
+  box-shadow: inset 0 0 0 var(--focus-width) var(--accent-outline);
+  border-radius: var(--radius-lg);
 }
 
 .hearth-net-raw-summary-main {
@@ -644,10 +652,12 @@
 
 .hearth-net-request {
   font-size: var(--text-sm);
+  min-width: 180px;
 }
 
 .hearth-net-request-line {
-  word-break: break-word;
+  max-width: 340px;
+  overflow-wrap: anywhere;
 }
 
 .hearth-net-method {
@@ -741,8 +751,8 @@
   inset: 0;
   z-index: 950;
   display: flex;
-  align-items: center;
   justify-content: center;
+  overflow-y: auto;
   padding: var(--space-6);
   background: var(--bg-canvas-backdrop);
   color: var(--text-primary);
@@ -753,6 +763,9 @@
 .hearth-storage-card {
   width: 100%;
   max-width: 460px;
+  max-height: calc(100vh - var(--space-12));
+  margin: auto 0;
+  overflow-y: auto;
   padding: var(--space-6);
   border-radius: var(--radius-lg);
   display: flex;

@@ -30,8 +30,8 @@
 .command-palette .palette-indicator {
   position: absolute;
   top: 0;
-  left: var(--space-1-5);
-  right: var(--space-1-5);
+  left: var(--space-1);
+  right: var(--space-1);
   border-radius: var(--radius-sm);
   background: var(--bg-surface-active);
   border: var(--hairline) solid var(--accent-outline);

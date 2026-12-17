@@ -308,16 +308,15 @@ export function SpacesSettings({
 
   return (
     <section
-      className="hearth-section"
       aria-labelledby="settings-spaces-heading"
       data-setting-id="spaces-manage"
     >
-      <div className="hearth-section-header">
+      <div className="spaces-page-head">
         <div>
-          <h2 id="settings-spaces-heading" className="hearth-section-title">
+          <h1 id="settings-spaces-heading" className="hearth-page-h1">
             Spaces
-          </h2>
-          <p className="hearth-section-desc">
+          </h1>
+          <p className="hearth-page-sub">
             Group connected accounts into focused workspaces such as Personal or
             Work. Each account belongs to at most one Space. Deleting a Space
             unassigns its accounts and never deletes mail.
@@ -337,7 +336,7 @@ export function SpacesSettings({
       </div>
 
       {error && (
-        <div className="hearth-banner hearth-banner-error" role="alert">
+        <div className="hearth-alert-banner red" role="alert">
           {error}
         </div>
       )}
@@ -361,12 +360,12 @@ export function SpacesSettings({
 
       {creating && (
         <form
-          className="spaces-card"
+          className="spaces-card spaces-create-card"
           data-testid="spaces-create-form"
           onSubmit={(e) => void handleCreateSubmit(e)}
         >
-          <div className="hearth-field">
-            <label className="hearth-field-label" htmlFor="space-create-name">
+          <div className="spaces-field">
+            <label className="spaces-field-label" htmlFor="space-create-name">
               Space name
             </label>
             <input
@@ -382,13 +381,13 @@ export function SpacesSettings({
             />
           </div>
 
-          <div className="hearth-field">
-            <span className="hearth-field-label">Color</span>
+          <div className="spaces-field">
+            <span className="spaces-field-label">Color</span>
             {renderColorPresets(createColor, setCreateColor, "spaces-create-color")}
           </div>
 
-          <div className="hearth-field">
-            <span className="hearth-field-label">Assigned accounts</span>
+          <div className="spaces-field">
+            <span className="spaces-field-label">Assigned accounts</span>
             {renderAccountCheckboxes(
               createAccountIds,
               (id) => setCreateAccountIds((prev) => toggleId(prev, id)),
@@ -465,9 +464,9 @@ export function SpacesSettings({
                   data-testid={`spaces-edit-form-${space.id}`}
                   onSubmit={(e) => void handleEditSubmit(e, space.id)}
                 >
-                  <div className="hearth-field">
+                  <div className="spaces-field">
                     <label
-                      className="hearth-field-label"
+                      className="spaces-field-label"
                       htmlFor={`space-edit-name-${space.id}`}
                     >
                       Space name
@@ -484,8 +483,8 @@ export function SpacesSettings({
                     />
                   </div>
 
-                  <div className="hearth-field">
-                    <span className="hearth-field-label">Color</span>
+                  <div className="spaces-field">
+                    <span className="spaces-field-label">Color</span>
                     {renderColorPresets(
                       editColor,
                       setEditColor,
@@ -493,8 +492,8 @@ export function SpacesSettings({
                     )}
                   </div>
 
-                  <div className="hearth-field">
-                    <span className="hearth-field-label">Assigned accounts</span>
+                  <div className="spaces-field">
+                    <span className="spaces-field-label">Assigned accounts</span>
                     {renderAccountCheckboxes(
                       editAccountIds,
                       (id) => setEditAccountIds((prev) => toggleId(prev, id)),

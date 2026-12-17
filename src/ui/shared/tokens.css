@@ -149,6 +149,15 @@
   --send-bg: #157556;
   --send-hover: #116348;
   --send-fg: #f7fffb;
+  --send-border: rgba(255, 255, 255, 0.18);
+
+  /* Opaque composited row action fade surfaces (prevents snippet bleed-through on hover) */
+  --row-actions-fade-hover: #21242b;
+  --row-actions-fade-selected: #2d3139;
+
+  /* Switch control contrast tokens */
+  --switch-track-off: rgba(52, 57, 66, 0.92);
+  --switch-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 
   /* Semantic privacy & status tokens */
   --green: #4ade9a;
@@ -169,8 +178,8 @@
   --space-teal: #4dd8cc;
 
   /* Elevation & smoked glass shadows */
-  --shadow-window: 0 28px 80px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.09);
-  --shadow-popover: 0 20px 52px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --shadow-window: 0 28px 80px rgba(0, 0, 0, 0.68);
+  --shadow-popover: 0 20px 52px rgba(0, 0, 0, 0.62);
   --shadow-card: 0 10px 28px rgba(0, 0, 0, 0.34);
   --shadow-notice: 0 12px 32px rgba(0, 0, 0, 0.42);
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.42);
@@ -244,6 +253,15 @@
   --send-bg: #0e6b4b;
   --send-hover: #0a583d;
   --send-fg: #ffffff;
+  --send-border: #0a5339;
+
+  /* Opaque composited row action fade surfaces (prevents snippet bleed-through on hover) */
+  --row-actions-fade-hover: #e7ebf0;
+  --row-actions-fade-selected: #dfe2e7;
+
+  /* Switch control contrast tokens (WCAG >= 3:1 UI contrast in Light mode) */
+  --switch-track-off: #c8cfd9;
+  --switch-thumb-shadow: 0 1px 2px rgba(18, 22, 30, 0.24), 0 0 0 1px rgba(22, 26, 34, 0.10);
 
   /* Semantic privacy & status tokens */
   --green: #0d6949;
@@ -264,8 +282,8 @@
   --space-teal: #0b636b;
 
   /* Subtle frosted mineral elevation shadows */
-  --shadow-window: 0 24px 64px rgba(18, 22, 30, 0.13), 0 0 0 1px rgba(22, 26, 34, 0.08);
-  --shadow-popover: 0 16px 40px rgba(18, 22, 30, 0.12), 0 0 0 1px rgba(22, 26, 34, 0.10);
+  --shadow-window: 0 24px 64px rgba(18, 22, 30, 0.13);
+  --shadow-popover: 0 16px 40px rgba(18, 22, 30, 0.12);
   --shadow-card: 0 6px 20px rgba(18, 22, 30, 0.07);
   --shadow-notice: 0 10px 26px rgba(18, 22, 30, 0.11);
   --shadow-lg: 0 10px 26px rgba(18, 22, 30, 0.11);

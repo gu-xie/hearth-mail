@@ -23,6 +23,7 @@ export function ThreadSummaryCard({
     <section
       className="thread-summary-card"
       aria-label="Thread summary"
+      aria-busy={loading}
       data-testid="thread-summary-card"
     >
       <div className="thread-summary-head">

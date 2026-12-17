@@ -997,7 +997,7 @@ export function AiClassifierSettings({
           ))}
         </div>
 
-        <div className="hearth-section-head hearth-section-gap">
+        <div className="hearth-section-head hearth-section-head-spaced hearth-section-gap">
           <span className="hearth-section-title">
             Updates Sub-labels ({updatesSubCategories.length})
           </span>

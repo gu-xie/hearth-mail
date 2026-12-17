@@ -2316,42 +2316,47 @@ export function ReplyDraftCard({
             <label className="form-label" htmlFor="reply-From">
               From
             </label>
-            <select
-              id="reply-From"
-              className="form-input form-input-mono"
-              disabled={isSending}
-              value={selectedAccountId}
-              onChange={(e) => {
-                const next = e.target.value;
-                const prev = selectedAccountId;
-                setSelectedAccountId(next);
-                if (draftId && prev && prev !== next) {
-                  void attachments.migrateAccount(prev, draftId, next, draftId);
-                }
-              }}
-            >
-              {accounts && accounts.length > 0 ? (
-                <>
-                  {!accounts.some((acct) => acct.id === selectedAccountId) &&
-                    selectedAccountId && (
-                      <option value={selectedAccountId}>
-                        {accountEmail || selectedAccountId}
+            <div className="form-select-wrap">
+              <select
+                id="reply-From"
+                className="form-input form-input-mono"
+                disabled={isSending}
+                value={selectedAccountId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  const prev = selectedAccountId;
+                  setSelectedAccountId(next);
+                  if (draftId && prev && prev !== next) {
+                    void attachments.migrateAccount(prev, draftId, next, draftId);
+                  }
+                }}
+              >
+                {accounts && accounts.length > 0 ? (
+                  <>
+                    {!accounts.some((acct) => acct.id === selectedAccountId) &&
+                      selectedAccountId && (
+                        <option value={selectedAccountId}>
+                          {accountEmail || selectedAccountId}
+                        </option>
+                      )}
+                    {accounts.map((acct) => (
+                      <option key={acct.id} value={acct.id}>
+                        {acct.display_name
+                          ? `${acct.display_name} <${acct.email}>`
+                          : acct.email}
                       </option>
-                    )}
-                  {accounts.map((acct) => (
-                    <option key={acct.id} value={acct.id}>
-                      {acct.display_name
-                        ? `${acct.display_name} <${acct.email}>`
-                        : acct.email}
-                    </option>
-                  ))}
-                </>
-              ) : (
-                <option value={selectedAccountId}>
-                  {accountEmail || selectedAccountId || "none"}
-                </option>
-              )}
-            </select>
+                    ))}
+                  </>
+                ) : (
+                  <option value={selectedAccountId}>
+                    {accountEmail || selectedAccountId || "none"}
+                  </option>
+                )}
+              </select>
+              <span className="form-select-chevron" aria-hidden="true">
+                <Icon name="chevronDown" size={14} />
+              </span>
+            </div>
           </div>
 
           <div className="form-row form-row-recipients">

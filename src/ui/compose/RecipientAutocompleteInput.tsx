@@ -646,7 +646,7 @@ export function RecipientAutocompleteInput({
                   handleRemoveChip(index);
                 }}
               >
-                <span aria-hidden="true">×</span>
+                <Icon name="close" size={12} />
               </button>
             </span>
           );

@@ -108,7 +108,8 @@
 }
 
 .kbd-subtle {
-  opacity: 0.72;
+  color: var(--text-muted);
+  opacity: 0.92;
 }
 
 :root[data-platform="windows"] .kbd-compact {
@@ -209,6 +210,50 @@
   background: var(--bg-surface-hover);
   border-color: var(--border-strong);
   color: var(--text-primary);
+}
+
+.hearth-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--red-outline);
+  background: var(--red-soft);
+  color: var(--red);
+  box-shadow: var(--specular-top);
+  font-family: inherit;
+  font-size: var(--text-md);
+  font-weight: 550;
+  letter-spacing: var(--tracking-ui);
+  line-height: var(--leading-none);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 20%, transparent);
+  border-color: var(--red);
+}
+
+/* Shared Space preset identity tokens & dot primitive (used by Sidebar, Search & Settings) */
+.space-preset-cobalt { --space-color: var(--space-cobalt); }
+.space-preset-emerald { --space-color: var(--space-emerald); }
+.space-preset-amber { --space-color: var(--space-amber); }
+.space-preset-rose { --space-color: var(--space-rose); }
+.space-preset-violet { --space-color: var(--space-violet); }
+.space-preset-teal { --space-color: var(--space-teal); }
+
+.space-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-round);
+  background: var(--space-color, var(--accent));
+  flex-shrink: 0;
+  display: inline-block;
 }
 
 .hearth-input {

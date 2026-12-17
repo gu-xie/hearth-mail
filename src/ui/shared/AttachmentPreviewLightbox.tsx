@@ -279,6 +279,16 @@ export function AttachmentPreviewLightbox({
                 {isWindows() ? "Opened in default app" : "Opened in Quick Look"}
               </span>
             )}
+            {result.inline_kind === "image" && result.data_base64 && (
+              <button
+                type="button"
+                className="btn-triage"
+                onClick={() => setImageZoomActual((prev) => !prev)}
+                title={imageZoomActual ? "Fit image to window" : "View image at actual size"}
+              >
+                <span>{imageZoomActual ? "Fit" : "100%"}</span>
+              </button>
+            )}
             {onOpenNative && (
               <button
                 type="button"

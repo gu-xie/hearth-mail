@@ -7,10 +7,14 @@
   justify-content: center;
   padding: min(14vh, calc(var(--space-12) + var(--space-8))) var(--space-4) var(--space-4);
   background: var(--overlay-scrim);
+  animation: hearthBackdropIn var(--dur-enter) var(--ease-out) both;
 }
 
 .snooze-picker {
-  width: min(400px, calc(100vw - var(--space-8)));
+  width: min(400px, calc(100% - var(--space-8)));
+  max-height: calc(100% - var(--space-4));
+  display: flex;
+  flex-direction: column;
   border-radius: var(--radius-lg);
   background: var(--surface-overlay);
   backdrop-filter: var(--surface-overlay-backdrop);
@@ -19,6 +23,7 @@
   box-shadow: var(--specular-top), var(--shadow-window);
   overflow: hidden;
   outline: none;
+  animation: hearthPopoverIn var(--dur-enter) var(--ease-spring) both;
 }
 
 .snooze-picker-head {
@@ -61,6 +66,8 @@
   flex-direction: column;
   padding: var(--space-1-5);
   gap: var(--space-0-5);
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .snooze-picker-option {
@@ -83,7 +90,8 @@
 
 .snooze-picker-option.is-active,
 .snooze-picker-option:hover {
-  background: var(--bg-surface-hover);
+  background: var(--bg-surface-active);
+  border-color: var(--accent-outline);
 }
 
 .snooze-picker-option-label {
@@ -148,7 +156,7 @@
   padding: var(--space-1-5) var(--space-2-5);
   border-radius: var(--radius-sm);
   border: var(--hairline) solid var(--border-strong);
-  background: var(--bg-surface);
+  background: var(--bg-input);
   color: var(--text-primary);
   font-family: inherit;
   font-size: var(--text-sm);
@@ -157,7 +165,7 @@
 .snooze-picker-custom-error {
   margin: 0;
   font-size: var(--text-xs);
-  color: var(--danger);
+  color: var(--red);
 }
 
 .snooze-picker-custom-actions {
@@ -172,18 +180,33 @@
   border: var(--hairline) solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-primary);
+  box-shadow: var(--specular-top);
   font-family: inherit;
   font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy);
 }
 
-.snooze-picker-btn:hover {
+.snooze-picker-btn:hover:not(:disabled) {
   background: var(--bg-surface-hover);
 }
 
 .snooze-picker-btn.is-primary {
   background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast, var(--text-primary));
+  border-color: var(--border-specular);
+  color: var(--text-on-accent);
+  box-shadow: var(--specular-top);
+}
+
+.snooze-picker-btn.is-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snooze-picker-backdrop,
+  .snooze-picker {
+    animation: none;
+  }
 }

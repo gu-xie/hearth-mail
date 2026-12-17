@@ -127,60 +127,7 @@
   white-space: nowrap;
 }
 
-.hearth-update-pill.is-error .hearth-update-pill-body {
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.hearth-update-pill-body:disabled {
-  cursor: default;
-}
-
-.hearth-update-pill-body:hover:not(:disabled) .hearth-update-pill-label {
-  color: var(--text-primary);
-}
-
-.hearth-update-pill-notes {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-1) var(--space-2);
-  border: var(--hairline) solid transparent;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--accent-text);
-  font: inherit;
-  font-weight: 500;
-  letter-spacing: var(--tracking-ui);
-  line-height: var(--leading-none);
-  cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-snappy),
-    border-color var(--dur-fast) var(--ease-snappy),
-    color var(--dur-fast) var(--ease-snappy);
-}
-
-.hearth-update-pill-notes:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-hairline);
-  color: var(--text-primary);
-}
-
-.hearth-update-pill-notes:disabled {
-  cursor: default;
-  color: var(--fg-disabled);
-}
-
-.hearth-update-pill-label {
+.hearth-update-pill.is-error .hearth-update-pill-label {
   color: var(--red);
 }
 
@@ -621,6 +568,7 @@
 /* Inline release notes block in Settings -> Updates */
 .hearth-settings-release-notes {
   margin-top: var(--space-3);
+  margin-bottom: var(--space-3);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
   border: var(--hairline) solid var(--border-hairline);
@@ -630,11 +578,13 @@
 }
 
 .hearth-about-sheet {
-  max-width: 440px;
+  width: 440px;
+  max-width: 94vw;
 }
 
 .hearth-about-heading {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: var(--space-3);
 }

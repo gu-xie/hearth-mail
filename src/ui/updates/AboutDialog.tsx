@@ -102,7 +102,7 @@ export function AboutDialog({
             {onOpenReleaseNotes && (
               <button
                 type="button"
-                className="hearth-btn"
+                className="hearth-btn-ghost"
                 onClick={onOpenReleaseNotes}
               >
                 Release notes
@@ -111,7 +111,7 @@ export function AboutDialog({
             {onCheckForUpdates && (
               <button
                 type="button"
-                className="hearth-btn"
+                className="hearth-btn-ghost"
                 onClick={onCheckForUpdates}
               >
                 Check for updates

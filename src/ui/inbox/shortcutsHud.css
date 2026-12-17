@@ -91,9 +91,10 @@
 .shortcuts-hud-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-5) var(--space-6);
-  padding: var(--space-4) var(--space-5);
+  gap: var(--space-4) var(--space-6);
+  padding: var(--space-4) var(--space-5) var(--space-6);
   overflow-y: auto;
+  min-height: 0;
 }
 
 .shortcuts-hud-section {

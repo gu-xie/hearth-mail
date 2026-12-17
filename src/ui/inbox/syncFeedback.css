@@ -47,8 +47,8 @@
 }
 
 .sync-feedback button:disabled {
-  opacity: 0.6;
-  cursor: default;
+  color: var(--fg-disabled);
+  cursor: not-allowed;
 }
 
 .sync-feedback .sync-feedback-reconnect-btn {
@@ -148,6 +148,11 @@
   font-weight: 550;
   text-decoration: underline;
   text-underline-offset: 2px;
+  transition: color var(--dur-fast) var(--ease-snappy);
+}
+
+.classify-link-btn:hover {
+  color: var(--text-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {

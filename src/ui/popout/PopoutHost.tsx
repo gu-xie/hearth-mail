@@ -741,8 +741,8 @@ export function PopoutHost({
 
   if (route.kind === "compose") return <div className="popout-host" data-popout-kind="compose">
     {titlebar}
+    {errorBanner}
     <div className="popout-body">
-      {errorBanner}
       <ComposeModal
         closeRef={closeRef}
         demoMode={isDemoFallback}
@@ -812,8 +812,8 @@ export function PopoutHost({
     : (effectiveConfig?.privacy.load_remote_images_by_default ?? true);
   return <div className="popout-host" data-popout-kind={route.kind}>
     {titlebar}
+    {errorBanner}
     <div className="popout-body">
-      {errorBanner}
       {isReplyRoute ? (
         thread && account ? (
           <ReplyDraftCard
