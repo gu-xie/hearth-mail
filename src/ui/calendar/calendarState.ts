@@ -114,18 +114,29 @@ interface ZonedDateParts {
   second: number;
 }
 
+const ZONED_FMT_CACHE = new Map<string, Intl.DateTimeFormat | null>();
+
 function getZonedDateParts(date: Date, timeZone: string): ZonedDateParts | null {
   try {
-    const fmt = new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    });
+    let fmt = ZONED_FMT_CACHE.get(timeZone);
+    if (fmt === undefined) {
+      try {
+        fmt = new Intl.DateTimeFormat("en-US", {
+          timeZone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        });
+      } catch {
+        fmt = null;
+      }
+      ZONED_FMT_CACHE.set(timeZone, fmt);
+    }
+    if (!fmt) return null;
     const parts = fmt.formatToParts(date);
     const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? NaN);
     const year = get("year");
@@ -222,7 +233,7 @@ export function expandEventsForRange(
   const rangeStartMs = rangeStart.getTime();
   const rangeEndMs = rangeEnd.getTime();
   if (Number.isNaN(rangeStartMs) || Number.isNaN(rangeEndMs) || rangeEndMs < rangeStartMs) {
-    return [...events];
+    return [];
   }
 
   // Index non-recurring exception rows by (calendar_id, uid) so modified instances
@@ -276,6 +287,7 @@ export function expandEventsForRange(
     const intervalRaw = Number(ruleMap.get("INTERVAL") ?? "1");
     const interval = Number.isFinite(intervalRaw) && intervalRaw >= 1 ? Math.floor(intervalRaw) : 1;
     const countRaw = ruleMap.has("COUNT") ? Number(ruleMap.get("COUNT")) : null;
+    if (countRaw !== null && Number.isFinite(countRaw) && countRaw <= 0) continue;
     const count =
       countRaw !== null && Number.isFinite(countRaw) && countRaw >= 1
         ? Math.min(Math.floor(countRaw), MAX_RRULE_OCCURRENCES)
@@ -372,6 +384,7 @@ export function expandEventsForRange(
     const rangeEndDayIndex = Math.ceil((effectiveEndMs + DAY_MS) / DAY_MS);
     let emittedCount = 0;
 
+    const startSecMs = Math.floor(startMs / 1000) * 1000;
     const pushIfInWindow = (year: number, month: number, day: number): boolean => {
       const occStartMs = ev.is_all_day
         ? Date.UTC(year, month - 1, day, 0, 0, 0)
@@ -379,7 +392,7 @@ export function expandEventsForRange(
             { year, month, day, hour: baseParts.hour, minute: baseParts.minute, second: baseParts.second },
             validTz,
           );
-      if (occStartMs < startMs) return true;
+      if (occStartMs < startSecMs) return true;
       if (untilMs !== null && occStartMs > untilMs) return false;
       emittedCount += 1;
       if (count !== null && emittedCount > count) return false;

@@ -1871,6 +1871,20 @@ function MainApp() {
         initialShareMode={calendarStartShareMode}
         onConsumeInitialFocus={() => setCalendarFocusEventId(null)}
         calendarConfig={config.calendar}
+        onSecondaryTimezonesChange={(nextIds) => {
+          void handleSaveConfig({
+            ...config,
+            calendar: {
+              default_view: "week",
+              week_starts_on: "monday",
+              work_day_start_hour: 9,
+              work_day_end_hour: 18,
+              caldav_accounts: [],
+              ...(config.calendar ?? {}),
+              secondary_timezones: nextIds,
+            },
+          });
+        }}
         localOnlyMode={config.privacy.local_only_mode}
         onSyncCaldav={handleSyncCaldav}
         syncingCaldav={caldavSyncing}

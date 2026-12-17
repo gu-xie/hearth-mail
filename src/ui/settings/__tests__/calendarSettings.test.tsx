@@ -15,6 +15,7 @@ import {
 } from "../../privacy/privacyBadge";
 import {
   CalendarSettings,
+  type CalendarIcsSettingsApi,
   type CalendarSettingsApi,
   type GoogleCalendarSettingsApi,
 } from "../CalendarSettings";
@@ -490,6 +491,71 @@ describe("Settings → Calendar & Direct CalDAV", () => {
       } else {
         (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = prevTauri;
       }
+    }
+  });
+
+  it("imports and exports .ics files from Settings → Calendar", async () => {
+    const icsApi: CalendarIcsSettingsApi = {
+      listCalendars: vi.fn(async () => [
+        {
+          id: "cal-primary",
+          account_id: null,
+          space_id: null,
+          provider: "local" as const,
+          provider_calendar_id: null,
+          name: "Personal",
+          color_preset: "cobalt" as const,
+          is_primary: true,
+          is_visible: true,
+          is_read_only: false,
+          is_local_only: true,
+          sync_token: null,
+          sort_order: 0,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]),
+      importIcsEvents: vi.fn(async () => ({
+        imported: [],
+        updated_count: 2,
+        skipped_count: 0,
+      })),
+      exportCalendarIcs: vi.fn(async () => "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"),
+    };
+    const onCalendarsChanged = vi.fn();
+    const createUrlSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
+    const revokeUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      await act(async () => {
+        root?.render(
+          <CalendarSettings
+            config={makeConfig()}
+            onChange={vi.fn()}
+            icsApi={icsApi}
+            onCalendarsChanged={onCalendarsChanged}
+          />,
+        );
+      });
+
+      const exportBtn = container.querySelector(
+        '[data-testid="calendar-ics-export-btn"]',
+      ) as HTMLButtonElement;
+      expect(exportBtn.disabled).toBe(false);
+      await act(async () => {
+        exportBtn.click();
+      });
+      expect(icsApi.exportCalendarIcs).toHaveBeenCalledWith("cal-primary");
+      expect(
+        container.querySelector('[data-testid="calendar-ics-status"]')?.textContent,
+      ).toContain("Exported");
+    } finally {
+      createUrlSpy.mockRestore();
+      revokeUrlSpy.mockRestore();
     }
   });
 });
