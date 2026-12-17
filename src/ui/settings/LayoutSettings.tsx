@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import {
@@ -240,7 +240,10 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
   const darkEmailMode = resolveDarkEmailMode(config);
   const darkEmailDimImages = resolveDarkEmailDimImages(config);
   const darkEmailSenderPrefs = resolveDarkEmailSenderPrefs(config);
-  const appearance = resolveAppearanceConfig(config);
+  const appearance = useMemo(
+    () => resolveAppearanceConfig(config),
+    [config.layout.appearance],
+  );
   const rememberedSenderCount = Object.keys(darkEmailSenderPrefs).length;
   const themeOptions = getThemeOptions();
   const shortcutGroups = getShortcutGroups(config.layout.shortcut_map);

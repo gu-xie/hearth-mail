@@ -107,13 +107,27 @@ export function AppearanceStudio({
     };
   }, [appearance, hoveredPresetId]);
 
+  const effectivePreview =
+    hoveredPresetId && hoveredPresetId !== appearance.preset
+      ? previewAppearance
+      : null;
+  const effectivePreviewKey = effectivePreview
+    ? JSON.stringify(effectivePreview)
+    : null;
+  const lastDispatchedPreviewKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    dispatchAppearancePreview(hoveredPresetId ? previewAppearance : null);
-  }, [hoveredPresetId, previewAppearance]);
+    if (lastDispatchedPreviewKeyRef.current === effectivePreviewKey) return;
+    lastDispatchedPreviewKeyRef.current = effectivePreviewKey;
+    dispatchAppearancePreview(effectivePreview);
+  }, [effectivePreview, effectivePreviewKey]);
 
   useEffect(() => {
     return () => {
-      dispatchAppearancePreview(null);
+      if (lastDispatchedPreviewKeyRef.current !== null) {
+        lastDispatchedPreviewKeyRef.current = null;
+        dispatchAppearancePreview(null);
+      }
     };
   }, []);
 

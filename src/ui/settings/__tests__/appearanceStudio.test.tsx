@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppearanceConfig } from "../../../contracts";
@@ -7,7 +7,11 @@ import {
   APPEARANCE_PREVIEW_EVENT,
   AppearanceStudio,
 } from "../AppearanceStudio";
-import { DEFAULT_APPEARANCE_CONFIG } from "../configUtils";
+import { LayoutSettings } from "../LayoutSettings";
+import {
+  DEFAULT_APP_CONFIG,
+  DEFAULT_APPEARANCE_CONFIG,
+} from "../configUtils";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -114,5 +118,40 @@ describe("AppearanceStudio", () => {
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({ email_paper: "newsprint" }),
     );
+  });
+
+  it("does not trigger an infinite render loop when parent re-renders on preview event", () => {
+    let previewEvents = 0;
+    function AppLikeHost() {
+      const [config, setConfig] = useState(DEFAULT_APP_CONFIG);
+      const [, setPreview] = useState<Required<AppearanceConfig> | null>(null);
+      useEffect(() => {
+        const onPreview = (event: Event) => {
+          previewEvents += 1;
+          setPreview((event as CustomEvent<Required<AppearanceConfig> | null>).detail ?? null);
+        };
+        window.addEventListener(APPEARANCE_PREVIEW_EVENT, onPreview);
+        return () => window.removeEventListener(APPEARANCE_PREVIEW_EVENT, onPreview);
+      }, []);
+      return <LayoutSettings config={config} onChange={setConfig} />;
+    }
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(<AppLikeHost />);
+    });
+
+    const card = container.querySelector(
+      '[data-testid="atmosphere-preset-alpine-dusk"]',
+    ) as HTMLButtonElement;
+    expect(card).toBeTruthy();
+
+    act(() => {
+      card.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(previewEvents).toBeLessThanOrEqual(2);
+    expect(container.querySelector('[data-testid="atmospheres-settings-card"]')).toBeTruthy();
   });
 });
