@@ -966,7 +966,13 @@
 }
 
 .cal-context-item.is-danger {
-  color: var(--rose, var(--danger, var(--text-primary)));
+  color: var(--red);
+}
+
+.cal-context-item.is-danger:hover,
+.cal-context-item.is-danger:focus-visible {
+  background: var(--red-soft);
+  color: var(--red);
 }
 
 .cal-context-sep {

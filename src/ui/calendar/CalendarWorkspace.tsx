@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -251,6 +252,7 @@ export function CalendarWorkspace({
     y: number;
   } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuTriggerRef = useRef<HTMLElement | null>(null);
   const wheelStateRef = useRef({
     accumX: 0,
     lastEventMs: 0,
@@ -917,6 +919,7 @@ export function CalendarWorkspace({
           self_rsvp: "accepted",
           is_timeblock: ev.is_timeblock,
         });
+        setDraftEvent(null);
         setPendingCreatedEvents((prev) => [...prev.filter((e) => e.id !== created.id), created]);
         setSelectedEventId(created.id);
         setInspectorOpen(true);
@@ -942,13 +945,21 @@ export function CalendarWorkspace({
   );
 
   const handleDeleteEvent = useCallback(
-    async (snapshot: CalendarEvent, savedPrivateNote = "") => {
+    async (snapshot: CalendarEvent, providedPrivateNote?: string) => {
       if (snapshot.id === DRAFT_EVENT_ID) {
         handleDiscardDraft(true);
         return;
       }
       try {
+        const savedPrivateNote =
+          providedPrivateNote !== undefined
+            ? providedPrivateNote
+            : await api
+                .getPrivateNote(snapshot.id)
+                .then((n) => n?.markdown ?? "")
+                .catch(() => "");
         await api.deleteEvent(snapshot.id);
+        setDraftEvent(null);
         setOptimisticMoves((prev) => {
           if (!prev[snapshot.id]) return prev;
           const copy = { ...prev };
@@ -983,7 +994,7 @@ export function CalendarWorkspace({
                 uid: snapshot.uid,
               });
               if (savedPrivateNote.trim()) {
-                await api.setPrivateNote(recreated.id, savedPrivateNote).catch(() => {});
+                await api.setPrivateNote(recreated.id, savedPrivateNote);
               }
               setDraftEvent(null);
               setPendingCreatedEvents((prev) => [
@@ -1111,11 +1122,13 @@ export function CalendarWorkspace({
       ) {
         return;
       }
-      const clickingAnotherTarget = Boolean(
-        el?.closest(
-          ".cal-hour-slot, .cal-event, .cal-allday-pill, .cal-month-ev-chip, .cal-agenda-row",
-        ),
-      );
+      const clickingAnotherTarget =
+        e.button === 0 &&
+        Boolean(
+          el?.closest(
+            ".cal-hour-slot, .cal-event, .cal-allday-pill, .cal-month-ev-chip, .cal-agenda-row",
+          ),
+        );
       setDraftEvent(null);
       setEditingTitle("");
       setPrivateNoteDraft("");
@@ -1521,6 +1534,7 @@ export function CalendarWorkspace({
       e.preventDefault();
       e.stopPropagation();
       if (ev.id === DRAFT_EVENT_ID || shareMode) return;
+      contextMenuTriggerRef.current = e.currentTarget;
       const isKeyboard = e.clientX === 0 && e.clientY === 0;
       const anchorRect = isKeyboard ? e.currentTarget.getBoundingClientRect() : null;
       const rawX = anchorRect ? anchorRect.left + Math.min(anchorRect.width / 2, 48) : e.clientX;
@@ -1540,22 +1554,36 @@ export function CalendarWorkspace({
   );
 
   const hasContextMenu = Boolean(contextMenu);
+  const contextMenuEventId = contextMenu?.event.id ?? null;
+  const contextMenuEventStart = contextMenu?.event.start_at ?? null;
+  const contextMenuX = contextMenu?.x ?? 0;
+  const contextMenuY = contextMenu?.y ?? 0;
+
+  useLayoutEffect(() => {
+    if (!hasContextMenu || typeof window === "undefined") return;
+    const menuEl = contextMenuRef.current;
+    if (!menuEl) return;
+    const width = menuEl.offsetWidth;
+    const height = menuEl.offsetHeight;
+    if (width <= 0 || height <= 0) return;
+    const margin = 8;
+    const clampedX = Math.max(margin, Math.min(contextMenuX, window.innerWidth - width - margin));
+    const clampedY = Math.max(margin, Math.min(contextMenuY, window.innerHeight - height - margin));
+    if (clampedX !== contextMenuX || clampedY !== contextMenuY) {
+      setContextMenu((prev) => (prev ? { ...prev, x: clampedX, y: clampedY } : null));
+    }
+  }, [hasContextMenu, contextMenuEventId, contextMenuEventStart, contextMenuX, contextMenuY]);
+
   useEffect(() => {
     if (!hasContextMenu) return;
-    const menuEl = contextMenuRef.current;
-    if (menuEl && typeof window !== "undefined") {
-      const rect = menuEl.getBoundingClientRect();
-      const margin = 8;
-      if (rect.width > 0 && rect.height > 0) {
-        const clampedX = Math.max(margin, Math.min(rect.left, window.innerWidth - rect.width - margin));
-        const clampedY = Math.max(margin, Math.min(rect.top, window.innerHeight - rect.height - margin));
-        if (clampedX !== rect.left || clampedY !== rect.top) {
-          setContextMenu((prev) => (prev ? { ...prev, x: clampedX, y: clampedY } : null));
-        }
-      }
-      const firstItem = menuEl.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
-      firstItem?.focus();
-    }
+    const firstItem = contextMenuRef.current?.querySelector<HTMLButtonElement>(
+      '[role="menuitem"]:not(:disabled)',
+    );
+    firstItem?.focus();
+  }, [hasContextMenu, contextMenuEventId, contextMenuEventStart]);
+
+  useEffect(() => {
+    if (!hasContextMenu) return;
     const close = () => setContextMenu(null);
     const onPointerDown = (e: PointerEvent) => {
       const raw = e.target as Node | null;
@@ -1569,6 +1597,7 @@ export function CalendarWorkspace({
         e.stopPropagation();
         e.stopImmediatePropagation();
         close();
+        contextMenuTriggerRef.current?.focus();
         return;
       }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -3295,6 +3324,10 @@ export function CalendarWorkspace({
               aria-label="Event actions"
               data-testid="cal-event-context-menu"
               style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
             >
               <button
                 type="button"
@@ -3302,6 +3335,7 @@ export function CalendarWorkspace({
                 className="cal-context-item"
                 data-testid="cal-ctx-open"
                 onClick={() => {
+                  setDraftEvent(null);
                   setSelectedEventId(ev.id);
                   setInspectorOpen(true);
                   close();
@@ -3367,7 +3401,10 @@ export function CalendarWorkspace({
                     onClick={() => {
                       close();
                       const master = allEvents.find((item) => item.id === ev.id) ?? ev;
-                      void handleDeleteEvent(master);
+                      void handleDeleteEvent(
+                        master,
+                        master.id === selectedEvent?.id ? privateNoteDraft : undefined,
+                      );
                     }}
                   >
                     <Icon name="trash" size={14} />
