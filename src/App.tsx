@@ -222,6 +222,8 @@ function MainApp() {
     setView((current) => {
       if (current === "calendar" || current === "inbox") {
         settingsReturnViewRef.current = current;
+      } else if (current === "onboarding") {
+        settingsReturnViewRef.current = "inbox";
       }
       return "settings";
     });
@@ -1579,9 +1581,8 @@ function MainApp() {
     async (account: Account) => {
       if (showDemoData) return;
       if (account.provider === "imap") {
-        setSettingsInitialTab("accounts");
         setSettingsReconnectAccountId(account.id);
-        setView("settings");
+        openSettings("accounts");
         return;
       }
       if (account.provider === "gmail") {
@@ -1600,7 +1601,7 @@ function MainApp() {
         }
       }
     },
-    [showDemoData, hearthOAuthAvailable],
+    [showDemoData, hearthOAuthAvailable, openSettings],
   );
 
   const handleRetryFailedOps = useCallback(

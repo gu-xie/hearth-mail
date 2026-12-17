@@ -2436,6 +2436,7 @@ export function CalendarWorkspace({
           return;
         }
       }
+      if (shortcutsHudOpen) return;
       if (isEditable || e.metaKey || e.ctrlKey || e.altKey) return;
       const inTablist = target instanceof Element && Boolean(target.closest('[role="tablist"]'));
 

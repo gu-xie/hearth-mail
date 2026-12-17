@@ -81,7 +81,7 @@ function subscribeLayout(key: string, listener: () => void): () => void {
   entry.listeners.add(listener);
   return () => {
     entry.listeners.delete(listener);
-    if (entry.listeners.size === 0) {
+    if (entry.listeners.size === 0 && layoutStores.get(key) === entry) {
       layoutStores.delete(key);
     }
   };

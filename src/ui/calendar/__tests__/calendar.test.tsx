@@ -1822,6 +1822,11 @@ describe("CalendarWorkspace UI", () => {
         helpBtn.click();
       });
       expect(helpBtn.getAttribute("aria-expanded")).toBe("true");
+      // Single-key shortcuts (e.g. 's' Share Times) must not fire behind open ShortcutsHud
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true }));
+      });
+      expect(container.querySelector(".cal-day-columns.is-share-mode")).toBeNull();
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       });

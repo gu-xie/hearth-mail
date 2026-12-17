@@ -6,17 +6,19 @@ export type WorkspaceMode = "mail" | "calendar";
 
 let pendingFocusMode: WorkspaceMode | null = null;
 
-function focusVisibleModeTab(mode: WorkspaceMode) {
-  if (typeof document === "undefined") return;
+function focusVisibleModeTab(mode: WorkspaceMode): boolean {
+  if (typeof document === "undefined") return false;
   const testId = mode === "mail" ? "mode-switch-mail" : "mode-switch-calendar";
-  const candidates = document.querySelectorAll<HTMLButtonElement>(`[data-testid="${testId}"]`);
+  const candidates = document.querySelectorAll<HTMLButtonElement>(
+    `[data-testid="${testId}"][aria-selected="true"]`,
+  );
   for (const el of candidates) {
     if (!el.closest("[hidden]")) {
       el.focus({ preventScroll: true });
-      pendingFocusMode = null;
-      return;
+      return true;
     }
   }
+  return false;
 }
 
 export interface WorkspaceModeSwitchProps {
@@ -45,22 +47,25 @@ export function WorkspaceModeSwitch({
 
   const switchTo = (next: WorkspaceMode) => {
     if (next === active) return;
-    pendingFocusMode = next;
-    if (next === "mail") {
-      onSelectMail?.();
-    } else {
-      onSelectCalendar?.();
+    const onSelect = next === "mail" ? onSelectMail : onSelectCalendar;
+    if (!onSelect) return;
+    const canRestoreFocus = typeof requestAnimationFrame === "function";
+    if (canRestoreFocus) {
+      pendingFocusMode = next;
     }
-    if (typeof requestAnimationFrame === "function") {
+    onSelect();
+    if (canRestoreFocus) {
       requestAnimationFrame(() => {
         if (pendingFocusMode === next) {
           focusVisibleModeTab(next);
+          pendingFocusMode = null;
         }
       });
     }
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     let next: WorkspaceMode | null = null;
     if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
       next = active === "mail" ? "calendar" : "mail";
