@@ -101,10 +101,12 @@ fn update_account_meta(
     last_error: Option<String>,
 ) {
     let mut map = load_meta_map(state);
+    let preserved_synced_at = last_synced_at
+        .or_else(|| map.get(account_id).and_then(|m| m.last_synced_at.clone()));
     map.insert(
         account_id.to_string(),
         GoogleCalendarAccountMeta {
-            last_synced_at,
+            last_synced_at: preserved_synced_at,
             last_error,
         },
     );
@@ -131,8 +133,30 @@ fn ensure_not_local_only(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
-fn encode_path_segment(segment: &str) -> String {
-    url::form_urlencoded::byte_serialize(segment.as_bytes()).collect()
+fn encode_path_segment(segment: &str) -> Result<String, String> {
+    if segment.is_empty() || segment == "." || segment == ".." {
+        return Err("Invalid Google Calendar identifier.".to_string());
+    }
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(segment.len());
+    for &b in segment.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    Ok(out)
+}
+
+fn redact_token(msg: String, access_token: &str) -> String {
+    if access_token.is_empty() {
+        msg
+    } else {
+        msg.replace(access_token, "[REDACTED]")
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -209,10 +233,28 @@ async fn send_gcal_json(
     match resp {
         Ok(res) => {
             let status = res.status().as_u16();
-            let raw = res
-                .bytes()
-                .await
-                .map_err(|e| format!("failed reading Google Calendar response: {e}"))?;
+            let raw = match res.bytes().await {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    let clean = redact_token(
+                        format!("failed reading Google Calendar response: {}", err.without_url()),
+                        call.access_token,
+                    );
+                    log_gcal_request(
+                        state,
+                        sink,
+                        call.purpose,
+                        &method_str,
+                        call.url,
+                        Some(status),
+                        bytes_sent,
+                        0,
+                        elapsed_ms,
+                        Some(clean.clone()),
+                    );
+                    return Err(clean);
+                }
+            };
             let text = String::from_utf8_lossy(&raw).to_string();
             let err_note = if (200..300).contains(&status) {
                 None
@@ -234,8 +276,10 @@ async fn send_gcal_json(
             Ok((status, text))
         }
         Err(err) => {
-            let clean = format!("Google Calendar request failed: {err}")
-                .replace(call.access_token, "[REDACTED]");
+            let clean = redact_token(
+                format!("Google Calendar request failed: {}", err.without_url()),
+                call.access_token,
+            );
             log_gcal_request(
                 state,
                 sink,
@@ -327,7 +371,11 @@ fn extract_google_video_url(item: &Value, location: Option<&str>, description: &
         .or_else(|| extract_video_url(description))
 }
 
-fn build_google_event_payload(ev: &CalendarEvent, account_email: Option<&str>) -> Value {
+fn build_google_event_payload(
+    ev: &CalendarEvent,
+    account_email: Option<&str>,
+    is_patch: bool,
+) -> Value {
     let (start_val, end_val) = if ev.is_all_day {
         let start_date = ev.start_at.format("%Y-%m-%d").to_string();
         let mut end_date = ev.end_at.format("%Y-%m-%d").to_string();
@@ -336,18 +384,31 @@ fn build_google_event_payload(ev: &CalendarEvent, account_email: Option<&str>) -
                 .format("%Y-%m-%d")
                 .to_string();
         }
-        (json!({ "date": start_date }), json!({ "date": end_date }))
+        if is_patch {
+            (
+                json!({ "date": start_date, "dateTime": null, "timeZone": null }),
+                json!({ "date": end_date, "dateTime": null, "timeZone": null }),
+            )
+        } else {
+            (json!({ "date": start_date }), json!({ "date": end_date }))
+        }
     } else {
-        (
-            json!({
-                "dateTime": ev.start_at.to_rfc3339(),
-                "timeZone": if ev.timezone.trim().is_empty() { "UTC" } else { ev.timezone.trim() },
-            }),
-            json!({
-                "dateTime": ev.end_at.to_rfc3339(),
-                "timeZone": if ev.timezone.trim().is_empty() { "UTC" } else { ev.timezone.trim() },
-            }),
-        )
+        let tz = if ev.timezone.trim().is_empty() {
+            "UTC"
+        } else {
+            ev.timezone.trim()
+        };
+        if is_patch {
+            (
+                json!({ "date": null, "dateTime": ev.start_at.to_rfc3339(), "timeZone": tz }),
+                json!({ "date": null, "dateTime": ev.end_at.to_rfc3339(), "timeZone": tz }),
+            )
+        } else {
+            (
+                json!({ "dateTime": ev.start_at.to_rfc3339(), "timeZone": tz }),
+                json!({ "dateTime": ev.end_at.to_rfc3339(), "timeZone": tz }),
+            )
+        }
     };
 
     let mut payload = json!({
@@ -479,6 +540,7 @@ where
         .await
         .map_err(err_str)?;
 
+    ensure_not_local_only(state)?;
     let exchange = state
         .gmail_provider
         .exchange_calendar_code_for_kind(
@@ -510,6 +572,10 @@ where
         .into_iter()
         .find(|s| s.account_id == account.id)
         .ok_or_else(|| "Connected Google Calendar account could not be reloaded.".to_string())
+}
+
+pub fn cleanup_account_google_calendar(state: &AppState, account_id: &str) {
+    let _ = disconnect_google_calendar_with_state(state, account_id.to_string(), false);
 }
 
 pub fn disconnect_google_calendar_with_state(
@@ -755,7 +821,16 @@ pub async fn sync_google_calendars_with_base_url(
                 let mut cal_failed = false;
 
                 for _ in 0..MAX_SYNC_PAGES {
-                    let encoded_id = encode_path_segment(remote_cal_id);
+                    let encoded_id = match encode_path_segment(remote_cal_id) {
+                        Ok(id) => id,
+                        Err(e) => {
+                            if account_err.is_none() {
+                                account_err = Some(e);
+                            }
+                            cal_failed = true;
+                            break;
+                        }
+                    };
                     let mut url = match Url::parse(&format!(
                         "{base}/calendar/v3/calendars/{encoded_id}/events"
                     )) {
@@ -821,15 +896,21 @@ pub async fn sync_google_calendars_with_base_url(
                                         .get("status")
                                         .and_then(Value::as_str)
                                         .unwrap_or("confirmed");
-                                    if raw_status == "cancelled" {
-                                        if let Ok(true) = state
-                                            .db
-                                            .delete_calendar_event_by_provider_id(
-                                                &local_cal.id,
-                                                ev_id,
-                                            )
-                                        {
-                                            result.events_deleted += 1;
+                                     if raw_status == "cancelled" {
+                                        match state.db.delete_calendar_event_by_provider_id(
+                                            &local_cal.id,
+                                            ev_id,
+                                        ) {
+                                            Ok(true) => result.events_deleted += 1,
+                                            Ok(false) => {}
+                                            Err(e) => {
+                                                if account_err.is_none() {
+                                                    account_err = Some(format!(
+                                                        "Failed deleting cancelled event in '{summary}': {e}"
+                                                    ));
+                                                }
+                                                cal_failed = true;
+                                            }
                                         }
                                         continue;
                                     }
@@ -937,31 +1018,34 @@ pub async fn sync_google_calendars_with_base_url(
                                     }
 
                                     let tz = tz_opt.as_deref().unwrap_or("UTC");
-                                    if let Ok((_, inserted)) =
-                                        state.db.upsert_remote_calendar_event(
-                                            &local_cal.id,
-                                            ev_id,
-                                            uid,
-                                            title,
-                                            description,
-                                            location,
-                                            video_url.as_deref(),
-                                            start_at,
-                                            end_at,
-                                            tz,
-                                            is_all_day,
-                                            rrule,
-                                            status,
-                                            self_rsvp,
-                                            organizer_email,
-                                            organizer_name,
-                                            &attendees,
-                                        )
-                                    {
-                                        if inserted {
-                                            result.events_imported += 1;
-                                        } else {
-                                            result.events_updated += 1;
+                                    match state.db.upsert_remote_calendar_event(
+                                        &local_cal.id,
+                                        ev_id,
+                                        uid,
+                                        title,
+                                        description,
+                                        location,
+                                        video_url.as_deref(),
+                                        start_at,
+                                        end_at,
+                                        tz,
+                                        is_all_day,
+                                        rrule,
+                                        status,
+                                        self_rsvp,
+                                        organizer_email,
+                                        organizer_name,
+                                        &attendees,
+                                    ) {
+                                        Ok((_, true)) => result.events_imported += 1,
+                                        Ok((_, false)) => result.events_updated += 1,
+                                        Err(e) => {
+                                            if account_err.is_none() {
+                                                account_err = Some(format!(
+                                                    "Failed saving event in '{summary}': {e}"
+                                                ));
+                                            }
+                                            cal_failed = true;
                                         }
                                     }
                                 }
@@ -979,10 +1063,21 @@ pub async fn sync_google_calendars_with_base_url(
                                 break;
                             }
                         }
+                        Ok((status @ (401 | 403), _)) => {
+                            if account_err.is_none() {
+                                account_err = Some(format!(
+                                    "Google Calendar authorization expired or denied (HTTP {status}). Reconnect Google Calendar in Settings."
+                                ));
+                            }
+                            cal_failed = true;
+                            break;
+                        }
                         Ok((status, _)) => {
-                            account_err = Some(format!(
-                                "Google events list returned HTTP {status} for '{summary}'"
-                            ));
+                            if account_err.is_none() {
+                                account_err = Some(format!(
+                                    "Google events list returned HTTP {status} for '{summary}'"
+                                ));
+                            }
                             cal_failed = true;
                             break;
                         }
@@ -1010,11 +1105,15 @@ pub async fn sync_google_calendars_with_base_url(
         }
 
         result.accounts_synced += 1;
-        let synced_at = Utc::now().to_rfc3339();
+        let synced_at = if account_err.is_none() {
+            Some(Utc::now().to_rfc3339())
+        } else {
+            None
+        };
         if let Some(ref e) = account_err {
             result.errors.push(format!("{}: {e}", acc.email));
         }
-        update_account_meta(state, &acc.id, Some(synced_at), account_err);
+        update_account_meta(state, &acc.id, synced_at, account_err);
     }
 
     Ok(result)
@@ -1042,12 +1141,12 @@ async fn resolve_google_calendar_context(
         return Ok(None);
     }
     let started = Utc::now();
-    let token = state
+    let token_res = state
         .gmail_provider
         .get_valid_calendar_access_token(account_id)
-        .await
-        .map_err(err_str)?;
+        .await;
     emit_new_network_logs(state, sink, started);
+    let token = token_res.map_err(err_str)?;
     let email = state
         .db
         .get_account(account_id)
@@ -1085,13 +1184,13 @@ pub async fn push_create_google_event_with_base_url(
     else {
         return Ok(());
     };
-    let encoded_cal = encode_path_segment(&remote_cal_id);
+    let encoded_cal = encode_path_segment(&remote_cal_id)?;
     let url = Url::parse(&format!(
         "{}/calendar/v3/calendars/{encoded_cal}/events?sendUpdates=none",
         api_base_url.trim_end_matches('/')
     ))
     .map_err(|e| e.to_string())?;
-    let body = build_google_event_payload(event, email.as_deref()).to_string();
+    let body = build_google_event_payload(event, email.as_deref(), false).to_string();
     let client = build_gcal_client()?;
     let (status, text) = send_gcal_json(
         state,
@@ -1151,14 +1250,14 @@ pub async fn push_update_google_event_with_base_url(
     else {
         return Ok(());
     };
-    let encoded_cal = encode_path_segment(&remote_cal_id);
-    let encoded_ev = encode_path_segment(remote_ev_id);
+    let encoded_cal = encode_path_segment(&remote_cal_id)?;
+    let encoded_ev = encode_path_segment(remote_ev_id)?;
     let url = Url::parse(&format!(
         "{}/calendar/v3/calendars/{encoded_cal}/events/{encoded_ev}?sendUpdates=none",
         api_base_url.trim_end_matches('/')
     ))
     .map_err(|e| e.to_string())?;
-    let body = build_google_event_payload(event, email.as_deref()).to_string();
+    let body = build_google_event_payload(event, email.as_deref(), true).to_string();
     let client = build_gcal_client()?;
     let (status, _) = send_gcal_json(
         state,
@@ -1207,8 +1306,8 @@ pub async fn push_delete_google_event_with_base_url(
     else {
         return Ok(());
     };
-    let encoded_cal = encode_path_segment(&remote_cal_id);
-    let encoded_ev = encode_path_segment(provider_event_id);
+    let encoded_cal = encode_path_segment(&remote_cal_id)?;
+    let encoded_ev = encode_path_segment(provider_event_id)?;
     let url = Url::parse(&format!(
         "{}/calendar/v3/calendars/{encoded_cal}/events/{encoded_ev}?sendUpdates=none",
         api_base_url.trim_end_matches('/')
@@ -1554,5 +1653,113 @@ mod tests {
         .expect_err("local_only_mode must block Google Calendar sync");
         assert!(err.contains("Local-only mode"));
         assert!(state.db.list_network_log(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn encode_path_segment_rejects_dot_segments_and_uses_rfc3986() {
+        assert!(encode_path_segment("").is_err());
+        assert!(encode_path_segment(".").is_err());
+        assert!(encode_path_segment("..").is_err());
+        assert_eq!(encode_path_segment("a b/c+d").unwrap(), "a%20b%2Fc%2Bd");
+        assert_eq!(
+            encode_path_segment("alex@example.com").unwrap(),
+            "alex%40example.com"
+        );
+    }
+
+    #[test]
+    fn recurring_exception_does_not_overwrite_master_event() {
+        let (state, _dir, account_id) = make_test_state_with_gmail();
+        let cal = state
+            .db
+            .upsert_google_calendar(
+                &account_id,
+                "primary",
+                "Primary",
+                SpaceColorPreset::Cobalt,
+                false,
+                None,
+            )
+            .unwrap();
+        let start = Utc.with_ymd_and_hms(2026, 12, 18, 10, 0, 0).unwrap();
+        let end = Utc.with_ymd_and_hms(2026, 12, 18, 10, 30, 0).unwrap();
+        let (master_id, inserted_master) = state
+            .db
+            .upsert_remote_calendar_event(
+                &cal.id,
+                "series-1",
+                "series-1@google.com",
+                "Weekly Sync",
+                "",
+                None,
+                None,
+                start,
+                end,
+                "UTC",
+                false,
+                Some("FREQ=WEEKLY"),
+                EventStatus::Confirmed,
+                RsvpStatus::Accepted,
+                None,
+                None,
+                &[],
+            )
+            .unwrap();
+        assert!(inserted_master);
+
+        let exc_start = Utc.with_ymd_and_hms(2026, 12, 25, 11, 0, 0).unwrap();
+        let exc_end = Utc.with_ymd_and_hms(2026, 12, 25, 11, 30, 0).unwrap();
+        let (exc_id, inserted_exc) = state
+            .db
+            .upsert_remote_calendar_event(
+                &cal.id,
+                "series-1_20261225T100000Z",
+                "series-1@google.com",
+                "Weekly Sync (Moved)",
+                "",
+                None,
+                None,
+                exc_start,
+                exc_end,
+                "UTC",
+                false,
+                None,
+                EventStatus::Confirmed,
+                RsvpStatus::Accepted,
+                None,
+                None,
+                &[],
+            )
+            .unwrap();
+        assert!(inserted_exc);
+        assert_ne!(master_id, exc_id);
+
+        let master = state.db.get_calendar_event(&master_id).unwrap().unwrap();
+        assert_eq!(master.provider_event_id.as_deref(), Some("series-1"));
+        assert_eq!(master.rrule.as_deref(), Some("FREQ=WEEKLY"));
+        assert_eq!(master.title, "Weekly Sync");
+    }
+
+    #[test]
+    fn cleanup_account_google_calendar_removes_tokens_and_meta() {
+        let (state, _dir, account_id) = make_test_state_with_gmail();
+        update_account_meta(
+            &state,
+            &account_id,
+            Some("2026-12-17T15:00:00Z".to_string()),
+            None,
+        );
+        // Preserving last_synced_at on subsequent error
+        update_account_meta(&state, &account_id, None, Some("boom".to_string()));
+        let meta = load_meta_map(&state);
+        assert_eq!(
+            meta.get(&account_id).and_then(|m| m.last_synced_at.as_deref()),
+            Some("2026-12-17T15:00:00Z")
+        );
+
+        assert!(state.gmail_provider.has_calendar_authorization(&account_id));
+        cleanup_account_google_calendar(&state, &account_id);
+        assert!(!state.gmail_provider.has_calendar_authorization(&account_id));
+        assert!(!load_meta_map(&state).contains_key(&account_id));
     }
 }

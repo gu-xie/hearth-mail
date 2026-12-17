@@ -1157,16 +1157,32 @@ impl Database {
 
         self.with_connection(|conn| {
             let tx = conn.unchecked_transaction()?;
+            // Match by provider_event_id first so recurring-event exceptions
+            // (which share the master event's iCalUID) never overwrite the master row.
+            // Fall back to uid ONLY for locally-created unpushed events (provider_event_id IS NULL).
             let existing_id: Option<String> = tx
                 .query_row(
                     "SELECT id FROM calendar_events
-                     WHERE calendar_id = ?1
-                       AND (provider_event_id = ?2 OR uid = ?3)
+                     WHERE calendar_id = ?1 AND provider_event_id = ?2
                      LIMIT 1",
-                    params![calendar_id, provider_event_id, safe_uid],
+                    params![calendar_id, provider_event_id],
                     |row| row.get(0),
                 )
                 .optional()?;
+            let existing_id: Option<String> = match existing_id {
+                Some(id) => Some(id),
+                None => tx
+                    .query_row(
+                        "SELECT id FROM calendar_events
+                         WHERE calendar_id = ?1
+                           AND provider_event_id IS NULL
+                           AND uid = ?2
+                         LIMIT 1",
+                        params![calendar_id, safe_uid],
+                        |row| row.get(0),
+                    )
+                    .optional()?,
+            };
 
             let (event_id, inserted) = if let Some(eid) = existing_id {
                 tx.execute(

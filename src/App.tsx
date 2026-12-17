@@ -1714,15 +1714,33 @@ function MainApp() {
     if (!tauri || showDemoData) return;
     setCaldavSyncing(true);
     try {
-      const [gcalRes, caldavRes] = await Promise.all([
-        hearthApi.syncGoogleCalendars().catch(() => null),
-        hearthApi.syncCaldavCalendars().catch(() => null),
+      const [gcalSettled, caldavSettled] = await Promise.allSettled([
+        hearthApi.syncGoogleCalendars(),
+        hearthApi.syncCaldavCalendars(),
       ]);
+      const gcalRes =
+        gcalSettled.status === "fulfilled" ? gcalSettled.value : null;
+      const caldavRes =
+        caldavSettled.status === "fulfilled" ? caldavSettled.value : null;
       void refreshCalendars();
       void refreshEvents();
       const errors = [
         ...(gcalRes?.errors ?? []),
         ...(caldavRes?.errors ?? []),
+        ...(gcalSettled.status === "rejected"
+          ? [
+              gcalSettled.reason instanceof Error
+                ? gcalSettled.reason.message
+                : String(gcalSettled.reason),
+            ]
+          : []),
+        ...(caldavSettled.status === "rejected"
+          ? [
+              caldavSettled.reason instanceof Error
+                ? caldavSettled.reason.message
+                : String(caldavSettled.reason),
+            ]
+          : []),
       ];
       if (errors.length > 0) {
         setSentNotice({ message: errors[0] });
