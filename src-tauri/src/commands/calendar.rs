@@ -1,4 +1,4 @@
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use hearth_core::{
     Calendar, CalendarEvent, CreateCalendarEventRequest, CreateCalendarRequest, ImportIcsRequest,
@@ -6,9 +6,15 @@ use hearth_core::{
     UpdateCalendarRequest,
 };
 
+use crate::caldav::{
+    connect_caldav_account_with_state, list_caldav_accounts_with_state,
+    remove_caldav_account_with_state, sync_caldav_calendars_with_state,
+    test_caldav_connection_with_state, CalDavAccountSummary, CalDavSyncResult, CalDavTestResult,
+    ConnectCalDavRequest, TestCalDavRequest,
+};
 use crate::state::AppState;
 
-use super::err_str;
+use super::{err_str, TauriEventSink};
 
 pub fn list_calendars_with_state(state: &AppState) -> Result<Vec<Calendar>, String> {
     state.db.list_calendars().map_err(err_str)
@@ -196,4 +202,56 @@ pub async fn export_calendar_ics(
 ) -> Result<String, String> {
     state.ensure_storage_ready()?;
     export_calendar_ics_with_state(&state, calendar_id)
+}
+
+#[tauri::command]
+pub async fn test_caldav_connection(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: TestCalDavRequest,
+) -> Result<CalDavTestResult, String> {
+    state.ensure_storage_ready()?;
+    let sink = TauriEventSink::new(app);
+    test_caldav_connection_with_state(&state, &sink, req).await
+}
+
+#[tauri::command]
+pub async fn connect_caldav_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: ConnectCalDavRequest,
+) -> Result<CalDavAccountSummary, String> {
+    state.ensure_storage_ready()?;
+    let sink = TauriEventSink::new(app);
+    connect_caldav_account_with_state(&state, &sink, req).await
+}
+
+#[tauri::command]
+pub async fn list_caldav_accounts(
+    state: State<'_, AppState>,
+) -> Result<Vec<CalDavAccountSummary>, String> {
+    list_caldav_accounts_with_state(&state)
+}
+
+#[tauri::command]
+pub async fn remove_caldav_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    delete_local_calendars: Option<bool>,
+) -> Result<(), String> {
+    state.ensure_storage_ready()?;
+    let sink = TauriEventSink::new(app);
+    remove_caldav_account_with_state(&state, &sink, account_id, delete_local_calendars.unwrap_or(false))
+}
+
+#[tauri::command]
+pub async fn sync_caldav_calendars(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<CalDavSyncResult, String> {
+    state.ensure_storage_ready()?;
+    let sink = TauriEventSink::new(app);
+    sync_caldav_calendars_with_state(&state, &sink, account_id).await
 }

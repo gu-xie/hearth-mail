@@ -21,6 +21,8 @@ export const NETWORK_LOG_PURPOSES: readonly NetworkLogPurpose[] = [
   "classify",
   "draft",
   "external_approved",
+  "calendar_sync",
+  "calendar_mutation",
 ] as const;
 
 export interface NetworkLogFilterOptions {
@@ -445,6 +447,10 @@ export function formatPurposeLabel(purpose: NetworkLogPurpose): string {
       return "draft";
     case "external_approved":
       return "external_approved";
+    case "calendar_sync":
+      return "calendar_sync";
+    case "calendar_mutation":
+      return "calendar_mutation";
   }
 }
 
@@ -464,5 +470,9 @@ export function formatPurposeDisplayName(purpose: NetworkLogPurpose): string {
       return "Drafting";
     case "external_approved":
       return "Approved External";
+    case "calendar_sync":
+      return "Calendar Sync";
+    case "calendar_mutation":
+      return "Calendar Updates";
   }
 }

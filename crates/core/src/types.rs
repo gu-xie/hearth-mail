@@ -1191,6 +1191,8 @@ pub enum NetworkLogPurpose {
     Classify,
     Draft,
     ExternalApproved,
+    CalendarSync,
+    CalendarMutation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

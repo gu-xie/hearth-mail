@@ -1916,4 +1916,12 @@
     color: HighlightText !important;
     forced-color-adjust: none;
   }
+
+  :root .hearth-list-row,
+  :root .hearth-banner {
+    background: Canvas !important;
+    border: 1px solid CanvasText !important;
+    color: CanvasText !important;
+    box-shadow: none !important;
+  }
 }

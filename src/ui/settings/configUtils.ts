@@ -112,6 +112,14 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   window: {
     keep_running_in_tray: true,
   },
+  calendar: {
+    default_view: "week",
+    week_starts_on: "monday",
+    work_day_start_hour: 9,
+    work_day_end_hour: 18,
+    secondary_timezones: ["pt"],
+    caldav_accounts: [],
+  },
 };
 
 export const DEFAULT_SEND_DELAY_SECONDS = 10;
@@ -417,6 +425,34 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
     window: {
       // Fresh installs and legacy configs without [window] default to keeping Hearth in tray on close.
       keep_running_in_tray: resolveKeepRunningInTray(config),
+    },
+    calendar: {
+      default_view: config.calendar?.default_view ?? "week",
+      week_starts_on: config.calendar?.week_starts_on ?? "monday",
+      work_day_start_hour:
+        typeof config.calendar?.work_day_start_hour === "number"
+          ? config.calendar.work_day_start_hour
+          : 9,
+      work_day_end_hour:
+        typeof config.calendar?.work_day_end_hour === "number"
+          ? config.calendar.work_day_end_hour
+          : 18,
+      secondary_timezones: Array.isArray(config.calendar?.secondary_timezones)
+        ? [...config.calendar.secondary_timezones]
+        : ["pt"],
+      caldav_accounts: Array.isArray(config.calendar?.caldav_accounts)
+        ? config.calendar.caldav_accounts.map((acc) => ({
+            id: acc.id,
+            preset: acc.preset,
+            display_name: acc.display_name,
+            server_url: acc.server_url,
+            username: acc.username,
+            keychain_item: acc.keychain_item,
+            enabled: acc.enabled,
+            last_synced_at: acc.last_synced_at ?? null,
+            last_error: acc.last_error ?? null,
+          }))
+        : [],
     },
   };
 }

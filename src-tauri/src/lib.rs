@@ -2,6 +2,7 @@ pub mod ai_discovery;
 pub mod attachment_validation;
 pub mod attachments;
 pub mod background_send;
+pub mod caldav;
 pub mod classifier_lab;
 pub mod commands;
 pub mod connections_health;
@@ -66,6 +67,11 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "set_private_event_note",
     "import_ics_events",
     "export_calendar_ics",
+    "test_caldav_connection",
+    "connect_caldav_account",
+    "list_caldav_accounts",
+    "remove_caldav_account",
+    "sync_caldav_calendars",
     "start_oauth_login",
     "remove_account",
     "test_imap_connection",
@@ -1218,6 +1224,11 @@ pub fn run() {
             commands::set_private_event_note,
             commands::import_ics_events,
             commands::export_calendar_ics,
+            commands::test_caldav_connection,
+            commands::connect_caldav_account,
+            commands::list_caldav_accounts,
+            commands::remove_caldav_account,
+            commands::sync_caldav_calendars,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hearth Mail")

@@ -2,6 +2,8 @@
 //!
 //! Zero external network calls; never serializes `private_event_notes`.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -144,9 +146,121 @@ fn find_param<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> 
         .map(|(_, v)| v.as_str())
 }
 
+/// Parses an RFC 5545 UTC offset string (`+HHMM`, `-HHMM`, `+HHMMSS`, `-HHMMSS`) into seconds east of UTC.
+fn parse_utc_offset_seconds(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let sign = match trimmed.as_bytes().first()? {
+        b'+' => 1_i64,
+        b'-' => -1_i64,
+        _ => return None,
+    };
+    let digits = &trimmed[1..];
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match digits.len() {
+        4 => {
+            let h: i64 = digits[0..2].parse().ok()?;
+            let m: i64 = digits[2..4].parse().ok()?;
+            Some(sign * (h * 3600 + m * 60))
+        }
+        6 => {
+            let h: i64 = digits[0..2].parse().ok()?;
+            let m: i64 = digits[2..4].parse().ok()?;
+            let s: i64 = digits[4..6].parse().ok()?;
+            Some(sign * (h * 3600 + m * 60 + s))
+        }
+        _ => None,
+    }
+}
+
+/// Fallback standard UTC offset (seconds east of UTC) for common IANA/Windows TZIDs
+/// when an `.ics` payload omits a `VTIMEZONE` definition.
+fn fallback_tzid_offset_seconds(tzid: &str) -> Option<i64> {
+    let clean = tzid.trim().trim_start_matches('/');
+    match clean {
+        "UTC" | "Etc/UTC" | "GMT" | "Etc/GMT" | "Europe/London" => Some(0),
+        "America/New_York" | "US/Eastern" | "Eastern Standard Time" => Some(-5 * 3600),
+        "America/Chicago" | "US/Central" | "Central Standard Time" => Some(-6 * 3600),
+        "America/Denver" | "US/Mountain" | "Mountain Standard Time" => Some(-7 * 3600),
+        "America/Los_Angeles" | "US/Pacific" | "Pacific Standard Time" => Some(-8 * 3600),
+        "America/Anchorage" | "US/Alaska" => Some(-9 * 3600),
+        "Pacific/Honolulu" | "US/Hawaii" => Some(-10 * 3600),
+        "Europe/Paris" | "Europe/Berlin" | "Europe/Amsterdam" | "Europe/Zurich"
+        | "Europe/Madrid" | "Europe/Rome" | "CET" => Some(3600),
+        "Europe/Helsinki" | "Europe/Athens" | "EET" => Some(2 * 3600),
+        "Asia/Kolkata" | "Asia/Calcutta" => Some(5 * 3600 + 1800),
+        "Asia/Singapore" | "Asia/Shanghai" | "Asia/Hong_Kong" | "Asia/Taipei" => Some(8 * 3600),
+        "Asia/Tokyo" | "Asia/Seoul" => Some(9 * 3600),
+        "Australia/Sydney" | "Australia/Melbourne" => Some(10 * 3600),
+        _ => None,
+    }
+}
+
+/// Extracts `TZID -> offset_seconds` from any `VTIMEZONE` components in the `.ics` payload.
+fn parse_vtimezone_offsets(lines: &[String]) -> HashMap<String, i64> {
+    let mut map = HashMap::new();
+    let mut in_tz = false;
+    let mut in_standard = false;
+    let mut current_tzid: Option<String> = None;
+    let mut fallback_offset: Option<i64> = None;
+    let mut standard_offset: Option<i64> = None;
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("BEGIN:VTIMEZONE") {
+            in_tz = true;
+            in_standard = false;
+            current_tzid = None;
+            fallback_offset = None;
+            standard_offset = None;
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("END:VTIMEZONE") {
+            if in_tz {
+                if let (Some(tzid), Some(offset)) =
+                    (current_tzid.take(), standard_offset.or(fallback_offset))
+                {
+                    map.insert(tzid, offset);
+                }
+            }
+            in_tz = false;
+            in_standard = false;
+            continue;
+        }
+        if !in_tz {
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("BEGIN:STANDARD") {
+            in_standard = true;
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("END:STANDARD") {
+            in_standard = false;
+            continue;
+        }
+        if let Some((hdr, val)) = trimmed.split_once(':') {
+            let prop = hdr.split(';').next().unwrap_or("").trim().to_ascii_uppercase();
+            if prop == "TZID" {
+                current_tzid = Some(val.trim().to_string());
+            } else if prop == "TZOFFSETTO" {
+                if let Some(secs) = parse_utc_offset_seconds(val) {
+                    if in_standard {
+                        standard_offset = Some(secs);
+                    } else if fallback_offset.is_none() {
+                        fallback_offset = Some(secs);
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
 fn parse_ics_datetime(
     val: &str,
     params: &[(String, String)],
+    tz_offsets: &HashMap<String, i64>,
 ) -> Option<(DateTime<Utc>, bool, Option<String>)> {
     let trimmed = val.trim();
     let tzid = find_param(params, "TZID").map(|s| s.to_string());
@@ -166,7 +280,12 @@ fn parse_ics_datetime(
     }
 
     if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%Y%m%dT%H%M%S") {
-        return Some((Utc.from_utc_datetime(&naive), false, tzid));
+        let offset_secs = tzid
+            .as_deref()
+            .and_then(|z| tz_offsets.get(z).copied().or_else(|| fallback_tzid_offset_seconds(z)))
+            .unwrap_or(0);
+        let utc_dt = Utc.from_utc_datetime(&naive) - Duration::seconds(offset_secs);
+        return Some((utc_dt, false, tzid));
     }
 
     if let Ok(rfc) = DateTime::parse_from_rfc3339(trimmed) {
@@ -230,6 +349,7 @@ fn parse_partstat(val: Option<&str>) -> RsvpStatus {
 /// Parses all valid `VEVENT` blocks from an RFC 5545 `.ics` string.
 pub fn parse_ics_events(raw: &str) -> Vec<ParsedIcsEvent> {
     let lines = unfold_ics_lines(raw);
+    let tz_offsets = parse_vtimezone_offsets(&lines);
     let mut out = Vec::new();
     let mut cal_method: Option<String> = None;
 
@@ -369,7 +489,7 @@ pub fn parse_ics_events(raw: &str) -> Vec<ParsedIcsEvent> {
                 }
             }
             "DTSTART" => {
-                if let Some((dt, all_day, tz)) = parse_ics_datetime(value, &params) {
+                if let Some((dt, all_day, tz)) = parse_ics_datetime(value, &params, &tz_offsets) {
                     start_at = Some(dt);
                     is_all_day = all_day;
                     if let Some(tz_name) = tz {
@@ -378,7 +498,7 @@ pub fn parse_ics_events(raw: &str) -> Vec<ParsedIcsEvent> {
                 }
             }
             "DTEND" => {
-                if let Some((dt, _, _)) = parse_ics_datetime(value, &params) {
+                if let Some((dt, _, _)) = parse_ics_datetime(value, &params, &tz_offsets) {
                     end_at = Some(dt);
                 }
             }
@@ -689,5 +809,46 @@ END:VCALENDAR\n";
         assert!(!ics.contains("\r\nX-EVIL:"));
         assert!(!ics.contains("\r\nX-BAD:"));
         assert!(!ics.contains("\r\nSUMMARY:Injected"));
+    }
+
+    #[test]
+    fn parses_vtimezone_and_tzid_fallback_offsets_while_preserving_all_day() {
+        let raw = "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:America/Custom_Zone\r\n\
+BEGIN:STANDARD\r\n\
+TZOFFSETFROM:-0500\r\n\
+TZOFFSETTO:-0600\r\n\
+END:STANDARD\r\n\
+END:VTIMEZONE\r\n\
+BEGIN:VEVENT\r\n\
+UID:tz-test-1@example.com\r\n\
+SUMMARY:VTIMEZONE Event\r\n\
+DTSTART;TZID=America/Custom_Zone:20261217T100000\r\n\
+DTEND;TZID=America/Custom_Zone:20261217T110000\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:tz-test-2@example.com\r\n\
+SUMMARY:Fallback IANA Event\r\n\
+DTSTART;TZID=Asia/Tokyo:20261217T180000\r\n\
+DTEND;TZID=Asia/Tokyo:20261217T190000\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:tz-test-3@example.com\r\n\
+SUMMARY:All Day Event\r\n\
+DTSTART;VALUE=DATE:20261224\r\n\
+DTEND;VALUE=DATE:20261225\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+        let events = parse_ics_events(raw);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].start_at.to_rfc3339(), "2026-12-17T16:00:00+00:00");
+        assert_eq!(events[0].timezone, "America/Custom_Zone");
+        assert_eq!(events[1].start_at.to_rfc3339(), "2026-12-17T09:00:00+00:00");
+        assert!(events[2].is_all_day);
+        assert_eq!(events[2].start_at.to_rfc3339(), "2026-12-24T00:00:00+00:00");
     }
 }

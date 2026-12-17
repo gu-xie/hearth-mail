@@ -548,6 +548,58 @@ impl Database {
         })
     }
 
+    pub fn create_caldav_calendar(
+        &self,
+        name: &str,
+        color_preset: SpaceColorPreset,
+        provider_calendar_id: &str,
+        sync_token: Option<&str>,
+    ) -> Result<Calendar> {
+        let trimmed = name.trim();
+        let safe_name: String = if trimmed.is_empty() {
+            "Calendar".to_string()
+        } else {
+            trimmed.chars().take(48).collect()
+        };
+        let now_str = Utc::now().to_rfc3339();
+        let id = format!("cal-{}", Uuid::new_v4());
+
+        self.with_connection(|conn| {
+            let max_order: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM calendars",
+                [],
+                |row| row.get(0),
+            )?;
+            let sort_order = max_order + 1;
+            conn.execute(
+                "INSERT INTO calendars (
+                    id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
+                    is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
+                    created_at, updated_at
+                ) VALUES (?1, NULL, NULL, 'caldav', ?2, ?3, ?4, 0, 1, 0, 0, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    provider_calendar_id,
+                    safe_name,
+                    color_preset.as_str(),
+                    sync_token,
+                    sort_order,
+                    now_str,
+                    now_str,
+                ],
+            )?;
+            let cal = conn.query_row(
+                "SELECT id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
+                        is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
+                        created_at, updated_at
+                 FROM calendars WHERE id = ?1",
+                params![id],
+                row_to_calendar,
+            )?;
+            Ok(cal)
+        })
+    }
+
     pub fn update_calendar(&self, req: &UpdateCalendarRequest) -> Result<Calendar> {
         let now_str = Utc::now().to_rfc3339();
         self.with_connection(|conn| {

@@ -3245,3 +3245,119 @@ details[open] > .hearth-disclosure-body {
     box-shadow: var(--focus-ring), var(--specular-top);
   }
 }
+
+/* Calendar Settings & Direct CalDAV Sync */
+.hearth-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.hearth-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+}
+
+.hearth-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.hearth-field-label {
+  font-size: var(--text-sm);
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+
+.hearth-section-desc {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-md);
+  color: var(--text-secondary);
+  line-height: var(--leading-normal);
+}
+
+.hearth-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+
+.hearth-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.hearth-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.hearth-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2-5) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+.hearth-list-row-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.hearth-list-row-sub {
+  margin-top: var(--space-0-5);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.hearth-list-row-error {
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--red);
+}
+
+.hearth-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-surface);
+  font-size: var(--text-md);
+  color: var(--text-primary);
+}
+
+.hearth-banner.is-ok {
+  border-color: var(--green-outline);
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.hearth-banner.is-warn {
+  border-color: var(--amber-outline);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.hearth-banner.is-error {
+  border-color: var(--red-outline);
+  background: var(--red-soft);
+  color: var(--red);
+}

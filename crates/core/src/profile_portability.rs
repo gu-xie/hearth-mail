@@ -224,6 +224,7 @@ pub fn import_settings_profile(
         updates: current.updates.clone(),
         onboarding: current.onboarding.clone(),
         window: current.window.clone(),
+        calendar: current.calendar.clone(),
     };
 
     validate_config(&merged)?;

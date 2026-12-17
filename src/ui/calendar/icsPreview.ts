@@ -262,7 +262,11 @@ export function findNextFreeTimeblockSlot(
   events: readonly CalendarEvent[],
   now: Date = new Date(),
   durationMinutes = 45,
+  workStartHour = 9,
+  workEndHour = 18,
 ): { startAt: Date; endAt: Date } {
+  const safeStart = Math.max(0, Math.min(22, Math.floor(workStartHour)));
+  const safeEnd = Math.max(safeStart + 1, Math.min(23, Math.floor(workEndHour)));
   const candidate = new Date(now.getTime());
   candidate.setSeconds(0, 0);
   const mins = candidate.getMinutes();
@@ -276,11 +280,11 @@ export function findNextFreeTimeblockSlot(
 
   for (let attempt = 0; attempt < 96; attempt++) {
     const hr = candidate.getHours();
-    if (hr < 9) {
-      candidate.setHours(9, 0, 0, 0);
-    } else if (hr >= 18) {
+    if (hr < safeStart) {
+      candidate.setHours(safeStart, 0, 0, 0);
+    } else if (hr >= safeEnd) {
       candidate.setDate(candidate.getDate() + 1);
-      candidate.setHours(9, 0, 0, 0);
+      candidate.setHours(safeStart, 0, 0, 0);
     }
     const endAt = new Date(candidate.getTime() + durationMinutes * 60_000);
     if (!findConflictingEvent(events, candidate, endAt)) {

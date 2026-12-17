@@ -75,10 +75,15 @@ import type {
   SendMessageRequest,
   SendQueuedNowResult,
   SendResult,
+  CalDavAccountSummary,
+  CalDavSyncResult,
+  CalDavTestResult,
   Calendar,
   CalendarEvent,
+  ConnectCalDavRequest,
   CreateCalendarEventRequest,
   CreateCalendarRequest,
+  TestCalDavRequest,
   ImportIcsRequest,
   ImportIcsResult,
   ListCalendarEventsRequest,
@@ -127,6 +132,11 @@ export const HEARTH_COMMANDS = {
   SET_PRIVATE_EVENT_NOTE: "set_private_event_note",
   IMPORT_ICS_EVENTS: "import_ics_events",
   EXPORT_CALENDAR_ICS: "export_calendar_ics",
+  TEST_CALDAV_CONNECTION: "test_caldav_connection",
+  CONNECT_CALDAV_ACCOUNT: "connect_caldav_account",
+  LIST_CALDAV_ACCOUNTS: "list_caldav_accounts",
+  REMOVE_CALDAV_ACCOUNT: "remove_caldav_account",
+  SYNC_CALDAV_CALENDARS: "sync_caldav_calendars",
   START_OAUTH_LOGIN: "start_oauth_login",
   REMOVE_ACCOUNT: "remove_account",
   TRIGGER_SYNC: "trigger_sync",
@@ -1032,6 +1042,36 @@ export const hearthApi = {
   /** Exports all events in a calendar as an RFC 5545 .ics string (private notes omitted). */
   exportCalendarIcs: (calendarId: string): Promise<string> =>
     invoke(HEARTH_COMMANDS.EXPORT_CALENDAR_ICS, { calendarId }),
+
+  /** Tests direct CalDAV credentials & discovers calendars without saving (logged to network_log). */
+  testCaldavConnection: (req: TestCalDavRequest): Promise<CalDavTestResult> =>
+    invoke(HEARTH_COMMANDS.TEST_CALDAV_CONNECTION, { req }),
+
+  /** Stores CalDAV app password in OS Keychain / Credential Manager, saves metadata, and syncs calendars. */
+  connectCaldavAccount: (
+    req: ConnectCalDavRequest,
+  ): Promise<CalDavAccountSummary> =>
+    invoke(HEARTH_COMMANDS.CONNECT_CALDAV_ACCOUNT, { req }),
+
+  /** Lists configured CalDAV accounts without exposing secrets. */
+  listCaldavAccounts: (): Promise<CalDavAccountSummary[]> =>
+    invoke(HEARTH_COMMANDS.LIST_CALDAV_ACCOUNTS),
+
+  /** Disconnects a CalDAV account and deletes its secret from OS Keychain / Credential Manager. */
+  removeCaldavAccount: (
+    accountId: string,
+    deleteLocalCalendars = false,
+  ): Promise<void> =>
+    invoke(HEARTH_COMMANDS.REMOVE_CALDAV_ACCOUNT, {
+      accountId,
+      deleteLocalCalendars,
+    }),
+
+  /** Syncs one or all enabled CalDAV accounts directly into local SQLCipher storage. */
+  syncCaldavCalendars: (accountId?: string): Promise<CalDavSyncResult> =>
+    invoke(HEARTH_COMMANDS.SYNC_CALDAV_CALENDARS, {
+      accountId: accountId ?? null,
+    }),
 
   /** Executes a user-confirmed List-Unsubscribe action (RFC 8058 POST, browser link, or compose mailto). */
   unsubscribeThread: (

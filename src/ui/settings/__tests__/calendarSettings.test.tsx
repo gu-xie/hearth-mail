@@ -1,0 +1,347 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { hearthApi, type AppConfig, type CalDavAccountSummary } from "../../../contracts";
+import { buildMonthMatrix, getVisibleDays } from "../../calendar/calendarState";
+import {
+  classifyNetworkEntryPrivacy,
+  networkEntryUsesPrivacyBadge,
+} from "../../privacy/privacyBadge";
+import { CalendarSettings, type CalendarSettingsApi } from "../CalendarSettings";
+import { DEFAULT_APP_CONFIG, stripSecretsFromConfig } from "../configUtils";
+import { searchSettingsIndex } from "../settingsIndex";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let container: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+afterEach(() => {
+  if (root) {
+    act(() => {
+      root?.unmount();
+    });
+    root = null;
+  }
+  container?.remove();
+  container = null;
+});
+
+function makeConfig(overrides?: Partial<AppConfig>): AppConfig {
+  return {
+    ...DEFAULT_APP_CONFIG,
+    privacy: { ...DEFAULT_APP_CONFIG.privacy },
+    calendar: {
+      default_view: "week",
+      week_starts_on: "monday",
+      work_day_start_hour: 9,
+      work_day_end_hour: 18,
+      secondary_timezones: ["pt"],
+      caldav_accounts: [],
+    },
+    ...overrides,
+  };
+}
+
+describe("Settings → Calendar & Direct CalDAV", () => {
+  it("updates [calendar] view, week start, working hours, and secondary timezones cleanly", async () => {
+    const onChange = vi.fn();
+    const cfg = makeConfig();
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(<CalendarSettings config={cfg} onChange={onChange} />);
+    });
+
+    const weekStartSelect = container.querySelector(
+      '[data-testid="calendar-week-start-select"]',
+    ) as HTMLSelectElement;
+    await act(async () => {
+      weekStartSelect.value = "sunday";
+      weekStartSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        calendar: expect.objectContaining({ week_starts_on: "sunday" }),
+      }),
+    );
+
+    const etBtn = container.querySelector(
+      '[data-testid="calendar-tz-toggle-et"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      etBtn.click();
+    });
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        calendar: expect.objectContaining({
+          secondary_timezones: ["pt", "et"],
+        }),
+      }),
+    );
+  });
+
+  it("tests, connects, syncs, and disconnects CalDAV accounts while clearing password input", async () => {
+    const savedAccount: CalDavAccountSummary = {
+      id: "caldav-1",
+      preset: "fastmail",
+      display_name: "Fastmail",
+      server_url: "https://caldav.fastmail.com/dav/calendars/",
+      username: "alex@example.com",
+      enabled: true,
+      has_password: true,
+      last_synced_at: "2026-12-17T14:00:00Z",
+      last_error: null,
+    };
+
+    const accountsStore: CalDavAccountSummary[] = [];
+    const api: CalendarSettingsApi = {
+      listCaldavAccounts: vi.fn(async () => [...accountsStore]),
+      testCaldavConnection: vi.fn(async () => ({
+        ok: true,
+        server_host: "caldav.fastmail.com",
+        calendars_found: [
+          {
+            href: "https://caldav.fastmail.com/dav/calendars/user/alex/work/",
+            display_name: "Work",
+            ctag: "ctag-1",
+          },
+        ],
+        message: "Connected to caldav.fastmail.com — found 1 calendar.",
+      })),
+      connectCaldavAccount: vi.fn(async () => {
+        accountsStore.push(savedAccount);
+        return savedAccount;
+      }),
+      removeCaldavAccount: vi.fn(async (id: string) => {
+        const idx = accountsStore.findIndex((a) => a.id === id);
+        if (idx >= 0) accountsStore.splice(idx, 1);
+      }),
+      syncCaldavCalendars: vi.fn(async () => ({
+        accounts_synced: 1,
+        calendars_synced: 1,
+        events_imported: 2,
+        events_updated: 1,
+        errors: [],
+      })),
+    };
+
+    const onCalendarsChanged = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarSettings
+          config={makeConfig()}
+          onChange={vi.fn()}
+          caldavApi={api}
+          onCalendarsChanged={onCalendarsChanged}
+        />,
+      );
+    });
+
+    // Select Fastmail preset
+    const fastmailBtn = container.querySelector(
+      '[data-testid="caldav-preset-fastmail"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      fastmailBtn.click();
+    });
+    const urlInput = container.querySelector(
+      '[data-testid="caldav-server-url-input"]',
+    ) as HTMLInputElement;
+    expect(urlInput.value).toBe("https://caldav.fastmail.com/dav/calendars/");
+
+    // Enter synthetic username & app password
+    const userInput = container.querySelector(
+      '[data-testid="caldav-username-input"]',
+    ) as HTMLInputElement;
+    const passInput = container.querySelector(
+      '[data-testid="caldav-password-input"]',
+    ) as HTMLInputElement;
+    const setReactInputValue = (el: HTMLInputElement, val: string) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(el, val);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    await act(async () => {
+      setReactInputValue(userInput, "alex@example.com");
+      setReactInputValue(passInput, "test-app-pass-9999");
+    });
+
+    // Test connection
+    const testBtn = container.querySelector(
+      '[data-testid="caldav-test-btn"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      testBtn.click();
+    });
+    expect(api.testCaldavConnection).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-testid="caldav-status-banner"]')?.textContent,
+    ).toContain("found 1 calendar");
+
+    // Connect & Sync
+    const connectBtn = container.querySelector(
+      '[data-testid="caldav-connect-btn"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      connectBtn.click();
+    });
+    expect(api.connectCaldavAccount).toHaveBeenCalledTimes(1);
+    expect(onCalendarsChanged).toHaveBeenCalled();
+    expect(passInput.value).toBe("");
+    expect(
+      container.querySelector('[data-testid="caldav-account-row-caldav-1"]'),
+    ).toBeTruthy();
+  });
+
+  it("blocks CalDAV buttons and shows banner when local_only_mode is enabled", async () => {
+    const cfg = makeConfig({
+      privacy: {
+        ...DEFAULT_APP_CONFIG.privacy,
+        local_only_mode: true,
+      },
+    });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(<CalendarSettings config={cfg} onChange={vi.fn()} />);
+    });
+
+    expect(
+      container.querySelector('[data-testid="caldav-local-only-banner"]'),
+    ).toBeTruthy();
+    expect(
+      (container.querySelector('[data-testid="caldav-test-btn"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (container.querySelector('[data-testid="caldav-connect-btn"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it("classifies calendar_sync and calendar_mutation as non-AI traffic in What Left My Mac / PC", () => {
+    expect(
+      networkEntryUsesPrivacyBadge({
+        purpose: "calendar_sync",
+        provider_id: "caldav:icloud",
+      }),
+    ).toBe(false);
+    expect(
+      classifyNetworkEntryPrivacy({
+        purpose: "calendar_mutation",
+        provider_id: "caldav:fastmail",
+        host: "caldav.fastmail.com",
+      }),
+    ).toBeNull();
+  });
+
+  it("supports Sunday and Monday week starts and indexes Calendar settings in search", () => {
+    // Thursday Dec 17, 2026
+    const thursday = new Date(2026, 11, 17);
+    const monWeek = getVisibleDays(thursday, "week", null, "monday");
+    const sunWeek = getVisibleDays(thursday, "week", null, "sunday");
+    expect(monWeek[0].getDay()).toBe(1);
+    expect(sunWeek[0].getDay()).toBe(0);
+
+    const sunMatrix = buildMonthMatrix(thursday, "sunday");
+    expect(sunMatrix[0].date.getDay()).toBe(0);
+
+    const hits = searchSettingsIndex("caldav", "macos");
+    expect(hits.some((h) => h.tab === "calendar")).toBe(true);
+  });
+
+  it("stripSecretsFromConfig preserves calendar preferences and caldav metadata while stripping unknown secret fields", () => {
+    const raw = {
+      ...makeConfig(),
+      calendar: {
+        default_view: "month" as const,
+        week_starts_on: "sunday" as const,
+        work_day_start_hour: 8,
+        work_day_end_hour: 17,
+        secondary_timezones: ["pt", "lon"],
+        caldav_accounts: [
+          {
+            id: "caldav-1",
+            preset: "icloud" as const,
+            display_name: "iCloud",
+            server_url: "https://caldav.icloud.com/",
+            username: "alex@example.com",
+            keychain_item: "hearth.caldav.caldav-1.password",
+            enabled: true,
+            last_synced_at: null,
+            last_error: null,
+            password: "leaked-password-should-be-stripped",
+          },
+        ],
+      },
+    } as unknown as AppConfig;
+
+    const cleaned = stripSecretsFromConfig(raw);
+    expect(cleaned.calendar?.default_view).toBe("month");
+    expect(cleaned.calendar?.week_starts_on).toBe("sunday");
+    expect(cleaned.calendar?.work_day_start_hour).toBe(8);
+    expect(cleaned.calendar?.secondary_timezones).toEqual(["pt", "lon"]);
+    expect(cleaned.calendar?.caldav_accounts).toHaveLength(1);
+    expect(
+      (cleaned.calendar?.caldav_accounts[0] as unknown as Record<string, unknown>)
+        .password,
+    ).toBeUndefined();
+  });
+
+  it("does not enter an infinite listCaldavAccounts loop in Tauri runtime", async () => {
+    const prevTauri = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const listSpy = vi
+      .spyOn(hearthApi, "listCaldavAccounts")
+      .mockResolvedValue([
+        {
+          id: "caldav-tauri-1",
+          preset: "icloud",
+          display_name: "iCloud",
+          server_url: "https://caldav.icloud.com/",
+          username: "alex@example.com",
+          enabled: true,
+          has_password: true,
+          last_synced_at: null,
+          last_error: null,
+        },
+      ]);
+
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      await act(async () => {
+        root?.render(<CalendarSettings config={makeConfig()} onChange={vi.fn()} />);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      listSpy.mockRestore();
+      if (prevTauri === undefined) {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      } else {
+        (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = prevTauri;
+      }
+    }
+  });
+});

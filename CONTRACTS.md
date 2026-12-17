@@ -267,6 +267,11 @@ Computed strictly from the provider URL (never user-chosen):
 | `set_private_event_note` | `(event_id: String, markdown: String) -> PrivateEventNote` | `hearthApi.setPrivateEventNote(eventId, markdown)` |
 | `import_ics_events` | `(req: ImportIcsRequest) -> ImportIcsResult` (pure-Rust RFC 5545 parser, UID dedup) | `hearthApi.importIcsEvents(req)` |
 | `export_calendar_ics` | `(calendar_id: String) -> String` (RFC 5545 `.ics`, private notes omitted) | `hearthApi.exportCalendarIcs(calendarId)` |
+| `test_caldav_connection` | `(req: TestCalDavRequest) -> CalDavTestResult` (direct CalDAV discovery, `local_only_mode`-gated, logged in `network_log` as `calendar_sync`) | `hearthApi.testCaldavConnection(req)` |
+| `connect_caldav_account` | `(req: ConnectCalDavRequest) -> CalDavAccountSummary` (stores app password in OS Keychain / Credential Manager under `hearth.caldav.<id>.password`, metadata only in `[calendar]` of `config.toml`) | `hearthApi.connectCaldavAccount(req)` |
+| `list_caldav_accounts` | `() -> Vec<CalDavAccountSummary>` (never returns secrets) | `hearthApi.listCaldavAccounts()` |
+| `remove_caldav_account` | `(account_id: String, delete_local_calendars?: bool) -> ()` (deletes OS secret & config metadata) | `hearthApi.removeCaldavAccount(accountId, deleteLocalCalendars?)` |
+| `sync_caldav_calendars` | `(account_id?: String) -> CalDavSyncResult` (direct CalDAV `PROPFIND`/`REPORT` sync, private notes never uploaded) | `hearthApi.syncCaldavCalendars(accountId?)` |
 | `start_oauth_login` | `(provider: MailProviderKind) -> OAuthLoginStart` | `hearthApi.startOAuthLogin(provider)` |
 | `remove_account` | `(account_id: String) -> ()` | `hearthApi.removeAccount(accountId)` |
 | `trigger_sync` | `(account_id: String) -> SyncResult` | `hearthApi.triggerSync(accountId)` |
