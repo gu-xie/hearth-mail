@@ -1046,4 +1046,128 @@ describe("CalendarWorkspace UI", () => {
       vi.useRealTimers();
     }
   });
+
+  it("opens right-click context menu on calendar events with Open, Join, Email, Duplicate, and Delete actions", async () => {
+    const api = createStubApi();
+    const onEmailAttendees = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={SAMPLE_EVENTS}
+          theme="dark"
+          api={api}
+          onEmailAttendees={onEmailAttendees}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    const ev1 = container.querySelector('[data-testid="cal-event-ev-1"]') as HTMLElement;
+    await act(async () => {
+      ev1.dispatchEvent(
+        new MouseEvent("contextmenu", { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(container.querySelector('[data-testid="cal-event-context-menu"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-open"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-join"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-email"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-duplicate"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-delete"]')).toBeTruthy();
+
+    // Join video call
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-ctx-join"]') as HTMLButtonElement).click();
+    });
+    expect(api.openVideoUrl).toHaveBeenCalledWith("https://meet.google.com/abc-defg-hij");
+    expect(container.querySelector('[data-testid="cal-event-context-menu"]')).toBeNull();
+
+    // Re-open and Email attendees
+    const openCtx = async (el: HTMLElement) => {
+      await act(async () => {
+        el.dispatchEvent(
+          new MouseEvent("contextmenu", { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
+        );
+      });
+    };
+    await openCtx(ev1);
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-ctx-email"]') as HTMLButtonElement).click();
+    });
+    expect(onEmailAttendees).toHaveBeenCalledWith(["maya@example.com"], "Design Critique");
+    expect(container.querySelector('[data-testid="cal-event-context-menu"]')).toBeNull();
+
+    // Re-open and Escape closes menu cleanly
+    await openCtx(ev1);
+    expect(container.querySelector('[data-testid="cal-event-context-menu"]')).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="cal-event-context-menu"]')).toBeNull();
+
+    // Re-open and Duplicate (+1h, rrule: null)
+    const origStart = new Date(SAMPLE_EVENTS[0].start_at).getTime();
+    const origEnd = new Date(SAMPLE_EVENTS[0].end_at).getTime();
+    await openCtx(ev1);
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-ctx-duplicate"]') as HTMLButtonElement).click();
+    });
+    expect(api.createEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        calendar_id: "cal-work",
+        title: "Design Critique",
+        start_at: new Date(origStart + 60 * 60_000).toISOString(),
+        end_at: new Date(origEnd + 60 * 60_000).toISOString(),
+        rrule: null,
+      }),
+    );
+    expect(container.querySelector('[data-testid="cal-event-context-menu"]')).toBeNull();
+
+    // Re-open and Delete -> Undo preserves private note for non-selected event
+    await act(async () => {
+      (container!.querySelector('button[aria-label="Close inspector"]') as HTMLButtonElement).click();
+    });
+    await openCtx(ev1);
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-ctx-delete"]') as HTMLButtonElement).click();
+    });
+    expect(api.getPrivateNote).toHaveBeenCalledWith("ev-1");
+    expect(api.deleteEvent).toHaveBeenCalledWith("ev-1");
+    const undoBtn = Array.from(
+      container.querySelectorAll('[data-testid="cal-toast"] button'),
+    ).find((b) => b.textContent?.includes("Undo")) as HTMLButtonElement | undefined;
+    expect(undoBtn).toBeTruthy();
+    await act(async () => {
+      undoBtn!.click();
+    });
+    expect(api.setPrivateNote).toHaveBeenCalledWith("ev-created", "Local only note");
+
+    // Read-only calendar hides Duplicate and Delete
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={[{ ...SAMPLE_CALENDARS[0], is_read_only: true }]}
+          events={[SAMPLE_EVENTS[0]]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+    await openCtx(container.querySelector('[data-testid="cal-event-ev-1"]') as HTMLElement);
+    expect(container.querySelector('[data-testid="cal-ctx-open"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="cal-ctx-duplicate"]')).toBeNull();
+    expect(container.querySelector('[data-testid="cal-ctx-delete"]')).toBeNull();
+  });
 });

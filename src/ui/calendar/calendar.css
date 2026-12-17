@@ -912,11 +912,82 @@
   gap: var(--space-2);
 }
 
+.cal-context-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 196px;
+  max-width: 248px;
+  background: var(--bg-elevated);
+  border: var(--hairline) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--specular-top), var(--shadow-popover);
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  user-select: none;
+  -webkit-user-select: none;
+  animation: cal-context-in var(--dur-mid) var(--ease-spring) both;
+}
+
+@keyframes cal-context-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.cal-context-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: inherit;
+  border-radius: var(--radius-sm);
+  padding: var(--space-1-5) var(--space-2);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cal-context-item:hover,
+.cal-context-item:focus-visible {
+  background: var(--bg-surface-hover);
+}
+
+.cal-context-item.is-danger {
+  color: var(--red);
+}
+
+.cal-context-item.is-danger:hover,
+.cal-context-item.is-danger:focus-visible {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.cal-context-sep {
+  height: var(--hairline);
+  background: var(--border-hairline);
+  margin: var(--space-1) var(--space-1);
+}
+
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .cal-event.is-draggable:active,
-  .cal-event.is-dragging {
+  .cal-event.is-dragging,
+  .cal-context-menu {
     transform: none;
     transition: none;
+    animation: none;
   }
 
   .cal-event.is-just-dropped {
