@@ -51,7 +51,8 @@ Root `Cargo.toml` pre-registers all workspace members and shared `[workspace.dep
 SQLite opens with `PRAGMA foreign_keys = ON` (and `PRAGMA journal_mode = WAL` for file databases). Applied migrations are tracked in `schema_migrations(version, name, applied_at)`.
 
 ### Tables
-- `accounts(id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, created_at, updated_at)`
+- `accounts(id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, space_id, created_at, updated_at)`
+- `spaces(id, name, color_preset, sort_order, created_at)` — migration 15 (`0015_spaces.sql`); `accounts.space_id` references `spaces(id) ON DELETE SET NULL`. `color_preset` CHECK allows: `cobalt`, `emerald`, `amber`, `rose`, `violet`, `teal`.
 - `categories(id, slug, name, description, sort_order, is_system, color, icon)`
   - Seeded default split inbox categories shared across all classifier providers:
     1. `important` ("Important")
@@ -246,6 +247,13 @@ Computed strictly from the provider URL (never user-chosen):
 | Command | Rust Signature (`src-tauri/src/commands.rs`) | TS Wrapper (`src/contracts/commands.ts`) |
 |---|---|---|
 | `list_accounts` | `() -> Vec<Account>` | `hearthApi.listAccounts()` |
+| `list_spaces` | `() -> Vec<Space>` | `hearthApi.listSpaces()` |
+| `create_space` | `(req: CreateSpaceRequest) -> Space` | `hearthApi.createSpace(req)` |
+| `update_space` | `(req: UpdateSpaceRequest) -> Space` | `hearthApi.updateSpace(req)` |
+| `delete_space` | `(space_id: String) -> ()` | `hearthApi.deleteSpace(spaceId)` |
+| `assign_account_space` | `(account_id: String, space_id: Option<String>) -> ()` | `hearthApi.assignAccountSpace(accountId, spaceId)` |
+| `get_active_space` | `() -> Option<String>` | `hearthApi.getActiveSpace()` |
+| `set_active_space` | `(space_id: Option<String>) -> Option<String>` | `hearthApi.setActiveSpace(spaceId)` |
 | `start_oauth_login` | `(provider: MailProviderKind) -> OAuthLoginStart` | `hearthApi.startOAuthLogin(provider)` |
 | `remove_account` | `(account_id: String) -> ()` | `hearthApi.removeAccount(accountId)` |
 | `trigger_sync` | `(account_id: String) -> SyncResult` | `hearthApi.triggerSync(accountId)` |
@@ -301,7 +309,7 @@ Computed strictly from the provider URL (never user-chosen):
 
 `UpdateCheckResult`: `status` (`idle` \| `up_to_date` \| `available` \| `disabled` \| `error`), `current_version`, `available_version?`, `notes?`, `pub_date?`, `checked_at?`, `error?`.
 
-`list_threads` reads only locally stored mail. It accepts optional `before` (the prior page’s final `[last_message_at, id]` pair), `limit` (capped at 100), `text`, `sender`, `recipient`, `subject`, `account_id`, `category_id`, `sub_category_id`, `needs_reply`, `folder`, `is_unread`, `is_starred`, `after` (`YYYY-MM-DD` or RFC3339 inclusive lower bound), `before_date` (`YYYY-MM-DD` or RFC3339 exclusive upper bound), and `has_attachments` filters. Results are ordered by indexed last message time and thread ID, both descending. Search includes archived mail (unless `folder` restricts it) and excludes trashed mail; results reflect only messages already synced to the local store. `text` queries run against the local FTS5 index (HTML-stripped visible body text, subject, snippet, sender, and recipients) supporting multi-term AND, prefix matching, `"quoted phrases"`, `-negation`, and diacritic folding.
+`list_threads` reads only locally stored mail. It accepts optional `before` (the prior page’s final `[last_message_at, id]` pair), `limit` (capped at 100), `text`, `sender`, `recipient`, `subject`, `account_id`, `space_id`, `category_id`, `sub_category_id`, `needs_reply`, `folder`, `is_unread`, `is_starred`, `after` (`YYYY-MM-DD` or RFC3339 inclusive lower bound), `before_date` (`YYYY-MM-DD` or RFC3339 exclusive upper bound), and `has_attachments` filters. Results are ordered by indexed last message time and thread ID, both descending. Search includes archived mail (unless `folder` restricts it) and excludes trashed mail; results reflect only messages already synced to the local store. `text` queries run against the local FTS5 index (HTML-stripped visible body text, subject, snippet, sender, and recipients) supporting multi-term AND, prefix matching, `"quoted phrases"`, `-negation`, and diacritic folding.
 
 ### Events (`HEARTH_EVENTS`)
 | Event Name | Payload Type |

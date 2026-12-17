@@ -47,6 +47,7 @@ import {
   type SenderRule,
   type SendMessageRequest,
   type SendResult,
+  type Space,
   type StorageStatus,
   type Thread,
   type ListThreadsRequest,
@@ -118,6 +119,7 @@ import {
 } from "./ui/onboarding";
 import {
   ALL_ACCOUNT_ID,
+  ALL_SPACE_ID,
   DEFAULT_SPLIT_CATEGORIES,
   InboxWorkspace,
   QuitWithInFlightDialog,
@@ -156,6 +158,7 @@ import {
   resolveSendingDelaySeconds,
   type ClassifierConnectionTestResult,
   type SettingsTabId,
+  type SpacesSettingsApi,
 } from "./ui/settings";
 import {
   resolveBackgroundSendHelperEnabled,
@@ -374,6 +377,12 @@ function MainApp() {
   const [accounts, setAccounts] = useState<Account[]>(() =>
     tauri ? [] : BROWSER_DEMO_ACCOUNTS,
   );
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [demoSpaces, setDemoSpaces] = useState<Space[]>([]);
+  const [activeSpaceId, setActiveSpaceId] = useState<string>(ALL_SPACE_ID);
+  const demoSpacesRef = useRef<Space[]>(demoSpaces);
+  demoSpacesRef.current = demoSpaces;
+  const demoSpaceSeqRef = useRef(0);
   const [accountTabSources, setAccountTabSources] = useState<
     Record<string, AccountTabSource>
   >(() => (tauri ? {} : BROWSER_DEMO_ACCOUNT_TAB_SOURCES));
@@ -1114,10 +1123,122 @@ function MainApp() {
     [showDemoData, handleUpsertSenderRule, handleDeleteSenderRule],
   );
 
+  const refreshSpaces = useCallback(async () => {
+    if (!tauri) return;
+    const [spacesRes, activeRes, acctsRes] = await Promise.allSettled([
+      hearthApi.listSpaces(),
+      hearthApi.getActiveSpace(),
+      hearthApi.listAccounts(),
+    ]);
+    if (spacesRes.status === "fulfilled") {
+      setSpaces(spacesRes.value);
+      if (activeRes.status === "fulfilled") {
+        const persisted = activeRes.value;
+        const stillExists =
+          Boolean(persisted) && spacesRes.value.some((s) => s.id === persisted);
+        setActiveSpaceId(stillExists && persisted ? persisted : ALL_SPACE_ID);
+      } else {
+        setActiveSpaceId((prev) =>
+          prev !== ALL_SPACE_ID && spacesRes.value.some((s) => s.id === prev)
+            ? prev
+            : ALL_SPACE_ID,
+        );
+      }
+    }
+    if (acctsRes.status === "fulfilled") {
+      setAccounts(acctsRes.value);
+    }
+  }, [tauri]);
+
+  const handleActiveSpaceChange = useCallback(
+    (nextSpaceId: string) => {
+      const normalized =
+        nextSpaceId && nextSpaceId !== ALL_SPACE_ID ? nextSpaceId : ALL_SPACE_ID;
+      setActiveSpaceId(normalized);
+      if (!showDemoData && tauri) {
+        void hearthApi
+          .setActiveSpace(normalized === ALL_SPACE_ID ? null : normalized)
+          .catch(() => {});
+      }
+    },
+    [showDemoData, tauri],
+  );
+
+  const demoSpacesApi = useMemo<SpacesSettingsApi>(
+    () => ({
+      listSpaces: async () => [...demoSpacesRef.current],
+      createSpace: async (req) => {
+        const name = req.name.trim();
+        if (!name) throw new Error("Space name cannot be empty.");
+        if (name.toLowerCase() === "all") {
+          throw new Error('Space name "All" is reserved.');
+        }
+        const id = `demo-space-${++demoSpaceSeqRef.current}`;
+        const assigned = [...new Set(req.account_ids ?? [])];
+        const created: Space = {
+          id,
+          name,
+          color_preset: req.color_preset,
+          sort_order: demoSpacesRef.current.length,
+          created_at: new Date().toISOString(),
+          account_ids: assigned,
+        };
+        const next = [
+          ...demoSpacesRef.current.map((s) => ({
+            ...s,
+            account_ids: s.account_ids.filter((accId) => !assigned.includes(accId)),
+          })),
+          created,
+        ];
+        demoSpacesRef.current = next;
+        setDemoSpaces(next);
+        return created;
+      },
+      updateSpace: async (req) => {
+        const name = req.name.trim();
+        if (!name) throw new Error("Space name cannot be empty.");
+        if (name.toLowerCase() === "all") {
+          throw new Error('Space name "All" is reserved.');
+        }
+        const assigned = req.account_ids !== undefined ? [...new Set(req.account_ids)] : undefined;
+        let updated: Space | null = null;
+        const next = demoSpacesRef.current.map((s) => {
+          if (s.id === req.id) {
+            updated = {
+              ...s,
+              name,
+              color_preset: req.color_preset,
+              account_ids: assigned ?? s.account_ids,
+            };
+            return updated;
+          }
+          if (assigned) {
+            return {
+              ...s,
+              account_ids: s.account_ids.filter((accId) => !assigned.includes(accId)),
+            };
+          }
+          return s;
+        });
+        if (!updated) throw new Error("Space not found.");
+        demoSpacesRef.current = next;
+        setDemoSpaces(next);
+        return updated;
+      },
+      deleteSpace: async (spaceId) => {
+        const next = demoSpacesRef.current.filter((s) => s.id !== spaceId);
+        demoSpacesRef.current = next;
+        setDemoSpaces(next);
+        setActiveSpaceId((prev) => (prev === spaceId ? ALL_SPACE_ID : prev));
+      },
+    }),
+    [],
+  );
+
   const refreshInboxData = useCallback(async () => {
     if (!tauri) return;
-    const [accts, cats, list] = await Promise.allSettled([
-      hearthApi.listAccounts(), hearthApi.listCategories(), loadInboxPages(),
+    const [accts, cats, list, spacesRes] = await Promise.allSettled([
+      hearthApi.listAccounts(), hearthApi.listCategories(), loadInboxPages(), hearthApi.listSpaces(),
     ]);
     const spamScope =
       activeFolderRef.current.folder === "spam"
@@ -1141,6 +1262,14 @@ function MainApp() {
       .catch(() => {});
     if (accts.status === "fulfilled") setAccounts(accts.value);
     if (cats.status === "fulfilled") setCategories(cats.value);
+    if (spacesRes.status === "fulfilled") {
+      setSpaces(spacesRes.value);
+      setActiveSpaceId((prev) =>
+        prev !== ALL_SPACE_ID && spacesRes.value.some((s) => s.id === prev)
+          ? prev
+          : ALL_SPACE_ID,
+      );
+    }
     setDataIncomplete(accts.status === "rejected" || cats.status === "rejected" || list.status === "rejected");
     setIsLoadingList(false);
   }, [tauri, loadInboxPages, loadSpamThreads, loadSentThreads, refreshOutbox, refreshScheduledSends]);
@@ -1254,6 +1383,20 @@ function MainApp() {
 
       const accountsRequest = hearthApi.listAccounts();
       void loadSpamThreads().catch(() => {});
+      void Promise.allSettled([
+        hearthApi.listSpaces?.() ?? Promise.resolve([]),
+        hearthApi.getActiveSpace?.() ?? Promise.resolve(null),
+      ]).then(([spacesRes, activeSpaceRes]) => {
+        if (!active) return;
+        if (spacesRes.status === "fulfilled" && Array.isArray(spacesRes.value)) {
+          setSpaces(spacesRes.value);
+          const persisted =
+            activeSpaceRes.status === "fulfilled" ? activeSpaceRes.value : null;
+          const valid =
+            Boolean(persisted) && spacesRes.value.some((s) => s.id === persisted);
+          setActiveSpaceId(valid && persisted ? persisted : ALL_SPACE_ID);
+        }
+      });
       void Promise.allSettled([
         accountsRequest,
         hearthApi.listCategories(),
@@ -3752,6 +3895,11 @@ function MainApp() {
           setView("inbox");
         }}
         onAccountsChanged={() => void refreshInboxData()}
+        spaces={showDemoData ? demoSpaces : spaces}
+        spacesApi={showDemoData ? demoSpacesApi : undefined}
+        onSpacesChanged={() => {
+          if (!showDemoData) void refreshSpaces();
+        }}
         onRerunSetup={handleRerunSetup}
         updateStatus={effectiveUpdateStatus}
         updateChecking={updater.checking}
@@ -3821,6 +3969,9 @@ function MainApp() {
         categories={shownCategories}
         threads={combinedShownThreads}
         accounts={shownAccounts}
+        spaces={showDemoData ? demoSpaces : spaces}
+        activeSpaceId={activeSpaceId}
+        onActiveSpaceChange={handleActiveSpaceChange}
         accountTabSources={shownAccountTabSources}
         openThreadRequest={openThreadRequest}
         openScheduledRequest={openScheduledRequest}

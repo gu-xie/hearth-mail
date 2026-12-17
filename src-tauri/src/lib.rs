@@ -47,6 +47,13 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "open_main_settings",
     "list_accounts",
     "list_account_tab_sources",
+    "list_spaces",
+    "create_space",
+    "update_space",
+    "delete_space",
+    "assign_account_space",
+    "get_active_space",
+    "set_active_space",
     "start_oauth_login",
     "remove_account",
     "test_imap_connection",
@@ -1180,6 +1187,13 @@ pub fn run() {
             commands::retry_unlock_storage,
             window_menu::set_window_menu_visible,
             window_menu::toggle_window_menu,
+            commands::list_spaces,
+            commands::create_space,
+            commands::update_space,
+            commands::delete_space,
+            commands::assign_account_space,
+            commands::get_active_space,
+            commands::set_active_space,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hearth Mail")

@@ -160,6 +160,14 @@
   --red: #f98a98;
   --red-soft: rgba(244, 92, 112, 0.14);
 
+  /* Space identity color presets (6 presets, WCAG AA on all dark surfaces) */
+  --space-cobalt: #6cc0f5;
+  --space-emerald: #4ade9a;
+  --space-amber: #f0b44c;
+  --space-rose: #f98a98;
+  --space-violet: #c49bff;
+  --space-teal: #4dd8cc;
+
   /* Elevation & smoked glass shadows */
   --shadow-window: 0 28px 80px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.09);
   --shadow-popover: 0 20px 52px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.12);
@@ -246,6 +254,14 @@
   --amber-soft: rgba(194, 116, 12, 0.12);
   --red: #b01c37;
   --red-soft: rgba(185, 28, 60, 0.11);
+
+  /* Space identity color presets (6 presets, WCAG AA on all light surfaces) */
+  --space-cobalt: #125c8c;
+  --space-emerald: #0d6949;
+  --space-amber: #854803;
+  --space-rose: #b01c37;
+  --space-violet: #6832a8;
+  --space-teal: #0b636b;
 
   /* Subtle frosted mineral elevation shadows */
   --shadow-window: 0 24px 64px rgba(18, 22, 30, 0.13), 0 0 0 1px rgba(22, 26, 34, 0.08);

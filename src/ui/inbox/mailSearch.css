@@ -589,6 +589,19 @@
   white-space: nowrap;
 }
 
+.mail-search-space-dot {
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-round);
+  background: var(--space-color, var(--text-muted));
+  flex-shrink: 0;
+}
+
+.mail-search-pill-space[aria-pressed="true"] {
+  border-color: var(--space-color, var(--border-strong));
+  color: var(--space-color, var(--text-primary));
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mail-search-backdrop,
   .mail-search-backdrop.is-exiting,

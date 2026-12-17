@@ -135,8 +135,42 @@ export interface Account {
   last_sync_at?: string | null;
   reconnect_required?: boolean;
   reconnect_reason?: string | null;
+  space_id?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export const SPACE_COLOR_PRESETS = [
+  "cobalt",
+  "emerald",
+  "amber",
+  "rose",
+  "violet",
+  "teal",
+] as const;
+
+export type SpaceColorPreset = (typeof SPACE_COLOR_PRESETS)[number];
+
+export interface Space {
+  id: string;
+  name: string;
+  color_preset: SpaceColorPreset;
+  sort_order: number;
+  created_at: string;
+  account_ids: string[];
+}
+
+export interface CreateSpaceRequest {
+  name: string;
+  color_preset: SpaceColorPreset;
+  account_ids?: string[];
+}
+
+export interface UpdateSpaceRequest {
+  id: string;
+  name: string;
+  color_preset: SpaceColorPreset;
+  account_ids?: string[];
 }
 
 export type LabelKind = "system" | "user" | "category";
@@ -822,6 +856,7 @@ export interface OAuthLoginStart {
 
 export interface ListThreadsRequest {
   account_id?: string | null;
+  space_id?: string | null;
   category_id?: string | null;
   sub_category_id?: string | null;
   needs_reply?: boolean | null;

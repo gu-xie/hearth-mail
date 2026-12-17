@@ -1,4 +1,4 @@
-import type { Account, Category, Thread } from "../../contracts";
+import type { Account, Category, Space, Thread } from "../../contracts";
 import {
   formatAccountShortcut,
   formatShortcut,
@@ -8,6 +8,7 @@ import {
 import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
+  ALL_SPACE_ID,
   getCategoryShortcutDigit,
   isSpamThread,
   isThreadNeedsReply,
@@ -18,7 +19,7 @@ import {
 export interface CommandPaletteItem {
   id: string;
   label: string;
-  group: "Triage" | "Navigation" | "Accounts" | "App";
+  group: "Triage" | "Navigation" | "Spaces" | "Accounts" | "App";
   hint?: string;
   keywords?: string;
   disabled?: boolean;
@@ -91,6 +92,7 @@ export interface BuildPaletteItemsOptions {
   selectedThread: Thread | null;
   categories: Category[];
   accounts: Account[];
+  spaces?: readonly Space[];
   canUndo: boolean;
   onArchive: (thread: Thread) => void;
   onTrash?: (thread: Thread) => void;
@@ -123,6 +125,8 @@ export interface BuildPaletteItemsOptions {
   onPrevCategory?: () => void;
   onNextCategory?: () => void;
   onSwitchAccount: (accountId: string) => void;
+  onSwitchSpace?: (spaceId: string) => void;
+  onCycleSpace?: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
   onToggleOriginalColors?: () => void;
@@ -473,6 +477,36 @@ export function buildCommandPaletteItems(
             keywords: "spam junk quarantine folder mailbox",
             run: opts.onOpenSpamFolder,
           },
+        ]
+      : []),
+    ...(opts.spaces && opts.spaces.length > 0 && opts.onSwitchSpace
+      ? [
+          ...(opts.onCycleSpace
+            ? [
+                {
+                  id: "space-cycle",
+                  label: "Cycle Space",
+                  group: "Spaces" as const,
+                  hint: formatShortcut({ ctrl: true, key: "`" }),
+                  keywords: "switch space next toggle group",
+                  run: () => opts.onCycleSpace?.(),
+                },
+              ]
+            : []),
+          {
+            id: "space-all",
+            label: "Switch Space: All",
+            group: "Spaces" as const,
+            keywords: "space all accounts unified",
+            run: () => opts.onSwitchSpace?.(ALL_SPACE_ID),
+          },
+          ...opts.spaces.map((space) => ({
+            id: `space-${space.id}`,
+            label: `Switch Space: ${space.name}`,
+            group: "Spaces" as const,
+            keywords: `space group ${space.name} ${space.color_preset}`,
+            run: () => opts.onSwitchSpace?.(space.id),
+          })),
         ]
       : []),
     {

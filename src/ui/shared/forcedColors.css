@@ -1612,4 +1612,55 @@
     color: inherit;
     stroke: currentColor;
   }
+
+  /* ------------------------------------------------------------------------
+   * 10. Spaces (sidebar group, titlebar accent line, search scope, settings)
+   * ------------------------------------------------------------------------ */
+  :root .app-shell.has-active-space::after {
+    background-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .space-dot,
+  :root .mail-search-space-dot,
+  :root .spaces-color-swatch {
+    background-color: CanvasText !important;
+    border: 1px solid CanvasText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .nav-space-item.active .space-dot,
+  :root .mail-search-pill-space[aria-pressed="true"] .mail-search-space-dot,
+  :root .spaces-color-chip[aria-pressed="true"] .spaces-color-swatch {
+    background-color: Highlight !important;
+    border-color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .space-dot-all {
+    border-color: CanvasText !important;
+    background-color: Canvas !important;
+    forced-color-adjust: none;
+  }
+
+  :root .nav-space-item.active .space-name,
+  :root .space-topbar-tag {
+    color: CanvasText !important;
+    border-color: CanvasText !important;
+    background-color: Canvas !important;
+  }
+
+  :root .spaces-color-chip {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border: 1px solid ButtonBorder !important;
+    forced-color-adjust: none;
+  }
+
+  :root .spaces-color-chip[aria-pressed="true"] {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    forced-color-adjust: none;
+  }
 }

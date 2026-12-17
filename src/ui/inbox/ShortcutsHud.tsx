@@ -45,6 +45,7 @@ function getShortcutGroups(): ShortcutGroup[] {
           keys: ["[", "]", win ? "Alt+0–4" : "⌥0–⌥4"],
         },
         { label: "Switch account", keys: [win ? "Ctrl+0–9" : "⌃0–⌃9"] },
+        { label: "Cycle space", keys: [formatShortcut({ ctrl: true, key: "`" })] },
         { label: "Search local mail", keys: win ? ["/", "Ctrl+F"] : ["/"] },
       ],
     },
