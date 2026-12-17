@@ -27,7 +27,23 @@
   <img src="docs/images/hearth-main.png" alt="Hearth Mail inbox with split categories" width="960" />
 </p>
 
-Hearth Mail is a desktop email client built with Tauri 2, Rust, SQLite and React. It syncs straight from your computer to your mail provider and stores your mail in an encrypted local database. AI sorting and drafting can run on your own machine or your local network, or in the cloud only if you opt in. Every outbound request is logged so you can see what left your computer.
+Hearth Mail is a desktop email and calendar client built with Tauri 2, Rust, SQLite and React. It syncs straight from your computer to your mail and CalDAV providers and stores everything in one encrypted local database. AI sorting and drafting can run on your own machine or your local network, or in the cloud only if you opt in. Every outbound request is logged so you can see what left your computer.
+
+## Built-in Calendar & Mail Bridges
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hearth-calendar.png" />
+    <img src="docs/images/hearth-calendar-light.png" alt="Hearth Mail Calendar workspace with Week view, dual timezone gutter, Mini Month, Event Inspector with local Meeting Prep, and Up-Next Join pill" width="960" />
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hearth-calendar-peek.png" />
+    <img src="docs/images/hearth-calendar-peek-light.png" alt="Hearth Mail split inbox with the collapsible right-hand Calendar Peek rail showing today's schedule, Email-to-Timeblock, and Propose times" width="960" />
+  </picture>
+</p>
 
 ## Features
 

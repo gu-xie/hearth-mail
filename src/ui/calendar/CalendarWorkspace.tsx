@@ -146,6 +146,8 @@ export function CalendarWorkspace({
     startOfLocalDay(new Date()),
   );
   const weekStartsOn = calendarConfig?.week_starts_on ?? "monday";
+  const workStartHour = calendarConfig?.work_day_start_hour ?? 9;
+  const workEndHour = calendarConfig?.work_day_end_hour ?? 18;
   const hasCaldavAccounts = (calendarConfig?.caldav_accounts?.length ?? 0) > 0;
   const [viewMode, setViewMode] = useState<CalendarViewMode>(
     () => calendarConfig?.default_view ?? "week",
@@ -1418,7 +1420,7 @@ export function CalendarWorkspace({
                           {hours.map((h) => (
                             <div
                               key={h}
-                              className={`cal-hour-slot ${h < 9 || h >= 18 ? "is-offhours" : ""}`}
+                              className={`cal-hour-slot ${h < workStartHour || h >= workEndHour ? "is-offhours" : ""}`}
                               onClick={() => handleGridSlotClick(day, h)}
                             />
                           ))}
@@ -1445,6 +1447,7 @@ export function CalendarWorkspace({
                               "cal-event",
                               calendarColorClass(cal?.color_preset ?? "cobalt"),
                               isSelected ? "is-selected" : "",
+                              heightPx >= 50 ? "is-multiline" : "",
                               item.event.self_rsvp === "needs_action" ? "is-needs-rsvp" : "",
                               item.event.self_rsvp === "tentative" || item.event.status === "tentative"
                                 ? "is-tentative"
@@ -1622,6 +1625,84 @@ export function CalendarWorkspace({
               })}
             </div>
           )}
+
+          {/* Up-Next Floating Pill (anchored inside calendar stage, never covering sidebar footer) */}
+          {upNext && upNext.event.id !== dismissedUpNextId && !shareMode && (
+            <div className="cal-upnext-pill" data-testid="cal-upnext-pill">
+              <span className="cal-live-dot" />
+              <span className="cal-upnext-label">
+                <strong>{upNext.event.title}</strong>{" "}
+                <span className="tabular">
+                  {upNext.isLive ? "now" : `in ${upNext.minutesUntil}m`}
+                </span>
+              </span>
+              {upNext.event.video_url && (
+                <button
+                  type="button"
+                  className="hearth-btn-primary"
+                  onClick={() => void api.openVideoUrl(upNext.event.video_url!)}
+                >
+                  <span>Join</span>
+                  <KeyboardHint>{formatShortcut({ mod: true, key: "J" })}</KeyboardHint>
+                </button>
+              )}
+              <button
+                type="button"
+                className="cal-mini-nav-btn"
+                aria-label="Dismiss up next reminder"
+                onClick={() => setDismissedUpNextId(upNext.event.id)}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            </div>
+          )}
+
+          {/* Share Times Floating Bar (anchored inside calendar stage) */}
+          {shareMode && (
+            <div className="cal-share-bar" data-testid="cal-share-bar">
+              <strong className="cal-share-title">Share Times</strong>
+              <span className="cal-share-count tabular">
+                {shareSlots.length} {shareSlots.length === 1 ? "slot" : "slots"} ({localTzShort})
+              </span>
+              <label className="cal-share-hold-toggle">
+                <input
+                  type="checkbox"
+                  checked={sharePlaceHolds}
+                  onChange={(e) => setSharePlaceHolds(e.target.checked)}
+                />
+                <span>Tentative holds</span>
+              </label>
+              <button
+                type="button"
+                className="cal-send-cta"
+                disabled={shareSlots.length === 0}
+                onClick={() => void handleCopySharedTimes(false)}
+              >
+                <span>Copy slots</span>
+              </button>
+              {onInsertSharedTimesToCompose && (
+                <button
+                  type="button"
+                  className="hearth-btn-primary"
+                  disabled={shareSlots.length === 0}
+                  onClick={() => void handleCopySharedTimes(true)}
+                >
+                  <span>Insert into Compose</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="hearth-btn-ghost"
+                onClick={() => {
+                  setShareMode(false);
+                  setShareSlots([]);
+                }}
+              >
+                <span>Done</span>
+                <KeyboardHint subtle>Esc</KeyboardHint>
+              </button>
+            </div>
+          )}
         </section>
 
         {/* RIGHT EVENT INSPECTOR */}
@@ -1686,7 +1767,9 @@ export function CalendarWorkspace({
                     <div className="cal-insp-row">
                       <Icon name="clock" size={14} />
                       <strong className="tabular">
-                        {formatFullDateLabel(new Date(selectedEvent.start_at))}
+                        {formatFullDateLabel(
+                          eventStartLocalDay(selectedEvent.start_at, selectedEvent.is_all_day),
+                        )}
                       </strong>
                     </div>
                     <div className="cal-insp-row tabular">
@@ -1925,84 +2008,6 @@ export function CalendarWorkspace({
           </aside>
         )}
       </main>
-
-      {/* Up-Next Floating Pill */}
-      {upNext && upNext.event.id !== dismissedUpNextId && !shareMode && (
-        <div className="cal-upnext-pill" data-testid="cal-upnext-pill">
-          <span className="cal-live-dot" />
-          <span>
-            <strong>{upNext.event.title}</strong>{" "}
-            <span className="tabular">
-              {upNext.isLive ? "now" : `in ${upNext.minutesUntil}m`}
-            </span>
-          </span>
-          {upNext.event.video_url && (
-            <button
-              type="button"
-              className="hearth-btn-primary"
-              onClick={() => void api.openVideoUrl(upNext.event.video_url!)}
-            >
-              <span>Join</span>
-              <KeyboardHint>{formatShortcut({ mod: true, key: "J" })}</KeyboardHint>
-            </button>
-          )}
-          <button
-            type="button"
-            className="cal-mini-nav-btn"
-            aria-label="Dismiss up next reminder"
-            onClick={() => setDismissedUpNextId(upNext.event.id)}
-          >
-            <Icon name="close" size={12} />
-          </button>
-        </div>
-      )}
-
-      {/* Share Times Bottom Bar */}
-      {shareMode && (
-        <div className="cal-share-bar" data-testid="cal-share-bar">
-          <strong>Share Times</strong>
-          <span className="tabular">
-            {shareSlots.length} slot(s) selected ({localTzShort})
-          </span>
-          <label className="cal-topbar-group">
-            <input
-              type="checkbox"
-              checked={sharePlaceHolds}
-              onChange={(e) => setSharePlaceHolds(e.target.checked)}
-            />
-            <span>Tentative holds</span>
-          </label>
-          <button
-            type="button"
-            className="cal-send-cta"
-            disabled={shareSlots.length === 0}
-            onClick={() => void handleCopySharedTimes(false)}
-          >
-            <span>Copy slots</span>
-          </button>
-          {onInsertSharedTimesToCompose && (
-            <button
-              type="button"
-              className="hearth-btn-primary"
-              disabled={shareSlots.length === 0}
-              onClick={() => void handleCopySharedTimes(true)}
-            >
-              <span>Insert into Compose</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="hearth-btn-ghost"
-            onClick={() => {
-              setShareMode(false);
-              setShareSlots([]);
-            }}
-          >
-            <span>Done</span>
-            <KeyboardHint subtle>Esc</KeyboardHint>
-          </button>
-        </div>
-      )}
 
       {/* Natural-Language Quick Add Sheet (100% Local Parser) */}
       {quickAddOpen && (

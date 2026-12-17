@@ -1356,3 +1356,35 @@ th {
   color: var(--text-primary);
   font-weight: 620;
 }
+
+.calendar-showcase-shot {
+  margin-top: var(--space-6);
+}
+
+.calendar-showcase-split {
+  margin-top: var(--space-6);
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.calendar-showcase-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.calendar-showcase-cards .card h3 {
+  margin: 0 0 var(--space-2);
+}
+
+.calendar-showcase-cards .card p {
+  margin: 0;
+}
+
+@media (max-width: 960px) {
+  .calendar-showcase-split {
+    grid-template-columns: 1fr;
+  }
+}
