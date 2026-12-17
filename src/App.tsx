@@ -1459,18 +1459,28 @@ function MainApp() {
     storageStatus,
   });
 
+  const [calendarFocusEventId, setCalendarFocusEventId] = useState<string | null>(null);
+  const [calendarStartShareMode, setCalendarStartShareMode] = useState(false);
+
+  const clearCalendarLaunchIntent = useCallback(() => {
+    setCalendarFocusEventId(null);
+    setCalendarStartShareMode(false);
+  }, []);
+
   const handleOpenLinkedThreadFromCalendar = useCallback((threadId: string) => {
+    clearCalendarLaunchIntent();
     setView("inbox");
     setOpenThreadRequest({
       threadId,
       seq: ++notificationOpenSeq.current,
     });
-  }, []);
+  }, [clearCalendarLaunchIntent]);
 
   const handleEmailCalendarAttendees = useCallback(
     (emails: string[], subject: string) => {
       const accountId = shownAccounts[0]?.id ?? "";
       const id = newComposeId(accountId);
+      clearCalendarLaunchIntent();
       setView("inbox");
       setComposeAccountId(accountId || null);
       setComposeDraftId(id);
@@ -1484,13 +1494,14 @@ function MainApp() {
       setComposeMountSeq((s) => s + 1);
       setComposeOpen(true);
     },
-    [shownAccounts],
+    [shownAccounts, clearCalendarLaunchIntent],
   );
 
   const handleInsertSharedTimesToCompose = useCallback(
     (formattedText: string) => {
       const accountId = shownAccounts[0]?.id ?? "";
       const id = newComposeId(accountId);
+      clearCalendarLaunchIntent();
       setView("inbox");
       setComposeAccountId(accountId || null);
       setComposeDraftId(id);
@@ -1504,15 +1515,14 @@ function MainApp() {
       setComposeMountSeq((s) => s + 1);
       setComposeOpen(true);
     },
-    [shownAccounts],
+    [shownAccounts, clearCalendarLaunchIntent],
   );
-
-  const [calendarFocusEventId, setCalendarFocusEventId] = useState<string | null>(null);
-  const [calendarStartShareMode, setCalendarStartShareMode] = useState(false);
 
   const handleOpenCalendar = useCallback(
     (options?: { focusEventId?: string; startShareMode?: boolean }) => {
-      setCalendarFocusEventId(options?.focusEventId ?? null);
+      if (options && "focusEventId" in options) {
+        setCalendarFocusEventId(options.focusEventId ?? null);
+      }
       setCalendarStartShareMode(Boolean(options?.startShareMode));
       setView("calendar");
     },
@@ -1638,11 +1648,12 @@ function MainApp() {
         activeSpaceId={activeSpaceId}
         initialFocusEventId={calendarFocusEventId}
         initialShareMode={calendarStartShareMode}
+        onConsumeInitialFocus={() => setCalendarFocusEventId(null)}
         theme={theme}
         dense={config.layout.density === "compact"}
         api={calendarApi}
         onSwitchToMail={() => {
-          setCalendarStartShareMode(false);
+          clearCalendarLaunchIntent();
           setView("inbox");
         }}
         onOpenSettings={() => openSettings("accounts")}

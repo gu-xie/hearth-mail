@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Calendar, CalendarEvent } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
@@ -10,6 +10,7 @@ import {
   addDays,
   calendarColorClass,
   eventOccursOnLocalDay,
+  eventStartLocalDay,
   findConflictingEvent,
   formatEventTimeRange,
   formatFullDateLabel,
@@ -40,8 +41,20 @@ export function CalendarPeekRail({
   onClose,
 }: CalendarPeekRailProps) {
   const [peekDay, setPeekDay] = useState<Date>(() =>
-    activeInvite ? startOfLocalDay(activeInvite.startAt) : startOfLocalDay(new Date()),
+    activeInvite
+      ? eventStartLocalDay(activeInvite.startAt, activeInvite.isAllDay)
+      : startOfLocalDay(new Date()),
   );
+
+  const activeInviteUid = activeInvite?.uid ?? null;
+  const activeInviteStartMs = activeInvite?.startAt.getTime() ?? null;
+  const activeInviteAllDay = activeInvite?.isAllDay ?? false;
+
+  useEffect(() => {
+    if (activeInviteUid && activeInviteStartMs !== null) {
+      setPeekDay(eventStartLocalDay(new Date(activeInviteStartMs), activeInviteAllDay));
+    }
+  }, [activeInviteUid, activeInviteStartMs, activeInviteAllDay]);
 
   const calById = useMemo(() => {
     const map = new Map<string, Calendar>();
@@ -62,8 +75,9 @@ export function CalendarPeekRail({
   );
 
   const inviteConflict = useMemo(() => {
-    if (!activeInvite) return null;
-    return findConflictingEvent(events, activeInvite.startAt, activeInvite.endAt);
+    if (!activeInvite || activeInvite.isAllDay) return null;
+    const existing = events.find((ev) => ev.uid === activeInvite.uid);
+    return findConflictingEvent(events, activeInvite.startAt, activeInvite.endAt, existing?.id);
   }, [activeInvite, events]);
 
   const showInviteBanner =
@@ -95,6 +109,14 @@ export function CalendarPeekRail({
       aria-label="Calendar Peek"
       data-testid="calendar-peek-rail"
     >
+      <div
+        className="cal-peek-win-caption-bar"
+        data-tauri-drag-region
+        onMouseDown={startWindowDragOnMouseDown}
+        onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+      >
+        <span className="cal-peek-win-label">Calendar</span>
+      </div>
       <header
         className="cal-peek-topbar"
         data-tauri-drag-region

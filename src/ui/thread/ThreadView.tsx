@@ -1378,6 +1378,7 @@ export function ThreadView({
 
             {threadInvite && onConfirmInviteRsvp && onViewInCalendar && (
               <ThreadInviteCard
+                key={threadInvite.uid}
                 invite={threadInvite}
                 calendarEvents={calendarEvents}
                 existingEvent={existingInviteEvent}

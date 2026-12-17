@@ -3,6 +3,7 @@ import type { Account, Category, Thread } from "../../contracts";
 import { isWindows } from "../shared/platform";
 import { noteNavigation } from "./navigationMotion";
 import {
+  isSpamThread,
   resolveAccountByShortcutDigit,
   resolveCategoryByShortcutDigit,
   resolveUpdatesSubCategoryByShortcutDigit,
@@ -905,12 +906,13 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           onToggleShortcutsHud?.();
           break;
         case "toggle_calendar_peek":
+          if (draftsViewActive) break;
           event.preventDefault();
           onToggleCalendarPeek?.();
           break;
         case "timeblock_thread":
           if (draftsViewActive) break;
-          if (selectedThread && onTimeblockThread) {
+          if (selectedThread && !isSpamThread(selectedThread) && onTimeblockThread) {
             event.preventDefault();
             onTimeblockThread(selectedThread);
           }

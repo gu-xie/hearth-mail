@@ -5,10 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Calendar, CalendarEvent, Message } from "../../../contracts";
 import {
   CalendarPeekRail,
+  CalendarWorkspace,
   ThreadInviteCard,
   extractInviteFromMessages,
   findNextFreeTimeblockSlot,
   parseFirstIcsInvite,
+  type CalendarWorkspaceApi,
 } from "../index";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -239,5 +241,326 @@ describe("Mail ↔ Calendar bridges", () => {
     });
     expect(onTimeblock).toHaveBeenCalledTimes(1);
     expect(onPropose).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores nested VALARM, parses VALUE=DATE-TIME, DURATION, single-pass escapes, and quoted colons", () => {
+    const complexIcs = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:complex-invite@example.com",
+      "DTSTART;VALUE=DATE-TIME:20261218T150000Z",
+      "DURATION:PT1H30M",
+      "SUMMARY:Roadmap\\, Deep Dive",
+      "DESCRIPTION:Agenda\\\\nLiteral\\nJoin: https://meet.google.com/xyz-uvwx-yzq",
+      'ORGANIZER;CN="Team: Core":mailto:core@example.com',
+      "BEGIN:VALARM",
+      "ACTION:DISPLAY",
+      "DESCRIPTION:Reminder",
+      "SUMMARY:Alarm Summary Should Be Ignored",
+      "TRIGGER:-PT10M",
+      "END:VALARM",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    const invite = parseFirstIcsInvite(complexIcs);
+    expect(invite).not.toBeNull();
+    expect(invite!.isAllDay).toBe(false);
+    expect(invite!.title).toBe("Roadmap, Deep Dive");
+    expect(invite!.endAt.getTime() - invite!.startAt.getTime()).toBe(90 * 60_000);
+    expect(invite!.description).toBe("Agenda\\nLiteral\nJoin: https://meet.google.com/xyz-uvwx-yzq");
+    expect(invite!.videoUrl).toBe("https://meet.google.com/xyz-uvwx-yzq");
+    expect(invite!.organizerName).toBe("Team: Core");
+    expect(invite!.organizerEmail).toBe("core@example.com");
+  });
+
+  it("renders all-day invites on their exact calendar date without off-by-one shift or timed conflicts", async () => {
+    const allDayIcs = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:allday-invite@example.com",
+      "DTSTART;VALUE=DATE:20261224",
+      "DTEND;VALUE=DATE:20261225",
+      "SUMMARY:Winter Offsite",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    const invite = parseFirstIcsInvite(allDayIcs)!;
+    expect(invite.isAllDay).toBe(true);
+
+    const timedEventSameDay: CalendarEvent = {
+      id: "ev-timed-24",
+      calendar_id: "cal-work",
+      uid: "timed-24@example.com",
+      provider_event_id: null,
+      title: "Morning Sync",
+      description: "",
+      location: null,
+      video_url: null,
+      start_at: "2026-12-24T15:00:00Z",
+      end_at: "2026-12-24T16:00:00Z",
+      timezone: "UTC",
+      is_all_day: false,
+      rrule: null,
+      status: "confirmed",
+      self_rsvp: "accepted",
+      organizer_email: null,
+      organizer_name: null,
+      linked_thread_id: null,
+      is_timeblock: false,
+      attendees: [],
+      created_at: "2026-12-17T00:00:00Z",
+      updated_at: "2026-12-17T00:00:00Z",
+    };
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <ThreadInviteCard
+          invite={invite}
+          calendarEvents={[timedEventSameDay]}
+          onConfirmRsvp={vi.fn()}
+          onViewInCalendar={vi.fn()}
+        />,
+      );
+    });
+
+    expect(container.querySelector(".cal-date-tile-day")?.textContent).toBe("24");
+    expect(container.querySelector('[data-testid="invite-free-badge"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="invite-conflict-badge"]')).toBeNull();
+  });
+
+  it("resets unconfirmed RSVP state when switching ThreadInviteCard to another invite", async () => {
+    const inviteA = parseFirstIcsInvite(SAMPLE_ICS)!;
+    const inviteB = parseFirstIcsInvite(
+      SAMPLE_ICS.replace("bridge-invite-1@example.com", "bridge-invite-2@example.com").replace(
+        "Q4 Motion & Calendar Review",
+        "Design System Sync",
+      ),
+    )!;
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <ThreadInviteCard
+          invite={inviteA}
+          calendarEvents={[]}
+          onConfirmRsvp={vi.fn()}
+          onViewInCalendar={vi.fn()}
+        />,
+      );
+    });
+
+    const yesBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Yes",
+    )!;
+    await act(async () => {
+      yesBtn.click();
+    });
+    expect(container.querySelector('[data-testid="invite-confirm-rsvp-btn"]')).toBeTruthy();
+
+    await act(async () => {
+      root?.render(
+        <ThreadInviteCard
+          invite={inviteB}
+          calendarEvents={[]}
+          onConfirmRsvp={vi.fn()}
+          onViewInCalendar={vi.fn()}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="invite-confirm-rsvp-btn"]')).toBeNull();
+  });
+
+  it("syncs CalendarPeekRail peekDay when activeInvite changes and avoids self-conflict", async () => {
+    const inviteA = parseFirstIcsInvite(SAMPLE_ICS)!;
+    const inviteB = parseFirstIcsInvite(
+      [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VEVENT",
+        "UID:bridge-invite-later@example.com",
+        "DTSTART:20261221T160000Z",
+        "DTEND:20261221T170000Z",
+        "SUMMARY:Next Week Planning",
+        "END:VEVENT",
+        "END:VCALENDAR",
+      ].join("\r\n"),
+    )!;
+
+    const alreadySavedInviteB: CalendarEvent = {
+      id: "ev-saved-b",
+      calendar_id: "cal-work",
+      uid: inviteB.uid,
+      provider_event_id: null,
+      title: inviteB.title,
+      description: "",
+      location: null,
+      video_url: null,
+      start_at: inviteB.startAt.toISOString(),
+      end_at: inviteB.endAt.toISOString(),
+      timezone: "UTC",
+      is_all_day: false,
+      rrule: null,
+      status: "confirmed",
+      self_rsvp: "accepted",
+      organizer_email: null,
+      organizer_name: null,
+      linked_thread_id: null,
+      is_timeblock: false,
+      attendees: [],
+      created_at: "2026-12-17T00:00:00Z",
+      updated_at: "2026-12-17T00:00:00Z",
+    };
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarPeekRail
+          calendars={SAMPLE_CALENDARS}
+          events={[alreadySavedInviteB]}
+          activeInvite={inviteA}
+          onOpenCalendar={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+
+    await act(async () => {
+      root?.render(
+        <CalendarPeekRail
+          calendars={SAMPLE_CALENDARS}
+          events={[alreadySavedInviteB]}
+          activeInvite={inviteB}
+          onOpenCalendar={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+
+    const banner = container.querySelector('[data-testid="cal-peek-proposed-invite"]');
+    expect(banner).toBeTruthy();
+    expect(banner?.textContent).toContain("Next Week Planning");
+    expect(banner?.textContent).toContain("Free at this time");
+    expect(banner?.classList.contains("is-conflict")).toBe(false);
+  });
+
+  it("does not re-snap CalendarWorkspace back to initialFocusEventId on subsequent events refreshes", async () => {
+    const evA: CalendarEvent = {
+      id: "ev-a",
+      calendar_id: "cal-work",
+      uid: "ev-a@example.com",
+      provider_event_id: null,
+      title: "Event Alpha",
+      description: "",
+      location: null,
+      video_url: null,
+      start_at: new Date(2026, 11, 17, 10, 0, 0).toISOString(),
+      end_at: new Date(2026, 11, 17, 11, 0, 0).toISOString(),
+      timezone: "UTC",
+      is_all_day: false,
+      rrule: null,
+      status: "confirmed",
+      self_rsvp: "accepted",
+      organizer_email: null,
+      organizer_name: null,
+      linked_thread_id: null,
+      is_timeblock: false,
+      attendees: [],
+      created_at: "2026-12-17T00:00:00Z",
+      updated_at: "2026-12-17T00:00:00Z",
+    };
+    const evB: CalendarEvent = {
+      ...evA,
+      id: "ev-b",
+      uid: "ev-b@example.com",
+      title: "Event Beta",
+      start_at: new Date(2026, 11, 17, 13, 0, 0).toISOString(),
+      end_at: new Date(2026, 11, 17, 14, 0, 0).toISOString(),
+    };
+
+    const api: CalendarWorkspaceApi = {
+      createCalendar: vi.fn(),
+      updateCalendar: vi.fn(),
+      deleteCalendar: vi.fn(),
+      createEvent: vi.fn(),
+      updateEvent: vi.fn(),
+      deleteEvent: vi.fn(),
+      getPrivateNote: vi.fn().mockResolvedValue(null),
+      setPrivateNote: vi.fn(),
+      importIcs: vi.fn(),
+      exportIcs: vi.fn(),
+      openVideoUrl: vi.fn(),
+    };
+    const onConsumeInitialFocus = vi.fn();
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={[evA, evB]}
+          initialFocusEventId="ev-a"
+          onConsumeInitialFocus={onConsumeInitialFocus}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    expect(onConsumeInitialFocus).toHaveBeenCalledTimes(1);
+    const titleInput = () =>
+      container!.querySelector('input[aria-label="Event title"]') as HTMLInputElement;
+    expect(titleInput()?.value).toBe("Event Alpha");
+
+    // User clicks Event Beta
+    const betaChip = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Event Beta"),
+    )!;
+    await act(async () => {
+      betaChip.click();
+    });
+    expect(titleInput()?.value).toBe("Event Beta");
+
+    // Parent passes a fresh `events` array reference even if initialFocusEventId prop wasn't cleared yet
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={[{ ...evA }, { ...evB }]}
+          initialFocusEventId="ev-a"
+          onConsumeInitialFocus={onConsumeInitialFocus}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    // Selection must remain on Event Beta, NOT snap back to Event Alpha
+    expect(titleInput()?.value).toBe("Event Beta");
   });
 });

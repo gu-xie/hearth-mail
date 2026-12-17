@@ -28,6 +28,7 @@ import {
   buildMonthMatrix,
   calendarColorClass,
   eventOccursOnLocalDay,
+  eventStartLocalDay,
   findUpNextEvent,
   formatDayShortHeader,
   formatEventDuration,
@@ -88,6 +89,7 @@ export interface CalendarWorkspaceProps {
   activeSpaceId?: string | null;
   initialFocusEventId?: string | null;
   initialShareMode?: boolean;
+  onConsumeInitialFocus?: () => void;
   theme: "dark" | "light";
   dense?: boolean;
   api: CalendarWorkspaceApi;
@@ -115,6 +117,7 @@ export function CalendarWorkspace({
   activeSpaceId = null,
   initialFocusEventId = null,
   initialShareMode = false,
+  onConsumeInitialFocus,
   theme,
   dense = false,
   api,
@@ -247,18 +250,27 @@ export function CalendarWorkspace({
     };
   }, [selectedEvent?.id, selectedEvent?.title, api]);
 
+  const appliedFocusEventIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (initialFocusEventId) {
-      setSelectedEventId(initialFocusEventId);
-      setInspectorOpen(true);
-      const target = events.find((e) => e.id === initialFocusEventId);
-      if (target) {
-        const d = startOfLocalDay(new Date(target.start_at));
-        setAnchorDate(d);
-        setMiniMonthAnchor(d);
-      }
+    if (!initialFocusEventId) {
+      appliedFocusEventIdRef.current = null;
+      return;
     }
-  }, [initialFocusEventId, events]);
+    if (appliedFocusEventIdRef.current === initialFocusEventId) {
+      return;
+    }
+    setSelectedEventId(initialFocusEventId);
+    setInspectorOpen(true);
+    const target = events.find((e) => e.id === initialFocusEventId);
+    if (target) {
+      const d = eventStartLocalDay(target.start_at, target.is_all_day);
+      setAnchorDate(d);
+      setMiniMonthAnchor(d);
+      appliedFocusEventIdRef.current = initialFocusEventId;
+      onConsumeInitialFocus?.();
+    }
+  }, [initialFocusEventId, events, onConsumeInitialFocus]);
 
   useEffect(() => {
     if (initialShareMode) {
@@ -1715,7 +1727,9 @@ export function CalendarWorkspace({
                   )}
 
                   {onPrepMeeting &&
-                    (selectedEvent.attendees.length > 0 || selectedEvent.linked_thread_id) && (
+                    (selectedEvent.attendees.length > 0 ||
+                      Boolean(selectedEvent.organizer_email) ||
+                      Boolean(selectedEvent.linked_thread_id)) && (
                       <div>
                         <div className="cal-insp-section-head">
                           <span className="type-caps">Meeting Prep</span>

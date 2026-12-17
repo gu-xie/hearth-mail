@@ -22,6 +22,7 @@ export {
   buildMonthMatrix,
   calendarColorClass,
   eventOccursOnLocalDay,
+  eventStartLocalDay,
   findConflictingEvent,
   findUpNextEvent,
   formatDayShortHeader,

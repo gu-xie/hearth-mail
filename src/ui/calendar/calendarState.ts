@@ -60,6 +60,20 @@ export function formatUtcDateKey(iso: string): string {
 }
 
 /**
+ * Returns the local midnight `Date` representing an event's calendar day.
+ * All-day events use UTC Y/M/D so `YYYY-MM-DDT00:00:00Z` timestamps never shift
+ * backward by one day in UTC-negative timezones.
+ */
+export function eventStartLocalDay(startAt: Date | string, isAllDay: boolean): Date {
+  const d = typeof startAt === "string" ? new Date(startAt) : startAt;
+  if (Number.isNaN(d.getTime())) return startOfLocalDay(new Date());
+  if (isAllDay) {
+    return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0, 0);
+  }
+  return startOfLocalDay(d);
+}
+
+/**
  * Returns true if an all-day or timed event occurs on the given local calendar `day`.
  * All-day events compare UTC calendar dates (`[start, end)`) so RFC 5545 `VALUE=DATE`
  * imports never shift off by one day west of UTC.

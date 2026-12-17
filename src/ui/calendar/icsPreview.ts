@@ -30,16 +30,47 @@ function unfoldIcs(raw: string): string[] {
 }
 
 function unescapeIcsText(s: string): string {
-  return s
-    .replace(/\\n/gi, "\n")
-    .replace(/\\,/g, ",")
-    .replace(/\\;/g, ";")
-    .replace(/\\\\/g, "\\");
+  return s.replace(/\\([nN,;\\])/g, (_, ch: string) =>
+    ch === "n" || ch === "N" ? "\n" : ch,
+  );
+}
+
+/** Splits an RFC 5545 content line at the first `:` outside double quotes. */
+function splitIcsLine(line: string): [string, string] | null {
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === ":" && !inQuotes) {
+      if (i === 0) return null;
+      return [line.slice(0, i), line.slice(i + 1)];
+    }
+  }
+  return null;
+}
+
+/** Parses RFC 5545 positive `DURATION` values (e.g. `PT1H30M`, `P1D`, `P1W`) into ms. */
+function parseIcsDurationMs(val: string): number | null {
+  const trimmed = val.trim().toUpperCase();
+  const match = trimmed.match(
+    /^\+?P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/,
+  );
+  if (!match) return null;
+  const weeks = Number(match[1] ?? 0);
+  const days = Number(match[2] ?? 0);
+  const hours = Number(match[3] ?? 0);
+  const minutes = Number(match[4] ?? 0);
+  const seconds = Number(match[5] ?? 0);
+  const totalMs =
+    ((((weeks * 7 + days) * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+  return totalMs > 0 ? totalMs : null;
 }
 
 function parseIcsDate(val: string, headerUpper: string): { date: Date; allDay: boolean } | null {
   const trimmed = val.trim();
-  if (headerUpper.includes("VALUE=DATE") || /^\d{8}$/.test(trimmed)) {
+  const isValueDate = /(?:^|;)VALUE=DATE(?:;|$)/.test(headerUpper);
+  if (isValueDate || /^\d{8}$/.test(trimmed)) {
     const m = trimmed.match(/^(\d{4})(\d{2})(\d{2})$/);
     if (!m) return null;
     return {
@@ -94,18 +125,29 @@ export function parseFirstIcsInvite(raw: string): ExtractedThreadInvite | null {
   let explicitUrl: string | null = null;
   let startAt: Date | null = null;
   let endAt: Date | null = null;
+  let durationMs: number | null = null;
   let isAllDay = false;
   let organizerEmail: string | null = null;
   let organizerName: string | null = null;
   const attendees: CalendarAttendee[] = [];
+  let alarmDepth = 0;
 
   for (const line of lines) {
-    const colonIdx = line.indexOf(":");
-    if (colonIdx <= 0) continue;
-    const header = line.slice(0, colonIdx);
-    const value = line.slice(colonIdx + 1);
+    const split = splitIcsLine(line);
+    if (!split) continue;
+    const [header, value] = split;
     const headerUpper = header.toUpperCase();
     const prop = headerUpper.split(";")[0].trim();
+
+    if (prop === "BEGIN" && value.trim().toUpperCase() === "VALARM") {
+      alarmDepth += 1;
+      continue;
+    }
+    if (prop === "END" && value.trim().toUpperCase() === "VALARM") {
+      alarmDepth = Math.max(0, alarmDepth - 1);
+      continue;
+    }
+    if (alarmDepth > 0) continue;
 
     if (prop === "UID") {
       uid = value.trim();
@@ -128,15 +170,23 @@ export function parseFirstIcsInvite(raw: string): ExtractedThreadInvite | null {
     } else if (prop === "DTEND") {
       const parsed = parseIcsDate(value, headerUpper);
       if (parsed) endAt = parsed.date;
+    } else if (prop === "DURATION") {
+      const ms = parseIcsDurationMs(value);
+      if (ms !== null) durationMs = ms;
     } else if (prop === "ORGANIZER") {
       const email = value.trim().replace(/^mailto:/i, "").trim();
       if (email) organizerEmail = email;
-      const cn = header.match(/CN="?([^";:]+)"?/i)?.[1]?.trim();
+      const cn =
+        header.match(/CN="([^"]+)"/i)?.[1]?.trim() ??
+        header.match(/CN=([^;]+)/i)?.[1]?.trim();
       if (cn) organizerName = cn;
     } else if (prop === "ATTENDEE") {
       const email = value.trim().replace(/^mailto:/i, "").trim();
       if (email) {
-        const cn = header.match(/CN="?([^";:]+)"?/i)?.[1]?.trim() ?? null;
+        const cn =
+          header.match(/CN="([^"]+)"/i)?.[1]?.trim() ??
+          header.match(/CN=([^;]+)/i)?.[1]?.trim() ??
+          null;
         const partstat = headerUpper.match(/PARTSTAT=([A-Z-]+)/)?.[1] ?? "";
         const rsvp_status =
           partstat === "ACCEPTED"
@@ -161,7 +211,9 @@ export function parseFirstIcsInvite(raw: string): ExtractedThreadInvite | null {
   const finalEnd =
     endAt && endAt.getTime() > startAt.getTime()
       ? endAt
-      : new Date(startAt.getTime() + (isAllDay ? 86_400_000 : 45 * 60_000));
+      : durationMs !== null
+        ? new Date(startAt.getTime() + durationMs)
+        : new Date(startAt.getTime() + (isAllDay ? 86_400_000 : 45 * 60_000));
   const videoUrl =
     (explicitUrl && extractSafeHttpsVideoUrl(explicitUrl)) ||
     (location && extractSafeHttpsVideoUrl(location)) ||

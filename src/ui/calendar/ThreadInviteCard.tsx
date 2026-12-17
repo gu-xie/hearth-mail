@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CalendarEvent, CalendarRsvpStatus } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import {
+  eventStartLocalDay,
   findConflictingEvent,
   formatEventDuration,
   formatEventTimeRange,
@@ -29,22 +30,31 @@ export function ThreadInviteCard({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const conflict = useMemo(
-    () =>
-      findConflictingEvent(
-        calendarEvents,
-        invite.startAt,
-        invite.endAt,
-        existingEvent?.id,
-      ),
-    [calendarEvents, invite.startAt, invite.endAt, existingEvent?.id],
-  );
+  useEffect(() => {
+    setSelectedRsvp(null);
+    setSaving(false);
+    setError(null);
+  }, [invite.uid]);
+
+  const conflict = useMemo(() => {
+    if (invite.isAllDay) return null;
+    return findConflictingEvent(
+      calendarEvents,
+      invite.startAt,
+      invite.endAt,
+      existingEvent?.id,
+    );
+  }, [calendarEvents, invite.isAllDay, invite.startAt, invite.endAt, existingEvent?.id]);
 
   const activeRsvp = selectedRsvp ?? existingEvent?.self_rsvp ?? null;
-  const monthShort = invite.startAt
+  const displayDate = useMemo(
+    () => eventStartLocalDay(invite.startAt, invite.isAllDay),
+    [invite.startAt, invite.isAllDay],
+  );
+  const monthShort = displayDate
     .toLocaleDateString(undefined, { month: "short" })
     .toUpperCase();
-  const dayNum = invite.startAt.getDate();
+  const dayNum = displayDate.getDate();
 
   const handleConfirm = async () => {
     if (!selectedRsvp) return;
@@ -78,7 +88,7 @@ export function ThreadInviteCard({
         <div className="cal-invite-details">
           <div className="cal-invite-title">{invite.title}</div>
           <div className="cal-invite-meta tabular">
-            <span>{formatFullDateLabel(invite.startAt)}</span>
+            <span>{formatFullDateLabel(displayDate)}</span>
             <span>·</span>
             <span>
               {invite.isAllDay

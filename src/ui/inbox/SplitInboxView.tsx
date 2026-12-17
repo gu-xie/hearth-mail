@@ -2940,12 +2940,11 @@ export function SplitInboxView({
         id: "propose-calendar-times",
         label: "Propose Available Times (Share Times)",
         group: "Navigation",
-        hint: "S",
         keywords: "calendar share times availability propose slots",
         run: () => onSwitchToCalendar({ startShareMode: true }),
       });
     }
-    if (onTimeblockThread && selectedThread) {
+    if (onTimeblockThread && selectedThread && !isSpamThread(selectedThread)) {
       windows.push({
         id: "timeblock-selected-thread",
         label: "Timeblock Thread on Calendar",
@@ -3046,6 +3045,9 @@ export function SplitInboxView({
     nativeWindow,
     handlePopout,
     enableTauriEvents,
+    calendarPeekOpen,
+    onSwitchToCalendar,
+    onTimeblockThread,
   ]);
 
   const activeAccount = accounts.find((a) => a.id === state.accountId) ?? null;
@@ -4625,9 +4627,11 @@ export function SplitInboxView({
                 ? extractInviteFromMessages(activeFetchedThread.messages)
                 : null
             }
-            canTimeblockThread={Boolean(readerThread && onTimeblockThread)}
+            canTimeblockThread={Boolean(
+              readerThread && !isSpamThread(readerThread) && onTimeblockThread,
+            )}
             onTimeblockThread={
-              readerThread && onTimeblockThread
+              readerThread && !isSpamThread(readerThread) && onTimeblockThread
                 ? () => onTimeblockThread(readerThread)
                 : undefined
             }
