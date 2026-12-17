@@ -55,6 +55,8 @@ function getShortcutGroups(): ShortcutGroup[] {
       rows: [
         { label: "Archive", keys: ["E"] },
         { label: "Snooze", keys: ["B"] },
+        { label: "Timeblock on Calendar", keys: ["T"] },
+        { label: "Toggle Calendar Peek", keys: ["P"] },
         { label: "Trash", keys: ["Delete", "D"] },
         { label: "Move to category", keys: ["V"] },
         { label: "Star / unstar", keys: ["S"] },
