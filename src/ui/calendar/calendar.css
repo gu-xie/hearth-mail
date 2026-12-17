@@ -375,17 +375,19 @@
 }
 
 .cal-gutter-head {
+  width: calc(var(--cal-tz-count, 1) * var(--cal-tz-col-width));
   flex-shrink: 0;
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
-  gap: var(--space-1);
-  padding: 0 var(--space-1-5) var(--space-1-5) 0;
+  padding: 0 0 var(--space-1-5) 0;
   border-right: var(--hairline) solid var(--border-hairline);
 }
 
 .cal-tz-tag {
   width: var(--cal-tz-col-width);
+  padding-right: var(--space-1-5);
+  box-sizing: border-box;
   text-align: right;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -454,11 +456,12 @@
 }
 
 .cal-allday-gutter {
+  width: calc(var(--cal-tz-count, 1) * var(--cal-tz-col-width));
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding-right: var(--space-2);
+  padding-right: var(--space-1-5);
   border-right: var(--hairline) solid var(--border-hairline);
   font-size: var(--text-xs);
   color: var(--text-faint);
@@ -515,6 +518,7 @@
 }
 
 .cal-time-gutter {
+  width: calc(var(--cal-tz-count, 1) * var(--cal-tz-col-width));
   flex-shrink: 0;
   display: flex;
   border-right: var(--hairline) solid var(--border-hairline);
@@ -619,7 +623,7 @@
 
 .cal-now-time-pill {
   position: absolute;
-  left: calc(var(--space-12) * -1);
+  right: var(--space-1);
   transform: translateY(-50%);
   padding: 0 var(--space-1);
   border-radius: var(--radius-xs);
@@ -628,6 +632,7 @@
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: 650;
+  z-index: 14;
 }
 
 /* Event Cards */

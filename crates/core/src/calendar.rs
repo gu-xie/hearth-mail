@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::db::Database;
@@ -129,6 +129,16 @@ pub struct CreateCalendarRequest {
     pub is_local_only: bool,
 }
 
+fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateCalendarRequest {
     pub id: String,
@@ -136,7 +146,7 @@ pub struct UpdateCalendarRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub color_preset: Option<SpaceColorPreset>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub space_id: Option<Option<String>>,
     #[serde(default)]
     pub is_visible: Option<bool>,
@@ -245,9 +255,9 @@ pub struct UpdateCalendarEventRequest {
     pub title: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub location: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub video_url: Option<Option<String>>,
     #[serde(default)]
     pub start_at: Option<DateTime<Utc>>,
@@ -257,13 +267,13 @@ pub struct UpdateCalendarEventRequest {
     pub timezone: Option<String>,
     #[serde(default)]
     pub is_all_day: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub rrule: Option<Option<String>>,
     #[serde(default)]
     pub status: Option<EventStatus>,
     #[serde(default)]
     pub self_rsvp: Option<RsvpStatus>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub linked_thread_id: Option<Option<String>>,
     #[serde(default)]
     pub is_timeblock: Option<bool>,
@@ -362,13 +372,19 @@ fn load_attendees_for_events(
     if event_ids.is_empty() {
         return Ok(map);
     }
-    let mut stmt = conn.prepare(
+    let placeholders = vec!["?"; event_ids.len()].join(", ");
+    let sql = format!(
         "SELECT id, event_id, email, display_name, rsvp_status, is_optional, is_organizer
          FROM calendar_event_attendees
-         ORDER BY is_organizer DESC, email ASC",
-    )?;
-    let id_set: std::collections::HashSet<&str> = event_ids.iter().map(|s| s.as_str()).collect();
-    let rows = stmt.query_map([], |row| {
+         WHERE event_id IN ({placeholders})
+         ORDER BY is_organizer DESC, email ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let params_refs: Vec<&dyn rusqlite::ToSql> = event_ids
+        .iter()
+        .map(|s| s as &dyn rusqlite::ToSql)
+        .collect();
+    let rows = stmt.query_map(params_refs.as_slice(), |row| {
         let rsvp_raw: String = row.get(4)?;
         Ok(CalendarAttendee {
             id: row.get(0)?,
@@ -382,9 +398,7 @@ fn load_attendees_for_events(
     })?;
     for att in rows {
         let att = att?;
-        if id_set.contains(att.event_id.as_str()) {
-            map.entry(att.event_id.clone()).or_default().push(att);
-        }
+        map.entry(att.event_id.clone()).or_default().push(att);
     }
     Ok(map)
 }
@@ -557,6 +571,11 @@ impl Database {
                             "Calendar name cannot be empty.".to_string(),
                         ));
                     }
+                    if trimmed.chars().count() > 48 {
+                        return Err(HearthError::Config(
+                            "Calendar name must be 48 characters or fewer.".to_string(),
+                        ));
+                    }
                     trimmed.to_string()
                 }
                 None => existing.name,
@@ -625,55 +644,50 @@ impl Database {
         req: &ListCalendarEventsRequest,
     ) -> Result<Vec<CalendarEvent>> {
         self.with_connection(|conn| {
-            let mut stmt = conn.prepare(
+            let mut sql = String::from(
                 "SELECT e.id, e.calendar_id, e.uid, e.provider_event_id, e.title, e.description,
                         e.location, e.video_url, e.start_at, e.end_at, e.timezone, e.is_all_day,
                         e.rrule, e.status, e.self_rsvp, e.organizer_email, e.organizer_name,
-                        e.linked_thread_id, e.is_timeblock, e.created_at, e.updated_at,
-                        c.is_visible, c.space_id
+                        e.linked_thread_id, e.is_timeblock, e.created_at, e.updated_at
                  FROM calendar_events e
                  INNER JOIN calendars c ON c.id = e.calendar_id
-                 ORDER BY e.start_at ASC, e.id ASC",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                let ev = row_to_event_without_attendees(row)?;
-                let cal_visible = row.get::<_, i64>(21)? != 0;
-                let cal_space_id: Option<String> = row.get(22)?;
-                Ok((ev, cal_visible, cal_space_id))
-            })?;
+                 WHERE 1=1",
+            );
+            let mut bound: Vec<String> = Vec::new();
+            if !req.include_hidden {
+                sql.push_str(" AND c.is_visible = 1");
+            }
+            if let Some(ref space_id) = req.space_id {
+                sql.push_str(" AND c.space_id = ?");
+                bound.push(space_id.clone());
+            }
+            if let Some(range_start) = req.range_start {
+                sql.push_str(" AND e.end_at > ?");
+                bound.push(range_start.to_rfc3339());
+            }
+            if let Some(range_end) = req.range_end {
+                sql.push_str(" AND e.start_at < ?");
+                bound.push(range_end.to_rfc3339());
+            }
+            if let Some(ref ids) = req.calendar_ids {
+                if ids.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let placeholders = vec!["?"; ids.len()].join(", ");
+                sql.push_str(&format!(" AND e.calendar_id IN ({placeholders})"));
+                bound.extend(ids.iter().cloned());
+            }
+            sql.push_str(" ORDER BY e.start_at ASC, e.id ASC");
 
-            let cal_filter: Option<std::collections::HashSet<&str>> = req
-                .calendar_ids
-                .as_ref()
-                .map(|ids| ids.iter().map(|s| s.as_str()).collect());
-
+            let mut stmt = conn.prepare(&sql)?;
+            let params_refs: Vec<&dyn rusqlite::ToSql> = bound
+                .iter()
+                .map(|s| s as &dyn rusqlite::ToSql)
+                .collect();
+            let rows = stmt.query_map(params_refs.as_slice(), row_to_event_without_attendees)?;
             let mut filtered = Vec::new();
-            for item in rows {
-                let (ev, cal_visible, cal_space_id) = item?;
-                if !req.include_hidden && !cal_visible {
-                    continue;
-                }
-                if let Some(ref set) = cal_filter {
-                    if !set.contains(ev.calendar_id.as_str()) {
-                        continue;
-                    }
-                }
-                if let Some(ref target_space) = req.space_id {
-                    if cal_space_id.as_deref() != Some(target_space.as_str()) {
-                        continue;
-                    }
-                }
-                if let Some(range_start) = req.range_start {
-                    if ev.end_at <= range_start {
-                        continue;
-                    }
-                }
-                if let Some(range_end) = req.range_end {
-                    if ev.start_at >= range_end {
-                        continue;
-                    }
-                }
-                filtered.push(ev);
+            for row in rows {
+                filtered.push(row?);
             }
 
             let event_ids: Vec<String> = filtered.iter().map(|e| e.id.clone()).collect();
@@ -747,7 +761,8 @@ impl Database {
         };
 
         self.with_connection(|conn| {
-            conn.execute(
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
                 "INSERT INTO calendar_events (
                     id, calendar_id, uid, provider_event_id, title, description, location,
                     video_url, start_at, end_at, timezone, is_all_day, rrule, status,
@@ -780,7 +795,8 @@ impl Database {
                     now,
                 ],
             )?;
-            replace_event_attendees(conn, &id, &req.attendees)?;
+            replace_event_attendees(&tx, &id, &req.attendees)?;
+            tx.commit()?;
             Ok(())
         })?;
 
@@ -849,7 +865,8 @@ impl Database {
         let now = Utc::now().to_rfc3339();
 
         self.with_connection(|conn| {
-            conn.execute(
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
                 "UPDATE calendar_events
                  SET calendar_id = ?1, title = ?2, description = ?3, location = ?4,
                      video_url = ?5, start_at = ?6, end_at = ?7, timezone = ?8,
@@ -876,8 +893,9 @@ impl Database {
                 ],
             )?;
             if let Some(ref atts) = req.attendees {
-                replace_event_attendees(conn, &req.id, atts)?;
+                replace_event_attendees(&tx, &req.id, atts)?;
             }
+            tx.commit()?;
             Ok(())
         })?;
 
@@ -1158,5 +1176,17 @@ SUMMARY:Initial Title\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         assert_eq!(second.imported.len(), 1);
         assert_eq!(second.updated_count, 1);
         assert_eq!(second.imported[0].title, "Updated Title");
+    }
+
+    #[test]
+    fn double_option_update_distinguishes_omitted_vs_explicit_null() {
+        let omitted: UpdateCalendarEventRequest =
+            serde_json::from_str(r#"{"id":"ev-1","title":"Keep location"}"#).unwrap();
+        assert_eq!(omitted.location, None);
+
+        let cleared: UpdateCalendarEventRequest =
+            serde_json::from_str(r#"{"id":"ev-1","location":null,"video_url":null}"#).unwrap();
+        assert_eq!(cleared.location, Some(None));
+        assert_eq!(cleared.video_url, Some(None));
     }
 }

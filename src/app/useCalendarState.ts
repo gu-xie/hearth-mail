@@ -35,6 +35,12 @@ export function useCalendarState({
   );
   const demoNotesRef = useRef(new Map<string, PrivateEventNote>());
   const demoSeqRef = useRef(0);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const refreshCalendars = useCallback(async () => {
     if (!tauri || showDemoData || storageStatus.status !== "ready") return;
@@ -218,8 +224,12 @@ export function useCalendarState({
       exportIcs: async () =>
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Hearth Mail//Hearth Calendar//EN\r\nEND:VCALENDAR\r\n",
       openVideoUrl: async (url) => {
-        if (url.startsWith("https://")) {
-          window.open(url, "_blank", "noopener,noreferrer");
+        try {
+          const parsed = new URL(url);
+          if (parsed.protocol !== "https:") return;
+          window.open(parsed.toString(), "_blank", "noopener,noreferrer");
+        } catch {
+          // Reject malformed URLs
         }
       },
     }),
@@ -245,7 +255,15 @@ export function useCalendarState({
         return res.imported;
       },
       exportIcs: (calendarId) => hearthApi.exportCalendarIcs(calendarId),
-      openVideoUrl: (url) => hearthApi.openEmailLink(url),
+      openVideoUrl: async (url) => {
+        try {
+          const parsed = new URL(url);
+          if (parsed.protocol !== "https:") return;
+          await hearthApi.openEmailLink(parsed.toString());
+        } catch {
+          // Reject malformed or non-HTTPS URLs
+        }
+      },
     }),
     [],
   );
@@ -253,8 +271,8 @@ export function useCalendarState({
   const shownCalendars = showDemoData ? demoCalendars : calendars;
   const shownEvents = showDemoData ? demoEvents : events;
   const upNext = useMemo(
-    () => findUpNextEvent(shownEvents, Date.now()),
-    [shownEvents],
+    () => findUpNextEvent(shownEvents, nowMs),
+    [shownEvents, nowMs],
   );
   const calendarUpNextLabel = upNext
     ? upNext.isLive

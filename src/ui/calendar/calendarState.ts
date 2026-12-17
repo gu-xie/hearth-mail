@@ -6,14 +6,77 @@ export interface SecondaryTimezoneOption {
   id: string;
   label: string;
   shortLabel: string;
-  offsetDeltaHours: number;
+  iana: string;
 }
 
 export const DEFAULT_SECONDARY_TIMEZONES: SecondaryTimezoneOption[] = [
-  { id: "pt", label: "San Francisco (PT)", shortLabel: "PT", offsetDeltaHours: -2 },
-  { id: "et", label: "New York (ET)", shortLabel: "ET", offsetDeltaHours: 1 },
-  { id: "lon", label: "London (GMT)", shortLabel: "LON", offsetDeltaHours: 6 },
+  { id: "pt", label: "San Francisco (PT)", shortLabel: "PT", iana: "America/Los_Angeles" },
+  { id: "et", label: "New York (ET)", shortLabel: "ET", iana: "America/New_York" },
+  { id: "lon", label: "London (GMT)", shortLabel: "LON", iana: "Europe/London" },
 ];
+
+/**
+ * Computes the live hour delta between an IANA timezone and the user's local timezone
+ * at `referenceDate` using `Intl.DateTimeFormat` (works accurately in any locale/DST).
+ */
+export function getTimezoneDeltaHours(ianaZone: string, referenceDate: Date = new Date()): number {
+  try {
+    const asUtcParts = (tz?: string) => {
+      const fmt = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
+      const parts = Object.fromEntries(fmt.formatToParts(referenceDate).map((p) => [p.type, p.value]));
+      const h = Number(parts.hour) % 24;
+      return Date.UTC(
+        Number(parts.year),
+        Number(parts.month) - 1,
+        Number(parts.day),
+        h,
+        Number(parts.minute),
+      );
+    };
+    const targetMs = asUtcParts(ianaZone);
+    const localMs = asUtcParts(undefined);
+    return Math.round(((targetMs - localMs) / 3_600_000) * 2) / 2;
+  } catch {
+    return 0;
+  }
+}
+
+/** Formats an ISO timestamp's UTC YYYY-MM-DD key for timezone-independent all-day events. */
+export function formatUtcDateKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Returns true if an all-day or timed event occurs on the given local calendar `day`.
+ * All-day events compare UTC calendar dates (`[start, end)`) so RFC 5545 `VALUE=DATE`
+ * imports never shift off by one day west of UTC.
+ */
+export function eventOccursOnLocalDay(ev: CalendarEvent, day: Date): boolean {
+  if (ev.is_all_day) {
+    const dayKey = formatLocalDateKey(day);
+    const startKey = formatUtcDateKey(ev.start_at);
+    const endKey = formatUtcDateKey(ev.end_at);
+    if (!startKey) return false;
+    if (endKey && endKey > startKey) {
+      return dayKey >= startKey && dayKey < endKey;
+    }
+    return dayKey === startKey;
+  }
+  return isSameLocalDay(new Date(ev.start_at), day);
+}
 
 export interface ShareTimeSlot {
   id: string;

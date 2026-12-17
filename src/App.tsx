@@ -1465,6 +1465,7 @@ function MainApp() {
     (emails: string[], subject: string) => {
       const accountId = shownAccounts[0]?.id ?? "";
       const id = newComposeId(accountId);
+      setView("inbox");
       setComposeAccountId(accountId || null);
       setComposeDraftId(id);
       setComposePrefill({
@@ -1484,6 +1485,7 @@ function MainApp() {
     (formattedText: string) => {
       const accountId = shownAccounts[0]?.id ?? "";
       const id = newComposeId(accountId);
+      setView("inbox");
       setComposeAccountId(accountId || null);
       setComposeDraftId(id);
       setComposePrefill({

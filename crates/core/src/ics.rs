@@ -101,7 +101,7 @@ pub fn extract_video_url(text: &str) -> Option<String> {
 
     let lower = text.to_ascii_lowercase();
     for host in KNOWN_HOSTS {
-        if let Some(pos) = lower.find(host) {
+        for (pos, _) in lower.match_indices(host) {
             let prefix = &text[..pos];
             let start = if prefix.to_ascii_lowercase().ends_with("https://") {
                 pos - "https://".len()
@@ -429,6 +429,26 @@ pub fn parse_ics_events(raw: &str) -> Vec<ParsedIcsEvent> {
     out
 }
 
+/// Strips CR/LF and ASCII control characters from single-line ICS property values.
+fn sanitize_ics_line_value(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n') && !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Sanitizes an ICS parameter value (e.g. `CN="..."`) preventing CRLF and parameter injection.
+fn sanitize_ics_param(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '"' | ';' | ':') && !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 /// Serializes calendar events to an RFC 5545 `.ics` document.
 /// Strictly omits any local-only private notes.
 pub fn export_events_to_ics(calendar_name: &str, events: &[CalendarEvent]) -> String {
@@ -442,7 +462,7 @@ pub fn export_events_to_ics(calendar_name: &str, events: &[CalendarEvent]) -> St
 
     for ev in events {
         lines.push("BEGIN:VEVENT".to_string());
-        lines.push(format!("UID:{}", ev.uid));
+        lines.push(format!("UID:{}", sanitize_ics_line_value(&ev.uid)));
         lines.push(format!(
             "DTSTAMP:{}",
             ev.updated_at.format("%Y%m%dT%H%M%SZ")
@@ -464,13 +484,15 @@ pub fn export_events_to_ics(calendar_name: &str, events: &[CalendarEvent]) -> St
             }
         }
         if let Some(url) = &ev.video_url {
-            if url.starts_with("https://") {
-                lines.push(format!("URL:{url}"));
+            let safe_url = sanitize_ics_line_value(url);
+            if safe_url.starts_with("https://") {
+                lines.push(format!("URL:{safe_url}"));
             }
         }
         if let Some(rrule) = &ev.rrule {
-            if !rrule.trim().is_empty() {
-                lines.push(format!("RRULE:{}", rrule.trim()));
+            let safe_rrule = sanitize_ics_line_value(rrule);
+            if !safe_rrule.is_empty() {
+                lines.push(format!("RRULE:{safe_rrule}"));
             }
         }
         let status_str = match ev.status {
@@ -480,16 +502,23 @@ pub fn export_events_to_ics(calendar_name: &str, events: &[CalendarEvent]) -> St
         };
         lines.push(format!("STATUS:{status_str}"));
         if let Some(org_email) = &ev.organizer_email {
-            if let Some(org_name) = &ev.organizer_name {
-                lines.push(format!(
-                    "ORGANIZER;CN=\"{}\":mailto:{org_email}",
-                    org_name.replace('"', "")
-                ));
-            } else {
-                lines.push(format!("ORGANIZER:mailto:{org_email}"));
+            let safe_email = sanitize_ics_line_value(org_email);
+            if !safe_email.is_empty() {
+                if let Some(org_name) = &ev.organizer_name {
+                    let safe_name = sanitize_ics_param(org_name);
+                    lines.push(format!(
+                        "ORGANIZER;CN=\"{safe_name}\":mailto:{safe_email}"
+                    ));
+                } else {
+                    lines.push(format!("ORGANIZER:mailto:{safe_email}"));
+                }
             }
         }
         for att in &ev.attendees {
+            let safe_email = sanitize_ics_line_value(&att.email);
+            if safe_email.is_empty() {
+                continue;
+            }
             let partstat = match att.rsvp_status {
                 RsvpStatus::Accepted => "ACCEPTED",
                 RsvpStatus::Tentative => "TENTATIVE",
@@ -502,15 +531,13 @@ pub fn export_events_to_ics(calendar_name: &str, events: &[CalendarEvent]) -> St
                 "REQ-PARTICIPANT"
             };
             if let Some(name) = &att.display_name {
+                let safe_name = sanitize_ics_param(name);
                 lines.push(format!(
-                    "ATTENDEE;CN=\"{}\";ROLE={role};PARTSTAT={partstat}:mailto:{}",
-                    name.replace('"', ""),
-                    att.email
+                    "ATTENDEE;CN=\"{safe_name}\";ROLE={role};PARTSTAT={partstat}:mailto:{safe_email}"
                 ));
             } else {
                 lines.push(format!(
-                    "ATTENDEE;ROLE={role};PARTSTAT={partstat}:mailto:{}",
-                    att.email
+                    "ATTENDEE;ROLE={role};PARTSTAT={partstat}:mailto:{safe_email}"
                 ));
             }
         }
@@ -624,5 +651,43 @@ END:VCALENDAR\n";
             reparsed[0].video_url.as_deref(),
             Some("https://meet.google.com/xyz-uvwx-yz")
         );
+    }
+
+    #[test]
+    fn extracts_second_https_video_url_and_strips_crlf_on_export() {
+        assert_eq!(
+            extract_video_url("See meet.google.com/foo or https://meet.google.com/real-call-id"),
+            Some("https://meet.google.com/real-call-id".to_string())
+        );
+
+        let now = Utc::now();
+        let ev = CalendarEvent {
+            id: "ev-crlf".to_string(),
+            calendar_id: "cal-1".to_string(),
+            uid: "safe\r\nSUMMARY:Injected".to_string(),
+            provider_event_id: None,
+            title: "Clean".to_string(),
+            description: String::new(),
+            location: None,
+            video_url: Some("https://meet.google.com/ok\r\nX-EVIL:1".to_string()),
+            start_at: now,
+            end_at: now + Duration::minutes(30),
+            timezone: "UTC".to_string(),
+            is_all_day: false,
+            rrule: None,
+            status: EventStatus::Confirmed,
+            self_rsvp: RsvpStatus::Accepted,
+            organizer_email: Some("org@example.com\r\nX-BAD:1".to_string()),
+            organizer_name: Some("Maya;evil:\r\nLin".to_string()),
+            linked_thread_id: None,
+            is_timeblock: false,
+            attendees: vec![],
+            created_at: now,
+            updated_at: now,
+        };
+        let ics = export_events_to_ics("Test", &[ev]);
+        assert!(!ics.contains("\r\nX-EVIL:"));
+        assert!(!ics.contains("\r\nX-BAD:"));
+        assert!(!ics.contains("\r\nSUMMARY:Injected"));
     }
 }

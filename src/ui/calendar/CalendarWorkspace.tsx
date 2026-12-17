@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type {
   Calendar,
   CalendarEvent,
@@ -14,7 +14,7 @@ import type {
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { formatShortcut } from "../shared/platform";
+import { formatShortcut, isWindows, staysOnDeviceLabel } from "../shared/platform";
 import { WindowControls, isWindowsCustomChromeActive } from "../shared/WindowControls";
 import {
   startWindowDragOnMouseDown,
@@ -27,6 +27,7 @@ import {
   addDays,
   buildMonthMatrix,
   calendarColorClass,
+  eventOccursOnLocalDay,
   findUpNextEvent,
   formatDayShortHeader,
   formatEventDuration,
@@ -36,9 +37,11 @@ import {
   formatLocalDateKey,
   formatMonthHeading,
   formatSharedSlotsText,
+  formatUtcDateKey,
   getIsoWeekNumber,
   getLocalTimezoneIana,
   getLocalTimezoneShort,
+  getTimezoneDeltaHours,
   getVisibleDays,
   isSameLocalDay,
   layoutDayEvents,
@@ -152,10 +155,18 @@ export function CalendarWorkspace({
   const icsInputRef = useRef<HTMLInputElement | null>(null);
 
   const hasWindowsChrome = showWindowControls && isWindowsCustomChromeActive();
+  const win = isWindows();
+  const devicePrivacyCopy = staysOnDeviceLabel();
   const localTzShort = useMemo(() => getLocalTimezoneShort(), []);
   const localTzIana = useMemo(() => getLocalTimezoneIana(), []);
-  const today = useMemo(() => startOfLocalDay(new Date()), []);
-  const now = useMemo(() => new Date(), []);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const now = useMemo(() => new Date(nowMs), [nowMs]);
+  const today = useMemo(() => startOfLocalDay(now), [now]);
+  const pendingGChordRef = useRef<number | null>(null);
 
   const showToast = useCallback(
     (message: string, undoAction?: CalendarUndoAction) => {
@@ -233,7 +244,11 @@ export function CalendarWorkspace({
   const busyDateKeys = useMemo(() => {
     const set = new Set<string>();
     for (const ev of visibleEvents) {
-      set.add(formatLocalDateKey(new Date(ev.start_at)));
+      set.add(
+        ev.is_all_day
+          ? formatUtcDateKey(ev.start_at)
+          : formatLocalDateKey(new Date(ev.start_at)),
+      );
     }
     return set;
   }, [visibleEvents]);
@@ -249,8 +264,22 @@ export function CalendarWorkspace({
   );
 
   const activeSecondaryTzs = useMemo(
-    () => DEFAULT_SECONDARY_TIMEZONES.filter((tz) => enabledSecondaryTzIds.includes(tz.id)),
-    [enabledSecondaryTzIds],
+    () =>
+      DEFAULT_SECONDARY_TIMEZONES.filter((tz) => enabledSecondaryTzIds.includes(tz.id)).map(
+        (tz) => ({
+          ...tz,
+          offsetDeltaHours: getTimezoneDeltaHours(tz.iana, anchorDate),
+        }),
+      ),
+    [enabledSecondaryTzIds, anchorDate],
+  );
+  const allSecondaryTzsWithDelta = useMemo(
+    () =>
+      DEFAULT_SECONDARY_TIMEZONES.map((tz) => ({
+        ...tz,
+        offsetDeltaHours: getTimezoneDeltaHours(tz.iana, anchorDate),
+      })),
+    [anchorDate],
   );
 
   const hourHeightPx = dense ? 42 : 54;
@@ -288,71 +317,117 @@ export function CalendarWorkspace({
     window.setTimeout(() => quickAddInputRef.current?.focus(), 0);
   }, []);
 
+  const formatErrorMessage = useCallback((err: unknown, fallback: string) => {
+    if (err instanceof Error && err.message.trim()) return err.message;
+    if (typeof err === "string" && err.trim()) return err;
+    return fallback;
+  }, []);
+
   const handleCommitQuickAdd = useCallback(async () => {
     if (!quickAddInput.trim()) return;
-    const p = parsedQuickAdd;
-    const created = await api.createEvent({
-      calendar_id: p.calendarId,
-      title: p.title,
-      location: p.location,
-      start_at: p.startAt.toISOString(),
-      end_at: p.endAt.toISOString(),
-      timezone: localTzIana,
-      is_all_day: false,
-      self_rsvp: "accepted",
-    });
-    setQuickAddOpen(false);
-    setQuickAddInput("");
-    setSelectedEventId(created.id);
-    setInspectorOpen(true);
-    onEventsChanged?.();
-    showToast(`Created "${created.title}"`, {
-      message: `Created "${created.title}"`,
-      undo: async () => {
-        await api.deleteEvent(created.id);
-        onEventsChanged?.();
-      },
-    });
-  }, [quickAddInput, parsedQuickAdd, api, localTzIana, onEventsChanged, showToast]);
+    try {
+      const p = parsedQuickAdd;
+      const created = await api.createEvent({
+        calendar_id: p.calendarId,
+        title: p.title,
+        location: p.location,
+        start_at: p.startAt.toISOString(),
+        end_at: p.endAt.toISOString(),
+        timezone: localTzIana,
+        is_all_day: false,
+        self_rsvp: "accepted",
+      });
+      setQuickAddOpen(false);
+      setQuickAddInput("");
+      setSelectedEventId(created.id);
+      setInspectorOpen(true);
+      onEventsChanged?.();
+      showToast(`Created "${created.title}"`, {
+        message: `Created "${created.title}"`,
+        undo: async () => {
+          try {
+            await api.deleteEvent(created.id);
+            onEventsChanged?.();
+          } catch (err) {
+            showToast(formatErrorMessage(err, "Could not undo event creation."));
+          }
+        },
+      });
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not create event."));
+    }
+  }, [
+    quickAddInput,
+    parsedQuickAdd,
+    api,
+    localTzIana,
+    onEventsChanged,
+    showToast,
+    formatErrorMessage,
+  ]);
 
   const handleToggleCalendarVisible = useCallback(
     async (cal: Calendar) => {
-      await api.updateCalendar({ id: cal.id, is_visible: !cal.is_visible });
-      onCalendarsChanged?.();
+      try {
+        await api.updateCalendar({ id: cal.id, is_visible: !cal.is_visible });
+        onCalendarsChanged?.();
+      } catch (err) {
+        showToast(formatErrorMessage(err, "Could not update calendar visibility."));
+      }
     },
-    [api, onCalendarsChanged],
+    [api, onCalendarsChanged, showToast, formatErrorMessage],
   );
 
   const handleCreateCalendar = useCallback(async () => {
     const trimmed = newCalName.trim();
     if (!trimmed) return;
-    await api.createCalendar({
-      name: trimmed,
-      color_preset: newCalColor,
-      space_id: activeSpaceId && activeSpaceId !== "all" ? activeSpaceId : null,
-      is_local_only: true,
-    });
-    setNewCalName("");
-    setNewCalOpen(false);
-    onCalendarsChanged?.();
-    showToast(`Created local calendar "${trimmed}"`);
-  }, [newCalName, newCalColor, activeSpaceId, api, onCalendarsChanged, showToast]);
+    try {
+      await api.createCalendar({
+        name: trimmed,
+        color_preset: newCalColor,
+        space_id: activeSpaceId && activeSpaceId !== "all" ? activeSpaceId : null,
+        is_local_only: true,
+      });
+      setNewCalName("");
+      setNewCalOpen(false);
+      onCalendarsChanged?.();
+      showToast(`Created local calendar "${trimmed}"`);
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not create calendar."));
+    }
+  }, [
+    newCalName,
+    newCalColor,
+    activeSpaceId,
+    api,
+    onCalendarsChanged,
+    showToast,
+    formatErrorMessage,
+  ]);
 
   const handleSaveTitle = useCallback(async () => {
     if (!selectedEvent) return;
     const trimmed = editingTitle.trim();
     if (!trimmed || trimmed === selectedEvent.title) return;
     const prevTitle = selectedEvent.title;
-    await api.updateEvent({ id: selectedEvent.id, title: trimmed });
-    onEventsChanged?.();
-    showToast(`Renamed to "${trimmed}"`, {
-      message: "Rename undone",
-      undo: async () => {
-        await api.updateEvent({ id: selectedEvent.id, title: prevTitle });
-        onEventsChanged?.();
-      },
-    });
-  }, [selectedEvent, editingTitle, api, onEventsChanged, showToast]);
+    try {
+      await api.updateEvent({ id: selectedEvent.id, title: trimmed });
+      onEventsChanged?.();
+      showToast(`Renamed to "${trimmed}"`, {
+        message: "Rename undone",
+        undo: async () => {
+          try {
+            await api.updateEvent({ id: selectedEvent.id, title: prevTitle });
+            onEventsChanged?.();
+          } catch (err) {
+            showToast(formatErrorMessage(err, "Could not undo rename."));
+          }
+        },
+      });
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not rename event."));
+    }
+  }, [selectedEvent, editingTitle, api, onEventsChanged, showToast, formatErrorMessage]);
 
   const handleShiftSelectedEvent = useCallback(
     async (deltaMinutes: number) => {
@@ -361,71 +436,99 @@ export function CalendarWorkspace({
       const prevEnd = selectedEvent.end_at;
       const nextStart = new Date(new Date(prevStart).getTime() + deltaMinutes * 60_000).toISOString();
       const nextEnd = new Date(new Date(prevEnd).getTime() + deltaMinutes * 60_000).toISOString();
-      await api.updateEvent({ id: selectedEvent.id, start_at: nextStart, end_at: nextEnd });
-      onEventsChanged?.();
-      showToast(`Moved "${selectedEvent.title}"`, {
-        message: "Move undone",
-        undo: async () => {
-          await api.updateEvent({ id: selectedEvent.id, start_at: prevStart, end_at: prevEnd });
-          onEventsChanged?.();
-        },
-      });
+      try {
+        await api.updateEvent({ id: selectedEvent.id, start_at: nextStart, end_at: nextEnd });
+        onEventsChanged?.();
+        showToast(`Moved "${selectedEvent.title}"`, {
+          message: "Move undone",
+          undo: async () => {
+            try {
+              await api.updateEvent({ id: selectedEvent.id, start_at: prevStart, end_at: prevEnd });
+              onEventsChanged?.();
+            } catch (err) {
+              showToast(formatErrorMessage(err, "Could not undo move."));
+            }
+          },
+        });
+      } catch (err) {
+        showToast(formatErrorMessage(err, "Could not move event."));
+      }
     },
-    [selectedEvent, api, onEventsChanged, showToast],
+    [selectedEvent, api, onEventsChanged, showToast, formatErrorMessage],
   );
 
   const handleDeleteSelectedEvent = useCallback(async () => {
     if (!selectedEvent) return;
     const snapshot = selectedEvent;
-    await api.deleteEvent(snapshot.id);
-    setSelectedEventId(null);
-    onEventsChanged?.();
-    showToast(`Deleted "${snapshot.title}"`, {
-      message: `Restored "${snapshot.title}"`,
-      undo: async () => {
-        const recreated = await api.createEvent({
-          calendar_id: snapshot.calendar_id,
-          title: snapshot.title,
-          description: snapshot.description,
-          location: snapshot.location,
-          video_url: snapshot.video_url,
-          start_at: snapshot.start_at,
-          end_at: snapshot.end_at,
-          timezone: snapshot.timezone,
-          is_all_day: snapshot.is_all_day,
-          rrule: snapshot.rrule,
-          status: snapshot.status,
-          self_rsvp: snapshot.self_rsvp,
-          organizer_email: snapshot.organizer_email,
-          organizer_name: snapshot.organizer_name,
-          linked_thread_id: snapshot.linked_thread_id,
-          is_timeblock: snapshot.is_timeblock,
-          attendees: snapshot.attendees,
-          uid: snapshot.uid,
-        });
-        setSelectedEventId(recreated.id);
-        onEventsChanged?.();
-      },
-    });
-  }, [selectedEvent, api, onEventsChanged, showToast]);
+    const savedPrivateNote = privateNoteDraft;
+    try {
+      await api.deleteEvent(snapshot.id);
+      setSelectedEventId(null);
+      onEventsChanged?.();
+      showToast(`Deleted "${snapshot.title}"`, {
+        message: `Restored "${snapshot.title}"`,
+        undo: async () => {
+          try {
+            const recreated = await api.createEvent({
+              calendar_id: snapshot.calendar_id,
+              title: snapshot.title,
+              description: snapshot.description,
+              location: snapshot.location,
+              video_url: snapshot.video_url,
+              start_at: snapshot.start_at,
+              end_at: snapshot.end_at,
+              timezone: snapshot.timezone,
+              is_all_day: snapshot.is_all_day,
+              rrule: snapshot.rrule,
+              status: snapshot.status,
+              self_rsvp: snapshot.self_rsvp,
+              organizer_email: snapshot.organizer_email,
+              organizer_name: snapshot.organizer_name,
+              linked_thread_id: snapshot.linked_thread_id,
+              is_timeblock: snapshot.is_timeblock,
+              attendees: snapshot.attendees,
+              uid: snapshot.uid,
+            });
+            if (savedPrivateNote.trim()) {
+              await api.setPrivateNote(recreated.id, savedPrivateNote);
+            }
+            setSelectedEventId(recreated.id);
+            onEventsChanged?.();
+          } catch (err) {
+            showToast(formatErrorMessage(err, "Could not restore deleted event."));
+          }
+        },
+      });
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not delete event."));
+    }
+  }, [selectedEvent, privateNoteDraft, api, onEventsChanged, showToast, formatErrorMessage]);
 
   const handleSavePrivateNote = useCallback(async () => {
     if (!selectedEvent) return;
-    await api.setPrivateNote(selectedEvent.id, privateNoteDraft);
-    setPrivateNoteSaved(true);
-  }, [selectedEvent, privateNoteDraft, api]);
+    try {
+      await api.setPrivateNote(selectedEvent.id, privateNoteDraft);
+      setPrivateNoteSaved(true);
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not save private note."));
+    }
+  }, [selectedEvent, privateNoteDraft, api, showToast, formatErrorMessage]);
 
   const handleConfirmRsvp = useCallback(
     async (status: CalendarRsvpStatus) => {
       if (!selectedEvent) return;
-      await api.updateEvent({ id: selectedEvent.id, self_rsvp: status });
-      setPendingRsvpConfirm(null);
-      onEventsChanged?.();
-      const label =
-        status === "accepted" ? "Yes" : status === "tentative" ? "Maybe" : "Declined";
-      showToast(`RSVP updated to ${label}`);
+      try {
+        await api.updateEvent({ id: selectedEvent.id, self_rsvp: status });
+        setPendingRsvpConfirm(null);
+        onEventsChanged?.();
+        const label =
+          status === "accepted" ? "Yes" : status === "tentative" ? "Maybe" : "No";
+        showToast(`RSVP saved locally as ${label}`);
+      } catch (err) {
+        showToast(formatErrorMessage(err, "Could not update RSVP."));
+      }
     },
-    [selectedEvent, api, onEventsChanged, showToast],
+    [selectedEvent, api, onEventsChanged, showToast, formatErrorMessage],
   );
 
   const handleGridSlotClick = useCallback(
@@ -452,36 +555,40 @@ export function CalendarWorkspace({
   const handleCopySharedTimes = useCallback(
     async (insertIntoCompose = false) => {
       if (shareSlots.length === 0) return;
-      const formatted = formatSharedSlotsText(shareSlots, localTzShort);
-      if (sharePlaceHolds) {
-        const primaryCal = calendars.find((c) => c.is_primary)?.id ?? calendars[0]?.id;
-        if (primaryCal) {
-          for (const slot of shareSlots) {
-            await api.createEvent({
-              calendar_id: primaryCal,
-              title: "Hold (Shared Availability)",
-              start_at: slot.startIso,
-              end_at: slot.endIso,
-              timezone: localTzIana,
-              status: "tentative",
-              self_rsvp: "tentative",
-            });
+      try {
+        const formatted = formatSharedSlotsText(shareSlots, localTzShort);
+        if (sharePlaceHolds) {
+          const primaryCal = calendars.find((c) => c.is_primary)?.id ?? calendars[0]?.id;
+          if (primaryCal) {
+            for (const slot of shareSlots) {
+              await api.createEvent({
+                calendar_id: primaryCal,
+                title: "Hold (Shared Availability)",
+                start_at: slot.startIso,
+                end_at: slot.endIso,
+                timezone: localTzIana,
+                status: "tentative",
+                self_rsvp: "tentative",
+              });
+            }
+            onEventsChanged?.();
           }
-          onEventsChanged?.();
         }
+        if (insertIntoCompose && onInsertSharedTimesToCompose) {
+          onInsertSharedTimesToCompose(formatted);
+        } else {
+          await navigator.clipboard?.writeText(formatted).catch(() => {});
+        }
+        setShareMode(false);
+        setShareSlots([]);
+        showToast(
+          insertIntoCompose
+            ? `Inserted ${shareSlots.length} available slot(s) into compose`
+            : `Copied ${shareSlots.length} available slot(s) (${localTzShort})`,
+        );
+      } catch (err) {
+        showToast(formatErrorMessage(err, "Could not share availability slots."));
       }
-      if (insertIntoCompose && onInsertSharedTimesToCompose) {
-        onInsertSharedTimesToCompose(formatted);
-      } else {
-        await navigator.clipboard?.writeText(formatted).catch(() => {});
-      }
-      setShareMode(false);
-      setShareSlots([]);
-      showToast(
-        insertIntoCompose
-          ? `Inserted ${shareSlots.length} available slot(s) into compose`
-          : `Copied ${shareSlots.length} available slot(s) (${localTzShort})`,
-      );
     },
     [
       shareSlots,
@@ -493,37 +600,52 @@ export function CalendarWorkspace({
       onEventsChanged,
       onInsertSharedTimesToCompose,
       showToast,
+      formatErrorMessage,
     ],
   );
 
   const handleExportPrimaryIcs = useCallback(async () => {
     const primary = calendars.find((c) => c.is_primary) ?? calendars[0];
     if (!primary) return;
-    const ics = await api.exportIcs(primary.id);
-    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${primary.name.toLowerCase().replace(/\s+/g, "-")}.ics`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast(`Exported "${primary.name}" (.ics · private notes omitted)`);
-  }, [calendars, api, showToast]);
+    try {
+      const ics = await api.exportIcs(primary.id);
+      const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${primary.name.toLowerCase().replace(/\s+/g, "-")}.ics`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported "${primary.name}" (.ics · private notes omitted)`);
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not export calendar."));
+    }
+  }, [calendars, api, showToast, formatErrorMessage]);
 
   const handleImportIcsFile = useCallback(
     async (file: File) => {
-      const text = await file.text();
-      const targetCal = calendars.find((c) => c.is_primary)?.id ?? calendars[0]?.id;
-      if (!targetCal) return;
-      const imported = await api.importIcs(targetCal, text);
-      onEventsChanged?.();
-      showToast(`Imported ${imported.length} event(s) from ${file.name}`);
+      try {
+        const text = await file.text();
+        const targetCal = calendars.find((c) => c.is_primary)?.id ?? calendars[0]?.id;
+        if (!targetCal) return;
+        const imported = await api.importIcs(targetCal, text);
+        onEventsChanged?.();
+        showToast(`Imported ${imported.length} event(s) from ${file.name}`);
+      } catch (err) {
+        showToast(formatErrorMessage(err, `Could not import ${file.name}.`));
+      }
     },
-    [calendars, api, onEventsChanged, showToast],
+    [calendars, api, onEventsChanged, showToast, formatErrorMessage],
   );
 
   // Keyboard shortcuts scoped to Calendar mode
   useEffect(() => {
+    const clearGChord = () => {
+      if (pendingGChordRef.current) {
+        window.clearTimeout(pendingGChordRef.current);
+        pendingGChordRef.current = null;
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isEditable = Boolean(
@@ -532,12 +654,21 @@ export function CalendarWorkspace({
             target.isContentEditable),
       );
 
-      if ((e.metaKey || e.ctrlKey) && e.key === "1") {
+      // Global: Cmd+, / Ctrl+, opens Settings
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
+        clearGChord();
+        onOpenSettings();
+        return;
+      }
+      // macOS: Cmd+1 returns to Mail without conflicting with Ctrl+0..9 account shortcuts
+      if (!win && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "1") {
+        e.preventDefault();
+        clearGChord();
         onSwitchToMail();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "j") {
         const joinTarget = upNext?.event.video_url ?? selectedEvent?.video_url;
         if (joinTarget) {
           e.preventDefault();
@@ -546,6 +677,7 @@ export function CalendarWorkspace({
         return;
       }
       if (e.key === "Escape") {
+        clearGChord();
         if (quickAddOpen) {
           setQuickAddOpen(false);
           return;
@@ -559,6 +691,24 @@ export function CalendarWorkspace({
       if (isEditable || e.metaKey || e.ctrlKey || e.altKey) return;
 
       const k = e.key.toLowerCase();
+      if (pendingGChordRef.current) {
+        clearGChord();
+        if (k === "i" || k === "m") {
+          e.preventDefault();
+          onSwitchToMail();
+          return;
+        }
+        if (k === "c") {
+          e.preventDefault();
+          return;
+        }
+      }
+      if (k === "g" && !e.shiftKey) {
+        pendingGChordRef.current = window.setTimeout(() => {
+          pendingGChordRef.current = null;
+        }, 1200);
+        return;
+      }
       if (k === "t") {
         e.preventDefault();
         jumpToday();
@@ -600,8 +750,13 @@ export function CalendarWorkspace({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      clearGChord();
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [
+    win,
+    onOpenSettings,
     onSwitchToMail,
     upNext,
     selectedEvent,
@@ -658,7 +813,7 @@ export function CalendarWorkspace({
               className="cal-mode-btn"
               data-testid="mode-switch-mail"
               onClick={onSwitchToMail}
-              title={`Mail (${formatShortcut({ mod: true, key: "1" })})`}
+              title={win ? "Mail (G I)" : "Mail (⌘1 · G I)"}
             >
               <Icon name="mail" size={14} />
               <span>Mail</span>
@@ -669,7 +824,7 @@ export function CalendarWorkspace({
               aria-selected="true"
               className="cal-mode-btn active"
               data-testid="mode-switch-calendar"
-              title={`Calendar (${formatShortcut({ mod: true, key: "2" })})`}
+              title={win ? "Calendar (G C)" : "Calendar (⌘2 · G C)"}
             >
               <Icon name="calendar" size={14} />
               <span>Calendar</span>
@@ -761,7 +916,7 @@ export function CalendarWorkspace({
             </span>
             <span className="cal-tz-offset">Now</span>
           </div>
-          {DEFAULT_SECONDARY_TIMEZONES.map((tz) => {
+          {allSecondaryTzsWithDelta.map((tz) => {
             const on = enabledSecondaryTzIds.includes(tz.id);
             return (
               <button
@@ -925,7 +1080,10 @@ export function CalendarWorkspace({
 
       {/* Main Calendar Area + Collapsible Event Inspector */}
       <main className="main-area">
-        <section className={`cal-stage ${dense ? "is-dense" : ""}`}>
+        <section
+          className={`cal-stage ${dense ? "is-dense" : ""}`}
+          style={{ "--cal-tz-count": activeSecondaryTzs.length + 1 } as CSSProperties}
+        >
           <header
             className={`cal-topbar ${!inspectorOpen ? "is-rightmost" : ""}`}
             data-tauri-drag-region
@@ -1059,7 +1217,7 @@ export function CalendarWorkspace({
                   >
                     {visibleDays.map((day) => {
                       const allDayEvs = visibleEvents.filter(
-                        (ev) => ev.is_all_day && isSameLocalDay(new Date(ev.start_at), day),
+                        (ev) => ev.is_all_day && eventOccursOnLocalDay(ev, day),
                       );
                       return (
                         <div key={formatLocalDateKey(day)} className="cal-allday-cell">
@@ -1113,6 +1271,14 @@ export function CalendarWorkspace({
                           {formatHourShort(h)}
                         </span>
                       ))}
+                      {showNowLine && visibleDays.some((d) => isSameLocalDay(d, today)) && (
+                        <span
+                          className="cal-now-time-pill tabular"
+                          style={{ top: `${nowTopPercent}%` }}
+                        >
+                          {`${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -1146,9 +1312,20 @@ export function CalendarWorkspace({
                           ))}
 
                           {positioned.map((item) => {
+                            const clampedStart = Math.max(
+                              GRID_START_HOUR,
+                              Math.min(GRID_END_HOUR - 0.5, item.startHour),
+                            );
+                            const clampedEnd = Math.max(
+                              clampedStart + 0.4,
+                              Math.min(GRID_END_HOUR, item.startHour + item.durationHours),
+                            );
                             const cal = calendarById.get(item.event.calendar_id);
-                            const topPx = (item.startHour - GRID_START_HOUR) * hourHeightPx;
-                            const heightPx = Math.max(24, item.durationHours * hourHeightPx - 3);
+                            const topPx = (clampedStart - GRID_START_HOUR) * hourHeightPx;
+                            const heightPx = Math.max(
+                              24,
+                              (clampedEnd - clampedStart) * hourHeightPx - 3,
+                            );
                             const widthPct = 100 / item.colCount;
                             const leftPct = item.colIndex * widthPct;
                             const isSelected = item.event.id === selectedEventId;
@@ -1230,9 +1407,6 @@ export function CalendarWorkspace({
 
                           {isTodayCol && showNowLine && (
                             <div className="cal-now-line" style={{ top: `${nowTopPercent}%` }}>
-                              <span className="cal-now-time-pill tabular">
-                                {`${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`}
-                              </span>
                               <span className="cal-now-dot" />
                               <span className="cal-now-bar" />
                             </div>
@@ -1256,9 +1430,7 @@ export function CalendarWorkspace({
               ))}
               {monthMatrix.map(({ date, inMonth }) => {
                 const key = formatLocalDateKey(date);
-                const dayEvs = visibleEvents.filter((ev) =>
-                  isSameLocalDay(new Date(ev.start_at), date),
-                );
+                const dayEvs = visibleEvents.filter((ev) => eventOccursOnLocalDay(ev, date));
                 return (
                   <div
                     key={key}
@@ -1292,7 +1464,7 @@ export function CalendarWorkspace({
             <div className="cal-agenda-list" data-testid="cal-agenda-view">
               {visibleDays.map((day) => {
                 const dayEvs = visibleEvents
-                  .filter((ev) => isSameLocalDay(new Date(ev.start_at), day))
+                  .filter((ev) => eventOccursOnLocalDay(ev, day))
                   .sort(
                     (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime(),
                   );
@@ -1340,7 +1512,12 @@ export function CalendarWorkspace({
         {/* RIGHT EVENT INSPECTOR */}
         {inspectorOpen && (
           <aside className="cal-inspector" aria-label="Event details" data-testid="cal-inspector">
-            <div className="cal-inspector-topbar">
+            <div
+              className="cal-inspector-topbar"
+              data-tauri-drag-region
+              onMouseDown={startWindowDragOnMouseDown}
+              onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+            >
               {selectedCal ? (
                 <span className="hearth-chip">
                   <span
@@ -1506,7 +1683,7 @@ export function CalendarWorkspace({
                       <span className="type-caps">Private Notes</span>
                       <span className="cal-privacy-pill">
                         <Icon name="lock" size={12} />
-                        <span>Stays on this Mac</span>
+                        <span>{devicePrivacyCopy}</span>
                       </span>
                     </div>
                     <textarea
@@ -1560,8 +1737,16 @@ export function CalendarWorkspace({
                           data-testid="cal-confirm-rsvp-btn"
                           onClick={() => void handleConfirmRsvp(pendingRsvpConfirm)}
                         >
-                          <Icon name="send" size={14} />
-                          <span>Confirm RSVP ({pendingRsvpConfirm})</span>
+                          <Icon name="check" size={14} />
+                          <span>
+                            Save RSVP (
+                            {pendingRsvpConfirm === "accepted"
+                              ? "Yes"
+                              : pendingRsvpConfirm === "tentative"
+                                ? "Maybe"
+                                : "No"}
+                            )
+                          </span>
                         </button>
                       )}
                     </>
@@ -1731,7 +1916,7 @@ export function CalendarWorkspace({
             <div className="cal-quickadd-footer">
               <span className="cal-privacy-pill">
                 <Icon name="lock" size={12} />
-                <span>Parsed locally · Stays on this Mac</span>
+                <span>Parsed locally · {devicePrivacyCopy}</span>
               </span>
               <div className="cal-topbar-group">
                 <button

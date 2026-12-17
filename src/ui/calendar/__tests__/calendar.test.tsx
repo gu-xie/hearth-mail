@@ -12,11 +12,13 @@ import type {
 } from "../../../contracts";
 import {
   CalendarWorkspace,
+  eventOccursOnLocalDay,
   formatSharedSlotsText,
   layoutDayEvents,
   parseNaturalEventInput,
   type CalendarWorkspaceApi,
 } from "../index";
+import { setPlatformOverrideForTest } from "../../shared/platform";
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
@@ -260,6 +262,20 @@ describe("calendarState helpers", () => {
     expect(txt).toContain("Here are a few times that work for me (CT):");
     expect(txt).toContain("2 PM – 3 PM");
   });
+
+  it("matches UTC all-day ICS events across multi-day spans without shifting west of UTC", () => {
+    const allDay: CalendarEvent = {
+      ...SAMPLE_EVENTS[1],
+      id: "ev-allday",
+      is_all_day: true,
+      start_at: "2026-12-17T00:00:00Z",
+      end_at: "2026-12-19T00:00:00Z",
+    };
+    expect(eventOccursOnLocalDay(allDay, new Date(2026, 11, 16))).toBe(false);
+    expect(eventOccursOnLocalDay(allDay, new Date(2026, 11, 17))).toBe(true);
+    expect(eventOccursOnLocalDay(allDay, new Date(2026, 11, 18))).toBe(true);
+    expect(eventOccursOnLocalDay(allDay, new Date(2026, 11, 19))).toBe(false);
+  });
 });
 
 describe("CalendarWorkspace UI", () => {
@@ -354,5 +370,48 @@ describe("CalendarWorkspace UI", () => {
       (container!.querySelector('[data-testid="mode-switch-mail"]') as HTMLButtonElement).click();
     });
     expect(onSwitchToMail).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports Windows PC privacy copy, G I chord back to Mail, and Ctrl+, Settings shortcut", async () => {
+    setPlatformOverrideForTest("windows");
+    try {
+      const api = createStubApi();
+      const onSwitchToMail = vi.fn();
+      const onOpenSettings = vi.fn();
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      await act(async () => {
+        root?.render(
+          <CalendarWorkspace
+            calendars={SAMPLE_CALENDARS}
+            events={SAMPLE_EVENTS}
+            theme="dark"
+            api={api}
+            onSwitchToMail={onSwitchToMail}
+            onOpenSettings={onOpenSettings}
+            onToggleTheme={vi.fn()}
+            showWindowControls={false}
+          />,
+        );
+      });
+
+      expect(container.textContent).toContain("Stays on this PC");
+      expect(container.textContent).not.toContain("Stays on this Mac");
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", ctrlKey: true, bubbles: true }));
+      });
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "i", bubbles: true }));
+      });
+      expect(onSwitchToMail).toHaveBeenCalledTimes(1);
+    } finally {
+      setPlatformOverrideForTest(null);
+    }
   });
 });

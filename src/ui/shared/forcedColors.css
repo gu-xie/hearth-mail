@@ -1847,11 +1847,20 @@
 
   :root .cal-upnext-pill,
   :root .cal-share-bar,
-  :root .cal-quickadd-sheet {
+  :root .cal-quickadd-sheet,
+  :root .cal-toast {
     background: Canvas !important;
     border: 2px solid CanvasText !important;
+    color: CanvasText !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     box-shadow: none !important;
+  }
+
+  :root .cal-check-box.is-checked {
+    background: Highlight !important;
+    border-color: Highlight !important;
+    color: HighlightText !important;
+    forced-color-adjust: none;
   }
 }
