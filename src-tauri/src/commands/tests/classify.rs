@@ -2504,3 +2504,222 @@ async fn ac9_move_category_and_set_needs_reply_send_zero_provider_writes_and_sup
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn needs_reply_auto_clears_on_reply_sync_and_reflags_on_incoming() {
+    use chrono::Duration;
+    use hearth_core::{
+        Account, EmailAddress, FetchedThread, MailProviderKind, Message, Thread,
+        CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_REPLIED, PRIMARY_CATEGORY_ID,
+    };
+
+    let dir = std::env::temp_dir().join(format!("hearth-nr-auto-{}", uuid::Uuid::new_v4()));
+    let state = AppState::in_memory_for_test(
+        Arc::new(InMemorySecretStore::new()),
+        dir.join("config.toml"),
+    );
+    let sink = NoopEventSink;
+    let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+
+    let account = Account {
+        id: "acc-nr".to_string(),
+        provider: MailProviderKind::Gmail,
+        email: "me@example.com".to_string(),
+        display_name: Some("Me".to_string()),
+        avatar_url: None,
+        sync_cursor: None,
+        last_sync_at: None,
+        created_at: t0,
+        updated_at: t0,
+    };
+    storage::upsert_account(&state.db, &account).unwrap();
+
+    let make_msg = |id: &str, tid: &str, from: &str, body: &str, at, is_draft: bool, labels: Vec<&str>| Message {
+        id: id.to_string(),
+        thread_id: tid.to_string(),
+        account_id: account.id.clone(),
+        provider_message_id: format!("p-{id}"),
+        from_addr: EmailAddress {
+            name: None,
+            email: from.to_string(),
+        },
+        to_addrs: vec![],
+        cc_addrs: vec![],
+        bcc_addrs: vec![],
+        subject: "Quick question?".to_string(),
+        snippet: body.to_string(),
+        body_text: Some(body.to_string()),
+        body_html: None,
+        sent_at: at,
+        is_unread: !is_draft && from != "me@example.com",
+        is_draft,
+        has_attachments: false,
+        headers_json: None,
+        label_ids: labels.into_iter().map(ToString::to_string).collect(),
+        created_at: at,
+    };
+
+    let make_thread = |id: &str, pid: &str, at, needs_reply: bool, src: Option<&str>| Thread {
+        id: id.to_string(),
+        account_id: account.id.clone(),
+        provider_thread_id: pid.to_string(),
+        subject: "Quick question?".to_string(),
+        snippet: "Can you confirm?".to_string(),
+        participants: vec![],
+        category_id: Some(PRIMARY_CATEGORY_ID.to_string()),
+        classification_source: Some("gmail_category".to_string()),
+        sub_category_id: None,
+        sub_classification_source: None,
+        needs_reply,
+        needs_reply_source: src.map(ToString::to_string),
+        is_unread: true,
+        is_starred: false,
+        is_archived: false,
+        is_trashed: false,
+        snoozed_until: None,
+        last_message_at: at,
+        message_count: 1,
+        ai_confidence: Some(0.9),
+        ai_provider_id: Some("local".to_string()),
+        label_ids: vec!["INBOX".to_string()],
+        created_at: t0,
+        updated_at: at,
+    };
+
+    // 1. Seed flagged thread with an incoming message, then clear via `clear_needs_reply_on_reply`.
+    let m1 = make_msg("m1", "thr-1", "alice@example.com", "Can you confirm?", t0, false, vec!["INBOX"]);
+    storage::upsert_fetched_threads_with_new_messages(
+        &state.db,
+        &[FetchedThread {
+            thread: make_thread("thr-1", "pt-1", t0, true, Some("rule")),
+            messages: vec![m1.clone()],
+            labels: vec![],
+        }],
+        &[],
+    )
+    .unwrap();
+
+    let cleared = storage::clear_needs_reply_on_reply(&state.db, &account.id, None, Some("pt-1")).unwrap();
+    assert_eq!(cleared, Some(("thr-1".to_string(), Some(PRIMARY_CATEGORY_ID.to_string()))));
+    let st = storage::get_thread_needs_reply_state(&state.db, "thr-1").unwrap().unwrap();
+    assert!(!st.needs_reply);
+    assert_eq!(st.needs_reply_source.as_deref(), Some(CLASSIFICATION_SOURCE_REPLIED));
+    assert_eq!(
+        storage::clear_needs_reply_on_reply(&state.db, &account.id, Some("thr-1"), None).unwrap(),
+        None
+    );
+
+    // 2. Sync a user reply from another client on a flagged thread -> auto-clears to `replied`.
+    let m2_in = make_msg("m2-in", "thr-2", "bob@example.com", "Ready for review?", t0, false, vec!["INBOX"]);
+    storage::upsert_fetched_threads_with_new_messages(
+        &state.db,
+        &[FetchedThread {
+            thread: make_thread("thr-2", "pt-2", t0, true, Some("rule")),
+            messages: vec![m2_in.clone()],
+            labels: vec![],
+        }],
+        &[],
+    )
+    .unwrap();
+    let m2_draft = make_msg("m2-draft", "thr-2", "me@example.com", "WIP...", t0 + Duration::minutes(1), true, vec!["DRAFT"]);
+    storage::upsert_fetched_threads_with_new_messages(
+        &state.db,
+        &[FetchedThread {
+            thread: make_thread("thr-2", "pt-2", t0 + Duration::minutes(1), false, None),
+            messages: vec![m2_in.clone(), m2_draft.clone()],
+            labels: vec![],
+        }],
+        &[],
+    )
+    .unwrap();
+    // Draft must NOT clear needs_reply or flip latest_message_is_from_user.
+    let st2_draft = storage::get_thread_needs_reply_state(&state.db, "thr-2").unwrap().unwrap();
+    assert!(st2_draft.needs_reply);
+    let (_, ri_draft) = storage::load_thread_rule_input(&state.db, "thr-2", None, None).unwrap().unwrap();
+    assert!(!ri_draft.latest_message_is_from_user);
+    assert!(!ri_draft.has_user_sent_message);
+
+    // Now the actual sent reply arrives from another client.
+    let m2_out = make_msg("m2-out", "thr-2", "me@example.com", "Looks good!", t0 + Duration::minutes(5), false, vec!["SENT"]);
+    storage::upsert_fetched_threads_with_new_messages(
+        &state.db,
+        &[FetchedThread {
+            thread: make_thread("thr-2", "pt-2", t0 + Duration::minutes(5), false, None),
+            messages: vec![m2_in.clone(), m2_out.clone()],
+            labels: vec![],
+        }],
+        &[],
+    )
+    .unwrap();
+    let st2_after = storage::get_thread_needs_reply_state(&state.db, "thr-2").unwrap().unwrap();
+    assert!(!st2_after.needs_reply);
+    assert_eq!(st2_after.needs_reply_source.as_deref(), Some(CLASSIFICATION_SOURCE_REPLIED));
+    let (_, ri_out) = storage::load_thread_rule_input(&state.db, "thr-2", None, None).unwrap().unwrap();
+    assert!(ri_out.latest_message_is_from_user);
+    assert!(ri_out.has_user_sent_message);
+
+    // 3. Bob replies back -> reconcile_needs_reply_for_threads re-flags `thr-2`.
+    let m2_back = make_msg("m2-back", "thr-2", "bob@example.com", "One follow-up question?", t0 + Duration::minutes(10), false, vec!["INBOX"]);
+    storage::upsert_fetched_threads_with_new_messages(
+        &state.db,
+        &[FetchedThread {
+            thread: make_thread("thr-2", "pt-2", t0 + Duration::minutes(10), false, None),
+            messages: vec![m2_in, m2_out, m2_back],
+            labels: vec![],
+        }],
+        &[],
+    )
+    .unwrap();
+    let changed = reconcile_needs_reply_for_threads(&state, &sink, &account.id, &["thr-2".to_string()]);
+    assert_eq!(changed, 1);
+    let st2_back = storage::get_thread_needs_reply_state(&state.db, "thr-2").unwrap().unwrap();
+    assert!(st2_back.needs_reply);
+    assert_eq!(st2_back.needs_reply_source.as_deref(), Some("rule"));
+
+    // 4. Manual override (off) is preserved by reconcile; manual override (on) newer than reply is preserved on sync.
+    let m3_in = make_msg("m3-in", "thr-3", "carol@example.com", "Any update?", t0, false, vec!["INBOX"]);
+    storage::upsert_fetched_threads_with_new_messages(
+        &state.db,
+        &[FetchedThread {
+            thread: make_thread("thr-3", "pt-3", t0 + Duration::minutes(20), true, Some(CLASSIFICATION_SOURCE_MANUAL)),
+            messages: vec![m3_in.clone()],
+            labels: vec![],
+        }],
+        &[],
+    )
+    .unwrap();
+    let m3_older_reply = make_msg("m3-out", "thr-3", "me@example.com", "Checking soon", t0 + Duration::minutes(5), false, vec!["SENT"]);
+    storage::upsert_fetched_threads_with_new_messages(
+        &state.db,
+        &[FetchedThread {
+            thread: make_thread("thr-3", "pt-3", t0 + Duration::minutes(5), false, None),
+            messages: vec![m3_in, m3_older_reply],
+            labels: vec![],
+        }],
+        &[],
+    )
+    .unwrap();
+    let st3 = storage::get_thread_needs_reply_state(&state.db, "thr-3").unwrap().unwrap();
+    assert!(st3.needs_reply, "newer manual flag must survive older synced reply");
+
+    let m4_in = make_msg("m4-in", "thr-4", "dan@example.com", "Thoughts?", t0, false, vec!["INBOX"]);
+    storage::upsert_fetched_threads_with_new_messages(
+        &state.db,
+        &[FetchedThread {
+            thread: make_thread("thr-4", "pt-4", t0, false, Some(CLASSIFICATION_SOURCE_MANUAL)),
+            messages: vec![m4_in],
+            labels: vec![],
+        }],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        reconcile_needs_reply_for_threads(&state, &sink, &account.id, &["thr-4".to_string()]),
+        0
+    );
+    assert!(!storage::get_thread_needs_reply_state(&state.db, "thr-4").unwrap().unwrap().needs_reply);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

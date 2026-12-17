@@ -3,13 +3,14 @@ use serde_json::Value;
 use tauri::{AppHandle, State};
 
 use hearth_classify::{
-    ClassificationMode, ClassifyThreadOptions, RuleInput, SenderRuleSpec,
-    ThreadClassificationResult,
+    evaluate_needs_reply, ClassificationMode, ClassifyThreadOptions, RuleEvalOptions, RuleInput,
+    SenderRuleSpec, ThreadClassificationResult,
 };
 use hearth_core::{
     AccountTabSource, Category, ClassifierProfileKind, DecisionResponse, HealthStatus,
     NetworkLogEntry, ProviderHealth, SenderBundlePref, SenderRule, SenderRuleSource,
-    ThreadClassificationUpdate, UpsertSenderRule,
+    ThreadClassificationUpdate, UpsertSenderRule, CLASSIFICATION_SOURCE_MANUAL,
+    CLASSIFICATION_SOURCE_REPLIED, SPAM_CATEGORY_ID,
 };
 use hearth_ops::ThreadUpdatedEvent as OpsThreadUpdatedEvent;
 
@@ -21,6 +22,87 @@ use super::{
     emit_new_network_logs, err_str, ClassifyBacklogRequest, ClassifyBacklogResult,
     ClassifyThreadRequest, HearthEventSink, TauriEventSink,
 };
+
+/// Deterministically re-evaluates `needs_reply` for threads that just received a new
+/// non-draft message during sync (zero AI/network calls).
+///
+/// - Threads previously auto-cleared as `replied` (or unflagged) re-enter **Needs Reply**
+///   when a new incoming message from someone else qualifies.
+/// - Threads whose latest non-draft message is from the user are cleared with `replied`.
+/// - Explicit `manual` overrides, Spam, and trashed threads are left untouched.
+pub fn reconcile_needs_reply_for_threads(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account_id: &str,
+    thread_ids: &[String],
+) -> usize {
+    if thread_ids.is_empty() {
+        return 0;
+    }
+    let sender_rules = to_sender_rule_specs(
+        state
+            .db
+            .list_sender_rules(Some(account_id), None)
+            .unwrap_or_default(),
+    );
+    let mut updated = 0usize;
+    let mut seen = std::collections::HashSet::with_capacity(thread_ids.len());
+    for thread_id in thread_ids {
+        if !seen.insert(thread_id.as_str()) {
+            continue;
+        }
+        let Some(existing) = storage::get_thread_needs_reply_state(&state.db, thread_id)
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        if existing.is_trashed
+            || existing.category_id.as_deref() == Some(SPAM_CATEGORY_ID)
+            || existing.needs_reply_source.as_deref() == Some(CLASSIFICATION_SOURCE_MANUAL)
+        {
+            continue;
+        }
+        let Some((_acc, rule_input)) =
+            storage::load_thread_rule_input(&state.db, thread_id, None, None)
+                .ok()
+                .flatten()
+        else {
+            continue;
+        };
+        let decision = evaluate_needs_reply(&rule_input, &sender_rules, RuleEvalOptions::default());
+        let next = if !existing.needs_reply && decision.needs_reply {
+            Some((true, decision.source.map(|s| s.as_str().to_string())))
+        } else if existing.needs_reply && rule_input.latest_message_is_from_user {
+            Some((false, Some(CLASSIFICATION_SOURCE_REPLIED.to_string())))
+        } else {
+            None
+        };
+        let Some((next_needs_reply, next_source)) = next else {
+            continue;
+        };
+        let update = ThreadClassificationUpdate {
+            needs_reply: Some(next_needs_reply),
+            needs_reply_source: Some(next_source),
+            respect_manual: true,
+            ..Default::default()
+        };
+        if state
+            .db
+            .update_thread_classification_v6(thread_id, &update)
+            .unwrap_or(false)
+        {
+            updated += 1;
+            sink.on_thread_updated(OpsThreadUpdatedEvent {
+                account_id: account_id.to_string(),
+                thread_id: thread_id.clone(),
+                category_id: existing.category_id,
+                reason: "classified".to_string(),
+            });
+        }
+    }
+    updated
+}
 
 fn build_classification_context(categories: &[Category]) -> Option<Value> {
     let mut descriptions = serde_json::Map::new();
@@ -124,6 +206,7 @@ pub async fn classify_thread_with_sink(
             headers: std::collections::HashMap::new(),
             label_ids: Vec::new(),
             has_user_sent_message: false,
+            latest_message_is_from_user: false,
         },
     };
 

@@ -4921,6 +4921,10 @@ export function SplitInboxView({
           onPopout={onOpenThreadWindow ?? (nativeWindow && enableTauriEvents ? handlePopout : undefined)}
           onToggleStar={handleToggleStar}
           onToggleUnread={handleToggleUnread}
+          onToggleNeedsReply={(thread) => {
+            const target = readerBurstSettling && selectedThread ? selectedThread : thread;
+            handleBulkToggleNeedsReply(resolveOriginalThreads([target]), !isThreadNeedsReply(target));
+          }}
           renderReplySlot={renderReplySlot}
           calendarEvents={calendarEvents}
           onConfirmInviteRsvp={onConfirmInviteRsvp}

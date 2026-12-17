@@ -320,6 +320,7 @@ pub async fn test_classify_sample_with_sink(
         headers: HashMap::new(),
         label_ids: Vec::new(),
         has_user_sent_message: false,
+        latest_message_is_from_user: false,
     };
 
     let needs_reply = evaluate_needs_reply(&rule_input, &[], RuleEvalOptions::default()).needs_reply;

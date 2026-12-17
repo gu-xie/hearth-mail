@@ -400,6 +400,37 @@
   font-weight: 600;
 }
 
+.needs-reply-pill-btn {
+  font-family: inherit;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.needs-reply-pill-btn:hover {
+  background: var(--amber-outline);
+  border-color: var(--amber);
+}
+
+.needs-reply-pill-btn:focus-visible {
+  outline: 1px solid transparent;
+  box-shadow: var(--focus-ring);
+}
+
+.needs-reply-pill-dismiss {
+  font-size: var(--text-md);
+  line-height: var(--leading-none);
+  opacity: 0.65;
+  margin-left: var(--space-0-5);
+  transition: opacity var(--dur-fast) var(--ease-snappy);
+}
+
+.needs-reply-pill-btn:hover .needs-reply-pill-dismiss,
+.needs-reply-pill-btn:focus-visible .needs-reply-pill-dismiss {
+  opacity: 1;
+}
+
 .thread-cat-dot {
   width: 7px;
   height: 7px;

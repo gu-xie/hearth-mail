@@ -133,8 +133,11 @@ pub struct RuleInput {
     pub headers: HashMap<String, String>,
     /// Provider labels (e.g. `"SPAM"`, `"CATEGORY_PROMOTIONS"`).
     pub label_ids: Vec<String>,
-    /// Whether the user has sent at least one message in this thread.
+    /// Whether the user has sent at least one non-draft message in this thread.
     pub has_user_sent_message: bool,
+    /// Whether the chronologically latest non-draft message in this thread was sent by the user.
+    #[serde(default)]
+    pub latest_message_is_from_user: bool,
 }
 
 impl RuleInput {
@@ -619,10 +622,11 @@ pub fn resolve_gmail_category_for_input(
 ///
 /// Runs on EVERY inbox thread in EVERY tab (both Gmail categories-on and fallback modes):
 /// 1. `SPAM` -> `false`
-/// 2. User correction (`source == "correction"` targeting `needs-reply`) -> `true` (`SenderRule`)
-/// 3. Bulk guard (`is_bulk_or_noreply`): bulk/no-reply is NEVER flagged `needs_reply` (`BulkGuard`)
-/// 4. Calendar RSVPs, automated domains, obvious spam/scams, closures/FYI -> `false`
-/// 5. Non-bulk human direct question (`?`), action/reply request phrase, or active user-replied thread -> `true` (`Rule`)
+/// 2. Latest non-draft message is from the user -> `false` (already replied; waits for their next message)
+/// 3. User correction (`source == "correction"` targeting `needs-reply`) -> `true` (`SenderRule`)
+/// 4. Bulk guard (`is_bulk_or_noreply`): bulk/no-reply is NEVER flagged `needs_reply` (`BulkGuard`)
+/// 5. Calendar RSVPs, automated domains, obvious spam/scams, closures/FYI -> `false`
+/// 6. Non-bulk human direct question (`?`), action/reply request phrase, or active user-replied thread -> `true` (`Rule`)
 pub fn evaluate_needs_reply(
     input: &RuleInput,
     sender_rules: &[SenderRuleSpec],
@@ -635,6 +639,16 @@ pub fn evaluate_needs_reply(
             needs_reply: false,
             source: None,
             reason: "needs_reply:spam_excluded".to_string(),
+            matched_rule_id: None,
+            is_bulk,
+        };
+    }
+
+    if input.latest_message_is_from_user {
+        return NeedsReplyDecision {
+            needs_reply: false,
+            source: None,
+            reason: "needs_reply:latest_from_user".to_string(),
             matched_rule_id: None,
             is_bulk,
         };
@@ -2082,5 +2096,34 @@ mod tests {
         // Calendar Accepted reply from a human address IS decided as Notifications
         let cal = input_with("morgan@colleague.example", "Accepted: Lunch Friday @ Fri 12pm");
         assert_eq!(evaluate_rules(&cal, &[]).unwrap().category, CAT_NOTIFICATIONS);
+    }
+
+    #[test]
+    fn needs_reply_clears_when_latest_message_is_from_user_and_reflags_on_reply_back() {
+        let mut replied = input_with("alice@partner.example", "Can you review the doc?");
+        replied.body_excerpt = "Please let me know what you think.".to_string();
+        replied.has_user_sent_message = true;
+        replied.latest_message_is_from_user = true;
+
+        let sender_rules = vec![SenderRuleSpec {
+            id: "corr-alice".to_string(),
+            account_id: None,
+            sender_key: "alice@partner.example".to_string(),
+            subject_pattern: None,
+            category_id: CAT_NEEDS_REPLY.to_string(),
+            source: "correction".to_string(),
+        }];
+
+        // Even with a question, action phrase, has_user_sent_message, and a needs-reply sender rule,
+        // once the user sent the latest non-draft message it is no longer waiting on them.
+        let after_reply = evaluate_needs_reply(&replied, &sender_rules, RuleEvalOptions::default());
+        assert!(!after_reply.needs_reply);
+        assert_eq!(after_reply.reason, "needs_reply:latest_from_user");
+
+        // When the other person replies back, latest_message_is_from_user becomes false and it re-flags.
+        replied.latest_message_is_from_user = false;
+        let reply_back = evaluate_needs_reply(&replied, &[], RuleEvalOptions::default());
+        assert!(reply_back.needs_reply);
+        assert_eq!(reply_back.source, Some(ClassificationSource::Rule));
     }
 }

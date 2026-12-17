@@ -454,7 +454,7 @@
   :root .sched-chip,
   :root .mail-search-badge,
   :root .participant-chip,
-  :root .thread-ai-pill,
+  :root .thread-ai-pill:not(button),
   :root .thread-summary-badge,
   :root .attachment-type-chip,
   :root .attachment-phase,

@@ -7,7 +7,8 @@ use hearth_core::{
     FetchedThread, HearthError, ImapAccountConfig, LabelKind, Message, NetworkLogEntry,
     NetworkLogPurpose, Result, Thread, ThreadClassificationUpdate, CLASSIFICATION_SOURCE_FALLBACK,
     CLASSIFICATION_SOURCE_GMAIL_CATEGORY, CLASSIFICATION_SOURCE_GMAIL_SPAM,
-    CLASSIFICATION_SOURCE_MANUAL, PRIMARY_CATEGORY_ID, UPDATES_CATEGORY_ID,
+    CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_REPLIED, PRIMARY_CATEGORY_ID,
+    UPDATES_CATEGORY_ID,
 };
 use crate::notifications::{NotificationCandidate, METADATA_NOTIFICATIONS_BASELINE_AT};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -252,6 +253,7 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
         }
 
         let mut repair_done_cache: HashMap<String, bool> = HashMap::new();
+        let mut account_email_cache: HashMap<String, String> = HashMap::new();
 
         for ft in fetched_threads {
             let t = &ft.thread;
@@ -301,6 +303,22 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
             } else {
                 false
             };
+
+            let prev_needs_reply_state: Option<(bool, Option<String>, String)> = tx
+                .query_row(
+                    "SELECT needs_reply, needs_reply_source, updated_at
+                     FROM threads
+                     WHERE id = ?1",
+                    params![t.id],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)? != 0,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
 
             let has_gmail_spam = t
                 .label_ids
@@ -583,6 +601,7 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
             }
 
             let mut kept_message_ids: HashSet<String> = HashSet::with_capacity(ft.messages.len());
+            let mut thread_had_new_non_draft = false;
             for msg in &ft.messages {
                 let mut target_msg_id = msg.id.clone();
                 let mut matched_by_rfc_id = false;
@@ -780,6 +799,11 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
                 }
 
                 if !already_known {
+                    if !msg.is_draft
+                        && !msg.label_ids.iter().any(|l| l.eq_ignore_ascii_case("DRAFT"))
+                    {
+                        thread_had_new_non_draft = true;
+                    }
                     let subject = if !msg.subject.trim().is_empty() {
                         msg.subject.clone()
                     } else {
@@ -839,6 +863,69 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
                  WHERE id = ?1",
                 params![t.id],
             )?;
+
+            let currently_needs_reply = prev_needs_reply_state
+                .as_ref()
+                .map(|(nr, _, _)| *nr)
+                .unwrap_or(effective_needs_reply)
+                || effective_needs_reply;
+            if thread_had_new_non_draft
+                && currently_needs_reply
+                && !has_active_local_op
+                && !(has_gmail_spam && !t.is_trashed)
+            {
+                let account_email_lower = if let Some(email) = account_email_cache.get(&t.account_id)
+                {
+                    email.as_str()
+                } else {
+                    let fetched_email = tx
+                        .query_row(
+                            "SELECT LOWER(COALESCE(email, '')) FROM accounts WHERE id = ?1",
+                            params![t.account_id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?
+                        .unwrap_or_default();
+                    account_email_cache
+                        .entry(t.account_id.clone())
+                        .or_insert(fetched_email)
+                        .as_str()
+                };
+                if let Some((true, latest_sent_at)) =
+                    latest_non_draft_sender_is_user(&tx, &t.id, account_email_lower)?
+                {
+                    let allow_clear = match prev_needs_reply_state.as_ref() {
+                        Some((true, Some(src), prev_updated_at))
+                            if src == CLASSIFICATION_SOURCE_MANUAL =>
+                        {
+                            match (
+                                DateTime::parse_from_rfc3339(&latest_sent_at),
+                                DateTime::parse_from_rfc3339(prev_updated_at),
+                            ) {
+                                (Ok(sent_dt), Ok(updated_dt)) => sent_dt > updated_dt,
+                                _ => false,
+                            }
+                        }
+                        _ => true,
+                    };
+                    if allow_clear {
+                        let cleared_at = Utc::now().to_rfc3339();
+                        tx.execute(
+                            "UPDATE threads
+                             SET needs_reply = 0,
+                                 needs_reply_source = ?2,
+                                 updated_at = ?3
+                             WHERE id = ?1 AND needs_reply = 1",
+                            params![t.id, CLASSIFICATION_SOURCE_REPLIED, cleared_at],
+                        )?;
+                        for cand in &mut newly_inserted {
+                            if cand.thread_id == t.id {
+                                cand.needs_reply = false;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         let upserted_thread_ids: Vec<String> = fetched_threads
@@ -1372,6 +1459,145 @@ pub fn update_thread_classification_with_source(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadNeedsReplyState {
+    pub needs_reply: bool,
+    pub needs_reply_source: Option<String>,
+    pub category_id: Option<String>,
+    pub is_trashed: bool,
+}
+
+pub fn get_thread_needs_reply_state(
+    db: &Database,
+    thread_id: &str,
+) -> Result<Option<ThreadNeedsReplyState>> {
+    db.with_connection(|conn| {
+        conn.query_row(
+            "SELECT needs_reply, needs_reply_source, category_id, is_trashed
+             FROM threads
+             WHERE id = ?1",
+            params![thread_id],
+            |row| {
+                Ok(ThreadNeedsReplyState {
+                    needs_reply: row.get::<_, i64>(0)? != 0,
+                    needs_reply_source: row.get(1)?,
+                    category_id: row.get(2)?,
+                    is_trashed: row.get::<_, i64>(3)? != 0,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    })
+}
+
+/// Clears `needs_reply` on a thread after the user sends a reply to it, storing
+/// `CLASSIFICATION_SOURCE_REPLIED` so a subsequent incoming reply can re-flag it.
+/// Returns `Some((local_thread_id, category_id))` when the flag transitioned from `1` to `0`.
+pub fn clear_needs_reply_on_reply(
+    db: &Database,
+    account_id: &str,
+    thread_ref: Option<&str>,
+    provider_thread_id: Option<&str>,
+) -> Result<Option<(String, Option<String>)>> {
+    let primary = thread_ref.map(str::trim).filter(|s| !s.is_empty());
+    let fallback = provider_thread_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && Some(*s) != primary);
+    if primary.is_none() && fallback.is_none() {
+        return Ok(None);
+    }
+    let now = Utc::now().to_rfc3339();
+    db.with_connection(|conn| {
+        let mut target: Option<(String, Option<String>, bool)> = None;
+        for candidate in [primary, fallback].into_iter().flatten() {
+            let found = conn
+                .query_row(
+                    "SELECT id, category_id, needs_reply
+                     FROM threads
+                     WHERE id = ?1 OR (account_id = ?2 AND provider_thread_id = ?1)
+                     LIMIT 1",
+                    params![candidate, account_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, i64>(2)? != 0,
+                        ))
+                    },
+                )
+                .optional()?;
+            if found.is_some() {
+                target = found;
+                break;
+            }
+        }
+        let Some((thread_id, category_id, was_needs_reply)) = target else {
+            return Ok(None);
+        };
+        if !was_needs_reply {
+            return Ok(None);
+        }
+        let changed = conn.execute(
+            "UPDATE threads
+             SET needs_reply = 0,
+                 needs_reply_source = ?2,
+                 updated_at = ?3
+             WHERE id = ?1 AND needs_reply = 1",
+            params![thread_id, CLASSIFICATION_SOURCE_REPLIED, now],
+        )?;
+        if changed > 0 {
+            Ok(Some((thread_id, category_id)))
+        } else {
+            Ok(None)
+        }
+    })
+}
+
+fn latest_non_draft_sender_is_user(
+    conn: &Connection,
+    thread_id: &str,
+    account_email_lower: &str,
+) -> rusqlite::Result<Option<(bool, String)>> {
+    let row = conn
+        .query_row(
+            "SELECT m.from_json,
+                    m.sent_at,
+                    EXISTS(
+                        SELECT 1 FROM message_labels ml
+                        JOIN labels l ON l.id = ml.label_id
+                        WHERE ml.message_id = m.id AND UPPER(l.provider_label_id) = 'SENT'
+                    ) AS has_sent_label
+             FROM messages m
+             WHERE m.thread_id = ?1
+               AND m.is_draft = 0
+               AND NOT EXISTS(
+                   SELECT 1 FROM message_labels ml
+                   JOIN labels l ON l.id = ml.label_id
+                   WHERE ml.message_id = m.id AND UPPER(l.provider_label_id) = 'DRAFT'
+               )
+             ORDER BY m.sent_at DESC, m.rowid DESC
+             LIMIT 1",
+            params![thread_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(row.map(|(from_raw, sent_at, has_sent_label)| {
+        let is_from_user = has_sent_label
+            || (!account_email_lower.is_empty()
+                && parse_email_from_json(&from_raw)
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(account_email_lower)));
+        (is_from_user, sent_at)
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadClassificationCandidate {
     pub thread_id: String,
     pub account_id: String,
@@ -1381,6 +1607,7 @@ pub struct ThreadClassificationCandidate {
     pub headers: HashMap<String, String>,
     pub label_ids: Vec<String>,
     pub has_user_sent_message: bool,
+    pub latest_message_is_from_user: bool,
 }
 
 impl ThreadClassificationCandidate {
@@ -1393,6 +1620,7 @@ impl ThreadClassificationCandidate {
             headers: self.headers.clone(),
             label_ids: self.label_ids.clone(),
             has_user_sent_message: self.has_user_sent_message,
+            latest_message_is_from_user: self.latest_message_is_from_user,
         }
     }
 }
@@ -1563,8 +1791,6 @@ fn build_classification_candidate_conn(
         label_ids.push(latest_cat_lbl);
     }
 
-    let mut has_user_sent_message = label_ids.iter().any(|l| l.eq_ignore_ascii_case("SENT"));
-
     struct MsgMeta {
         from_raw: String,
         subject: String,
@@ -1572,14 +1798,28 @@ fn build_classification_candidate_conn(
         body_text: Option<String>,
         body_html: Option<String>,
         headers_raw: Option<String>,
+        is_draft: bool,
+        has_sent_label: bool,
+        has_draft_label: bool,
     }
 
     let messages: Vec<MsgMeta> = {
         let mut stmt = conn.prepare(
-            "SELECT from_json, subject, snippet, body_text, body_html, headers_json
-             FROM messages
-             WHERE thread_id = ?1
-             ORDER BY sent_at DESC, rowid DESC",
+            "SELECT m.from_json, m.subject, m.snippet, m.body_text, m.body_html, m.headers_json,
+                    m.is_draft,
+                    EXISTS(
+                        SELECT 1 FROM message_labels ml
+                        JOIN labels l ON l.id = ml.label_id
+                        WHERE ml.message_id = m.id AND UPPER(l.provider_label_id) = 'SENT'
+                    ) AS has_sent_label,
+                    EXISTS(
+                        SELECT 1 FROM message_labels ml
+                        JOIN labels l ON l.id = ml.label_id
+                        WHERE ml.message_id = m.id AND UPPER(l.provider_label_id) = 'DRAFT'
+                    ) AS has_draft_label
+             FROM messages m
+             WHERE m.thread_id = ?1
+             ORDER BY m.sent_at DESC, m.rowid DESC",
         )?;
         let rows = stmt.query_map(params![thread_id], |row| {
             Ok(MsgMeta {
@@ -1589,6 +1829,9 @@ fn build_classification_candidate_conn(
                 body_text: row.get(3)?,
                 body_html: row.get(4)?,
                 headers_raw: row.get(5)?,
+                is_draft: row.get::<_, i64>(6)? != 0,
+                has_sent_label: row.get(7)?,
+                has_draft_label: row.get(8)?,
             })
         })?;
         let mut collected = Vec::new();
@@ -1598,12 +1841,21 @@ fn build_classification_candidate_conn(
         collected
     };
 
+    let mut has_user_sent_message = if messages.is_empty() {
+        label_ids.iter().any(|l| l.eq_ignore_ascii_case("SENT"))
+    } else {
+        false
+    };
+    let mut latest_message_is_from_user: Option<bool> = None;
+    let mut latest_non_draft_msg: Option<&MsgMeta> = None;
+
     let mut non_self_from: Option<String> = None;
     let mut non_self_headers: Option<HashMap<String, String>> = None;
     let mut fallback_from: Option<String> = None;
     let mut fallback_headers: Option<HashMap<String, String>> = None;
 
     for msg in &messages {
+        let is_draft = msg.is_draft || msg.has_draft_label;
         let parsed_email = parse_email_from_json(&msg.from_raw);
         let parsed_headers = msg
             .headers_raw
@@ -1612,15 +1864,30 @@ fn build_classification_candidate_conn(
             .map(|val| RuleInput::parse_headers_json(Some(&val)))
             .unwrap_or_default();
 
-        if let Some(ref email) = parsed_email {
-            if !account_email_lower.is_empty() && email.eq_ignore_ascii_case(account_email_lower) {
+        let is_from_user = msg.has_sent_label
+            || (!account_email_lower.is_empty()
+                && parsed_email
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(account_email_lower)));
+
+        if !is_draft && latest_non_draft_msg.is_none() {
+            latest_non_draft_msg = Some(msg);
+            latest_message_is_from_user = Some(is_from_user);
+        }
+
+        if is_from_user {
+            if !is_draft {
                 has_user_sent_message = true;
-            } else if non_self_from.is_none() {
+            }
+        } else if let Some(ref email) = parsed_email {
+            if non_self_from.is_none() {
                 non_self_from = Some(email.clone());
                 if !parsed_headers.is_empty() {
                     non_self_headers = Some(parsed_headers.clone());
                 }
             }
+        }
+        if let Some(ref email) = parsed_email {
             if fallback_from.is_none() {
                 fallback_from = Some(email.clone());
             }
@@ -1637,7 +1904,7 @@ fn build_classification_candidate_conn(
 
     let headers = non_self_headers.or(fallback_headers).unwrap_or_default();
 
-    let latest_msg = messages.first();
+    let latest_msg = latest_non_draft_msg.or_else(|| messages.first());
     let subject = if !thread_subject.trim().is_empty() {
         thread_subject
     } else {
@@ -1688,6 +1955,7 @@ fn build_classification_candidate_conn(
         headers,
         label_ids,
         has_user_sent_message,
+        latest_message_is_from_user: latest_message_is_from_user.unwrap_or(false),
     })
 }
 

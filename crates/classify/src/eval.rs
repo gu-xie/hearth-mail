@@ -1173,12 +1173,13 @@ pub fn load_eval_cases_from_db(
         let mut body_excerpt = thread_snippet;
         let mut headers = HashMap::new();
         let mut has_user_sent_message = false;
+        let mut latest_message_is_from_user = false;
         let mut latest_msg_id: Option<String> = None;
 
         if let Ok(mut msg_stmt) = conn.prepare(
             "SELECT id, from_json, subject, snippet, body_text, headers_json
              FROM messages
-             WHERE thread_id = ?1
+             WHERE thread_id = ?1 AND is_draft = 0
              ORDER BY sent_at ASC",
         ) {
             if let Ok(rows) = msg_stmt.query_map([&resolved_tid], |row| {
@@ -1195,11 +1196,12 @@ pub fn load_eval_cases_from_db(
                     rows.flatten()
                 {
                     let parsed_from = extract_from_json_email(&from_json);
-                    if !owner_email.is_empty()
-                        && parsed_from.eq_ignore_ascii_case(&owner_email)
-                    {
+                    let from_owner = !owner_email.is_empty()
+                        && parsed_from.eq_ignore_ascii_case(&owner_email);
+                    if from_owner {
                         has_user_sent_message = true;
                     }
+                    latest_message_is_from_user = from_owner;
                     latest_msg_id = Some(msg_id);
                     from_address = parsed_from;
                     if !msg_subj.trim().is_empty() {
@@ -1273,6 +1275,7 @@ pub fn load_eval_cases_from_db(
                 headers,
                 label_ids,
                 has_user_sent_message,
+                latest_message_is_from_user,
             },
             is_reply_worthy_bulk: false,
         });
@@ -1346,6 +1349,7 @@ impl CaseBuilder {
                 headers: hdr_map,
                 label_ids: labels.iter().map(|s| (*s).to_string()).collect(),
                 has_user_sent_message: has_user_sent,
+                latest_message_is_from_user: false,
             },
             is_reply_worthy_bulk,
         });
