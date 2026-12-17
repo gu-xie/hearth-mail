@@ -244,9 +244,15 @@
   gap: var(--space-2);
 }
 
+:root[data-pane-style="framed"] .app-shell:not([data-narrow]) > .pane-divider {
+  margin-left: calc(-1 * var(--space-1) - var(--space-0-5) - var(--hairline));
+  margin-right: calc(-1 * var(--space-1) - var(--space-0-5));
+}
+
 :root[data-pane-style="framed"] .app-shell:not([data-narrow]) .sidebar,
 :root[data-pane-style="framed"] .app-shell:not([data-narrow]) .list-pane,
-:root[data-pane-style="framed"] .app-shell:not([data-narrow]) .reader-pane {
+:root[data-pane-style="framed"] .app-shell:not([data-narrow]) .reader-pane,
+:root[data-pane-style="framed"] .app-shell:not([data-narrow]) .cal-stage {
   border-radius: var(--radius-lg);
   border: var(--hairline) solid var(--border-strong);
   box-shadow: var(--shadow-card);

@@ -21,6 +21,8 @@
 .app-shell[data-sidebar="rail"] .sidebar-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .app-shell[data-sidebar="rail"] .sidebar-mode-switch-wrap { padding: var(--space-1-5); }
 .app-shell[data-sidebar="rail"] .sidebar-mode-switch { grid-template-columns: 1fr; }
+.app-shell[data-sidebar="rail"] .cal-mode-btn { padding: 0; min-width: 0; }
+.app-shell[data-testid="calendar-workspace"][data-sidebar="rail"] .sidebar-scroll > * { display: none; }
 .app-shell[data-sidebar="rail"] .sidebar-footer { flex-direction: column; align-items: center; }
 .app-shell[data-sidebar="rail"] .sidebar-footer-utils { flex-direction: column; }
 .app-shell[data-sidebar="rail"] .settings-launch-btn { flex: none; width: 32px; justify-content: center; padding: 0; }
@@ -97,7 +99,8 @@
 .list-pane[hidden], .reader-wrapper[hidden] { display: none; }
 .app-shell[data-list-hidden]:not([data-narrow]) .list-pane { width: 0; overflow: hidden; border: 0; pointer-events: none; }
 .app-shell[data-sidebar="rail"] .list-topbar,
-.app-shell[data-sidebar="rail"] .drafts-pane-head { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
+.app-shell[data-sidebar="rail"] .drafts-pane-head,
+.app-shell[data-sidebar="rail"] .cal-topbar { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
 .app-shell[data-sidebar="rail"][data-list-hidden] .reader-toolbar,
 .app-shell[data-sidebar="rail"][data-narrow][data-reading] .reader-toolbar { padding-left: max(var(--space-4), calc(var(--titlebar-inset) - var(--rail-width))); }
 @media (max-width: 760px) {

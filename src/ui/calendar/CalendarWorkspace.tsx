@@ -26,8 +26,11 @@ import type {
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { WorkspaceModeSwitch } from "../shared/WorkspaceModeSwitch";
 import { formatShortcut, isWindows, staysOnDeviceLabel } from "../shared/platform";
 import { WindowControls, isWindowsCustomChromeActive } from "../shared/WindowControls";
+import { PaneDivider, usePaneLayout, useSidebarToggleShortcuts } from "../inbox/PaneLayout";
+import { ShortcutsHud } from "../inbox/ShortcutsHud";
 import {
   startWindowDragOnMouseDown,
   toggleWindowMaximizeOnDoubleClick,
@@ -217,6 +220,20 @@ export function CalendarWorkspace({
   onEventsChanged,
   showWindowControls = true,
 }: CalendarWorkspaceProps) {
+  const { layout, setLayout, sidebar, narrow } = usePaneLayout();
+  const toggleSidebar = useCallback(
+    () =>
+      setLayout((prev) => ({
+        ...prev,
+        sidebar: prev.sidebar === "expanded" ? "rail" : "expanded",
+      })),
+    [setLayout],
+  );
+  const nativeWindow =
+    typeof window !== "undefined" &&
+    Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+  useSidebarToggleShortcuts(toggleSidebar, { enabled: true, nativeWindow });
+  const [shortcutsHudOpen, setShortcutsHudOpen] = useState(false);
   const [anchorDate, setAnchorDate] = useState<Date>(() => startOfLocalDay(new Date()));
   const [miniMonthAnchor, setMiniMonthAnchor] = useState<Date>(() =>
     startOfLocalDay(new Date()),
@@ -376,6 +393,14 @@ export function CalendarWorkspace({
     for (const c of calendars) map.set(c.id, c);
     return map;
   }, [calendars]);
+
+  const activeSpace = useMemo(
+    () =>
+      activeSpaceId && activeSpaceId !== "all"
+        ? (spaces.find((s) => s.id === activeSpaceId) ?? null)
+        : null,
+    [spaces, activeSpaceId],
+  );
 
   const visibleCalendarIds = useMemo(() => {
     const set = new Set<string>();
@@ -2389,6 +2414,10 @@ export function CalendarWorkspace({
       }
       if (e.key === "Escape") {
         clearGChord();
+        if (shortcutsHudOpen) {
+          setShortcutsHudOpen(false);
+          return;
+        }
         if (quickAddOpen) {
           setQuickAddOpen(false);
           return;
@@ -2407,7 +2436,9 @@ export function CalendarWorkspace({
           return;
         }
       }
+      if (shortcutsHudOpen) return;
       if (isEditable || e.metaKey || e.ctrlKey || e.altKey) return;
+      const inTablist = target instanceof Element && Boolean(target.closest('[role="tablist"]'));
 
       const k = e.key.toLowerCase();
       if (pendingGChordRef.current) {
@@ -2431,10 +2462,10 @@ export function CalendarWorkspace({
       if (k === "t") {
         e.preventDefault();
         jumpToday();
-      } else if (k === "j" || e.key === "ArrowRight") {
+      } else if (k === "j" || (e.key === "ArrowRight" && !inTablist)) {
         e.preventDefault();
         stepPeriod(1);
-      } else if (k === "k" || e.key === "ArrowLeft") {
+      } else if (k === "k" || (e.key === "ArrowLeft" && !inTablist)) {
         e.preventDefault();
         stepPeriod(-1);
       } else if (k === "d") {
@@ -2472,6 +2503,9 @@ export function CalendarWorkspace({
           setInspectorPos(null);
           setInspectorOpen(true);
         }
+      } else if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsHudOpen((open) => !open);
       } else if (k === "l") {
         onToggleTheme();
       } else if (k === "z" && toast?.undoAction) {
@@ -2492,6 +2526,7 @@ export function CalendarWorkspace({
     selectedEvent,
     api,
     quickAddOpen,
+    shortcutsHudOpen,
     calendarsOpen,
     newCalOpen,
     shareMode,
@@ -2515,15 +2550,19 @@ export function CalendarWorkspace({
 
   return (
     <div
-      className="app-shell"
+      className={`app-shell${activeSpace ? ` has-active-space space-preset-${activeSpace.color_preset}` : ""}`}
       data-theme={theme}
+      data-active-space={activeSpace ? activeSpace.id : undefined}
+      data-sidebar={sidebar}
+      data-narrow={narrow || undefined}
       data-windows-chrome={hasWindowsChrome ? "true" : undefined}
       data-testid="calendar-workspace"
+      style={{ "--sidebar-width": `${layout.sidebarWidth}px` } as CSSProperties}
     >
       {hasWindowsChrome && <WindowControls overlay className="inbox-window-controls" />}
 
-      {/* Left Smoked-Glass Sidebar (shared 224px architecture with Mail) */}
-      <aside className="sidebar" aria-label="Calendar Navigation">
+      {/* Left Smoked-Glass Sidebar (shared pane width with Mail) */}
+      <aside id="calendar-sidebar" className="sidebar" aria-label="Calendar Navigation">
         <div
           className="titlebar"
           data-tauri-drag-region
@@ -2791,33 +2830,7 @@ export function CalendarWorkspace({
         </div>
 
         {/* Mail | Calendar Mode Switcher */}
-        <div className="sidebar-mode-switch-wrap">
-          <div className="sidebar-mode-switch" role="tablist" aria-label="Workspace mode">
-            <button
-              type="button"
-              role="tab"
-              aria-selected="false"
-              className="cal-mode-btn"
-              data-testid="mode-switch-mail"
-              onClick={onSwitchToMail}
-              title={win ? "Mail (G I)" : "Mail (⌘1 · G I)"}
-            >
-              <Icon name="mail" size={14} />
-              <span>Mail</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected="true"
-              className="cal-mode-btn active"
-              data-testid="mode-switch-calendar"
-              title={win ? "Calendar (G C)" : "Calendar (⌘2 · G C)"}
-            >
-              <Icon name="calendar" size={14} />
-              <span>Calendar</span>
-            </button>
-          </div>
-        </div>
+        <WorkspaceModeSwitch active="calendar" onSelectMail={onSwitchToMail} />
 
         {/* Shared Sidebar Footer */}
         <div className="sidebar-footer">
@@ -2843,9 +2856,32 @@ export function CalendarWorkspace({
             >
               <Icon name={theme === "dark" ? "sun" : "moon"} />
             </button>
+            <button
+              type="button"
+              className="btn-icon sidebar-util-btn"
+              onClick={() => setShortcutsHudOpen((open) => !open)}
+              title="Keyboard Shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+              aria-expanded={shortcutsHudOpen}
+            >
+              <Icon name="help" />
+            </button>
           </div>
         </div>
       </aside>
+
+      {sidebar === "expanded" && (
+        <PaneDivider
+          label="Resize sidebar"
+          controls="calendar-sidebar"
+          cssVar="--sidebar-width"
+          value={layout.sidebarWidth}
+          min={180}
+          max={320}
+          reset={224}
+          onChange={(sidebarWidth) => setLayout((prev) => ({ ...prev, sidebarWidth }))}
+        />
+      )}
 
       {/* Main Calendar Area + Collapsible Event Inspector */}
       <main className="main-area">
@@ -2870,6 +2906,21 @@ export function CalendarWorkspace({
             <div className="cal-topbar-inner">
             <div className="cal-topbar-row">
             <div className="cal-topbar-group">
+              <button
+                type="button"
+                className="pane-control pane-control-icon"
+                title={
+                  sidebar === "expanded"
+                    ? `Collapse sidebar (${formatShortcut({ mod: true, alt: true, key: "S" })})`
+                    : `Expand sidebar (${formatShortcut({ mod: true, alt: true, key: "S" })})`
+                }
+                aria-label={sidebar === "expanded" ? "Collapse sidebar" : "Expand sidebar"}
+                aria-expanded={sidebar === "expanded"}
+                aria-controls="calendar-sidebar"
+                onClick={toggleSidebar}
+              >
+                <Icon name="sidebar" />
+              </button>
               <button
                 type="button"
                 className="btn-icon"
@@ -4332,6 +4383,7 @@ export function CalendarWorkspace({
           )}
         </div>
       )}
+      <ShortcutsHud open={shortcutsHudOpen} onClose={() => setShortcutsHudOpen(false)} />
     </div>
   );
 }
