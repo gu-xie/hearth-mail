@@ -243,6 +243,10 @@ export function formatMonthHeading(anchor: Date): string {
   return anchor.toLocaleDateString(undefined, { month: "long", year: "numeric" });
 }
 
+export function formatMonthHeadingShort(anchor: Date): string {
+  return anchor.toLocaleDateString(undefined, { month: "short", year: "numeric" });
+}
+
 export function formatDayShortHeader(date: Date): string {
   return date.toLocaleDateString(undefined, { weekday: "short" });
 }

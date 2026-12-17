@@ -414,4 +414,183 @@ describe("CalendarWorkspace UI", () => {
       setPlatformOverrideForTest(null);
     }
   });
+
+  it("hides duplicate inspector toggle while inspector is open and renders abbreviated period heading", async () => {
+    const api = createStubApi();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={SAMPLE_EVENTS}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="Toggle event inspector"]')).toBeNull();
+    expect(container.querySelector(".cal-period-full")?.textContent?.trim()).toBeTruthy();
+    expect(container.querySelector(".cal-period-short")?.textContent?.trim()).toBeTruthy();
+
+    await act(async () => {
+      (container!.querySelector('button[aria-label="Close inspector"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeNull();
+    const toggleBtn = container.querySelector(
+      'button[aria-label="Toggle event inspector"]',
+    ) as HTMLButtonElement;
+    expect(toggleBtn).toBeTruthy();
+
+    await act(async () => {
+      toggleBtn.click();
+    });
+    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="Toggle event inspector"]')).toBeNull();
+  });
+
+  it("navigates periods on horizontal trackpad wheel with inertia gating and ignores pinch-zoom", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 17, 10, 0, 0));
+      const api = createStubApi();
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      await act(async () => {
+        root?.render(
+          <CalendarWorkspace
+            calendars={SAMPLE_CALENDARS}
+            events={[]}
+            theme="dark"
+            api={api}
+            onSwitchToMail={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onToggleTheme={vi.fn()}
+            showWindowControls={false}
+          />,
+        );
+      });
+
+      // Switch to Day view so stepping by 1 changes the single day header number
+      await act(async () => {
+        (container!.querySelector('[data-testid="cal-view-day"]') as HTMLButtonElement).click();
+      });
+      const getVisibleDayNum = () =>
+        container!.querySelector(".cal-day-num")?.textContent?.trim();
+      expect(getVisibleDayNum()).toBe("17");
+
+      const stage = container.querySelector(".cal-stage") as HTMLElement;
+
+      // Vertical scroll & ctrlKey pinch-zoom are ignored
+      await act(async () => {
+        stage.dispatchEvent(new WheelEvent("wheel", { deltaX: 10, deltaY: 90, bubbles: true }));
+        stage.dispatchEvent(
+          new WheelEvent("wheel", { deltaX: 120, deltaY: 0, ctrlKey: true, bubbles: true }),
+        );
+      });
+      expect(getVisibleDayNum()).toBe("17");
+
+      // Single horizontal swipe right advances 1 day (17 -> 18)
+      await act(async () => {
+        vi.advanceTimersByTime(500);
+        stage.dispatchEvent(new WheelEvent("wheel", { deltaX: 60, deltaY: 2, bubbles: true }));
+      });
+      expect(getVisibleDayNum()).toBe("18");
+
+      // Decaying macOS momentum tail over >500ms must not advance again
+      await act(async () => {
+        let delta = 55;
+        for (let i = 0; i < 35; i++) {
+          vi.advanceTimersByTime(16);
+          delta = Math.max(1, delta * 0.9);
+          stage.dispatchEvent(new WheelEvent("wheel", { deltaX: delta, deltaY: 0, bubbles: true }));
+        }
+      });
+      expect(getVisibleDayNum()).toBe("18");
+
+      // After a gesture pause (>180ms), reverse swipe steps back (18 -> 17)
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+        stage.dispatchEvent(new WheelEvent("wheel", { deltaX: -30, deltaY: 0, bubbles: true }));
+        vi.advanceTimersByTime(16);
+        stage.dispatchEvent(new WheelEvent("wheel", { deltaX: -30, deltaY: 0, bubbles: true }));
+      });
+      expect(getVisibleDayNum()).toBe("17");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("deploys a new event block and focuses the inspector title input when clicking a calendar slot", async () => {
+    const api = createStubApi();
+    const onEventsChanged = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={SAMPLE_EVENTS}
+          theme="dark"
+          api={api}
+          onEventsChanged={onEventsChanged}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    // Switch to Day view and close inspector first
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-view-day"]') as HTMLButtonElement).click();
+      (container!.querySelector('button[aria-label="Close inspector"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeNull();
+
+    // Click an empty hour slot
+    const slots = container.querySelectorAll(".cal-hour-slot");
+    expect(slots.length).toBeGreaterThan(2);
+    await act(async () => {
+      (slots[2] as HTMLElement).click();
+    });
+
+    expect(api.createEvent).toHaveBeenCalledTimes(1);
+    const req = (api.createEvent as ReturnType<typeof vi.fn>).mock
+      .calls[0][0] as CreateCalendarEventRequest;
+    expect(req.calendar_id).toBe("cal-work");
+    expect(req.title).toBe("New Event");
+    expect(new Date(req.end_at).getTime() - new Date(req.start_at).getTime()).toBe(60 * 60_000);
+    expect(container.querySelector('[data-testid="cal-quickadd-modal"]')).toBeNull();
+    expect(onEventsChanged).toHaveBeenCalled();
+
+    // New block is rendered immediately and inspector opens with focused title input
+    expect(container.querySelector('[data-testid="cal-event-ev-created"]')).toBeTruthy();
+    const titleInput = container.querySelector(".cal-insp-title-input") as HTMLInputElement;
+    expect(titleInput).toBeTruthy();
+    expect(titleInput.value).toBe("New Event");
+    expect(document.activeElement).toBe(titleInput);
+
+    // Share times mode still paints a slot without calling createEvent
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-share-times-btn"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (slots[3] as HTMLElement).click();
+    });
+    expect(api.createEvent).toHaveBeenCalledTimes(1);
+  });
 });

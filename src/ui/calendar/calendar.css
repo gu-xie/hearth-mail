@@ -281,6 +281,10 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  container-name: cal-stage;
+  overscroll-behavior-x: contain;
   background: var(--bg-list);
 }
 
@@ -294,8 +298,20 @@
   justify-content: space-between;
   gap: var(--space-2);
   flex-shrink: 0;
+  overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.cal-topbar .hearth-btn-ghost,
+.cal-topbar .btn-icon {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cal-topbar .cal-today-icon,
+.cal-topbar .cal-share-icon {
+  display: none;
 }
 
 .app-shell[data-windows-chrome="true"] .cal-topbar.is-rightmost {
@@ -313,15 +329,30 @@
   min-width: 0;
 }
 
+.cal-topbar > .cal-topbar-group:first-child {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.cal-topbar > .cal-topbar-group:last-child {
+  flex-shrink: 0;
+  justify-content: flex-end;
+}
+
 .cal-period-heading {
   font-family: var(--font-display);
   font-size: var(--text-lg);
   font-weight: 600;
   letter-spacing: var(--tracking-heading);
   margin: 0 0 0 var(--space-1);
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.cal-period-short {
+  display: none;
 }
 
 .cal-week-chip {
@@ -332,10 +363,13 @@
   border-radius: var(--radius-pill);
   background: var(--bg-surface);
   border: var(--hairline) solid var(--border-hairline);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .cal-segmented {
   display: inline-flex;
+  flex-shrink: 0;
   padding: var(--space-0-5);
   border-radius: var(--radius-sm);
   background: var(--bg-input);
@@ -352,6 +386,8 @@
   font-size: var(--text-sm);
   font-weight: 550;
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-snappy),
     color var(--dur-fast) var(--ease-snappy);
@@ -372,6 +408,69 @@
   background: var(--green-soft);
   border-color: var(--green-outline);
   color: var(--green);
+}
+
+@container cal-stage (max-width: 900px) {
+  .cal-topbar {
+    gap: var(--space-1-5);
+  }
+
+  .cal-topbar .cal-week-chip,
+  .cal-topbar .kbd {
+    display: none;
+  }
+
+  .cal-seg-btn {
+    padding: var(--space-1) var(--space-1-5);
+  }
+}
+
+@container cal-stage (max-width: 780px) {
+  .cal-topbar {
+    padding: 0 var(--space-2);
+    gap: var(--space-1);
+  }
+
+  .cal-topbar-group {
+    gap: var(--space-1);
+  }
+
+  .cal-period-full {
+    display: none;
+  }
+
+  .cal-period-short {
+    display: inline;
+  }
+
+  .cal-period-heading {
+    font-size: var(--text-md);
+    min-width: 6ch;
+  }
+
+  .cal-topbar .cal-share-icon {
+    display: inline-flex;
+  }
+
+  .cal-topbar .cal-share-btn .cal-btn-label,
+  .cal-topbar .cal-sync-btn .cal-btn-label {
+    display: none;
+  }
+}
+
+@container cal-stage (max-width: 620px) {
+  .cal-topbar .cal-today-icon {
+    display: inline-flex;
+  }
+
+  .cal-topbar .cal-today-btn .cal-btn-label {
+    display: none;
+  }
+
+  .cal-seg-btn {
+    padding: var(--space-1);
+    font-size: var(--text-xs);
+  }
 }
 
 /* Day Headers & All-Day Strip */
@@ -519,6 +618,7 @@
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-x: contain;
   position: relative;
   min-height: 0;
 }
@@ -920,6 +1020,8 @@
 
 /* Right Event Inspector */
 .cal-inspector {
+  position: relative;
+  z-index: 2;
   width: var(--cal-inspector-width);
   flex-shrink: 0;
   background: var(--bg-reader);
