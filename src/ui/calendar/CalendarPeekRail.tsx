@@ -11,6 +11,7 @@ import {
   calendarColorClass,
   eventOccursOnLocalDay,
   eventStartLocalDay,
+  expandEventsForRange,
   findConflictingEvent,
   formatEventTimeRange,
   formatFullDateLabel,
@@ -64,7 +65,7 @@ export function CalendarPeekRail({
 
   const dayEvents = useMemo(
     () =>
-      events
+      expandEventsForRange(events, addDays(peekDay, -1), addDays(peekDay, 2))
         .filter((ev) => {
           const cal = calById.get(ev.calendar_id);
           if (cal && !cal.is_visible) return false;
@@ -77,7 +78,12 @@ export function CalendarPeekRail({
   const inviteConflict = useMemo(() => {
     if (!activeInvite || activeInvite.isAllDay) return null;
     const existing = events.find((ev) => ev.uid === activeInvite.uid);
-    return findConflictingEvent(events, activeInvite.startAt, activeInvite.endAt, existing?.id);
+    const expanded = expandEventsForRange(
+      events,
+      addDays(activeInvite.startAt, -1),
+      addDays(activeInvite.endAt, 1),
+    );
+    return findConflictingEvent(expanded, activeInvite.startAt, activeInvite.endAt, existing?.id);
   }, [activeInvite, events]);
 
   const showInviteBanner =
@@ -201,7 +207,7 @@ export function CalendarPeekRail({
             const cal = calById.get(ev.calendar_id);
             return (
               <button
-                key={ev.id}
+                key={`${ev.id}:${ev.start_at}`}
                 type="button"
                 className={`cal-peek-event ${calendarColorClass(cal?.color_preset ?? "cobalt")} ${ev.is_timeblock ? "is-timeblock" : ""}`}
                 onClick={() => onOpenCalendar(ev.id)}

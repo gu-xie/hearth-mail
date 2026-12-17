@@ -282,8 +282,6 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  container-type: inline-size;
-  container-name: cal-stage;
   overscroll-behavior-x: contain;
   background: var(--bg-list);
 }
@@ -295,12 +293,22 @@
   border-bottom: var(--hairline) solid var(--border-hairline);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
   flex-shrink: 0;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.cal-topbar-inner {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  container-type: inline-size;
+  container-name: cal-topbar;
 }
 
 .cal-topbar .hearth-btn-ghost,
@@ -318,8 +326,9 @@
   padding-right: calc(var(--win-caption-width) + var(--space-3));
 }
 
-.app-shell[data-windows-chrome="true"] .cal-inspector-topbar {
-  padding-right: calc(var(--win-caption-width) + var(--space-3));
+.cal-topbar .btn-icon[aria-pressed="true"] {
+  background: var(--bg-surface-active);
+  color: var(--text-primary);
 }
 
 .cal-topbar-group {
@@ -329,12 +338,12 @@
   min-width: 0;
 }
 
-.cal-topbar > .cal-topbar-group:first-child {
+.cal-topbar-inner > .cal-topbar-group:first-child {
   flex: 1 1 auto;
   overflow: hidden;
 }
 
-.cal-topbar > .cal-topbar-group:last-child {
+.cal-topbar-inner > .cal-topbar-group:last-child {
   flex-shrink: 0;
   justify-content: flex-end;
 }
@@ -410,13 +419,13 @@
   color: var(--green);
 }
 
-@container cal-stage (max-width: 900px) {
-  .cal-topbar {
+@container cal-topbar (max-width: 876px) {
+  .cal-topbar-inner {
     gap: var(--space-1-5);
   }
 
-  .cal-topbar .cal-week-chip,
-  .cal-topbar .kbd {
+  .cal-topbar-inner .cal-week-chip,
+  .cal-topbar-inner .kbd {
     display: none;
   }
 
@@ -425,9 +434,8 @@
   }
 }
 
-@container cal-stage (max-width: 780px) {
-  .cal-topbar {
-    padding: 0 var(--space-2);
+@container cal-topbar (max-width: 756px) {
+  .cal-topbar-inner {
     gap: var(--space-1);
   }
 
@@ -445,25 +453,35 @@
 
   .cal-period-heading {
     font-size: var(--text-md);
-    min-width: 6ch;
   }
 
-  .cal-topbar .cal-share-icon {
+  .cal-topbar-inner .cal-share-icon {
     display: inline-flex;
   }
 
-  .cal-topbar .cal-share-btn .cal-btn-label,
-  .cal-topbar .cal-sync-btn .cal-btn-label {
+  .cal-topbar-inner .cal-share-btn,
+  .cal-topbar-inner .cal-sync-btn {
+    padding-left: var(--space-1-5);
+    padding-right: var(--space-1-5);
+  }
+
+  .cal-topbar-inner .cal-share-btn .cal-btn-label,
+  .cal-topbar-inner .cal-sync-btn .cal-btn-label {
     display: none;
   }
 }
 
-@container cal-stage (max-width: 620px) {
-  .cal-topbar .cal-today-icon {
+@container cal-topbar (max-width: 596px) {
+  .cal-topbar-inner .cal-today-icon {
     display: inline-flex;
   }
 
-  .cal-topbar .cal-today-btn .cal-btn-label {
+  .cal-topbar-inner .cal-today-btn {
+    padding-left: var(--space-1-5);
+    padding-right: var(--space-1-5);
+  }
+
+  .cal-topbar-inner .cal-today-btn .cal-btn-label {
     display: none;
   }
 
@@ -626,6 +644,43 @@
 .cal-grid-body {
   display: flex;
   position: relative;
+}
+
+@keyframes cal-slide-next {
+  from {
+    opacity: 0.65;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes cal-slide-prev {
+  from {
+    opacity: 0.65;
+    transform: translateX(-20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.is-slide-next {
+  animation: cal-slide-next var(--dur-enter) var(--ease-snappy);
+}
+
+.is-slide-prev {
+  animation: cal-slide-prev var(--dur-enter) var(--ease-snappy);
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .is-slide-next,
+  .is-slide-prev {
+    animation: none;
+  }
 }
 
 .cal-time-gutter {
@@ -1018,16 +1073,21 @@
   flex-shrink: 0;
 }
 
-/* Right Event Inspector */
+/* Floating Event Inspector Popup */
 .cal-inspector {
-  position: relative;
-  z-index: 2;
-  width: var(--cal-inspector-width);
-  flex-shrink: 0;
-  background: var(--bg-reader);
-  border-left: var(--hairline) solid var(--border-hairline);
+  position: absolute;
+  top: calc(var(--topbar-height) + var(--space-3));
+  right: var(--space-3);
+  width: min(var(--cal-inspector-width), calc(100% - var(--space-6)));
+  max-height: calc(100% - var(--topbar-height) - var(--space-6));
+  z-index: 40;
+  background: var(--bg-elevated);
+  border: var(--hairline) solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--specular-top), var(--shadow-popover);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   min-height: 0;
 }
 

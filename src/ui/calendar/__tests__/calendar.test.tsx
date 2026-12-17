@@ -13,6 +13,7 @@ import type {
 import {
   CalendarWorkspace,
   eventOccursOnLocalDay,
+  expandEventsForRange,
   formatSharedSlotsText,
   layoutDayEvents,
   parseNaturalEventInput,
@@ -276,6 +277,48 @@ describe("calendarState helpers", () => {
     expect(eventOccursOnLocalDay(allDay, new Date(2026, 11, 18))).toBe(true);
     expect(eventOccursOnLocalDay(allDay, new Date(2026, 11, 19))).toBe(false);
   });
+
+  it("expands weekly BYDAY recurring events preserving DST wall-clock time and suppressing moved exceptions", () => {
+    // Master starts Mon Oct 5, 2026 at 15:15 America/Los_Angeles (PDT, UTC-7 = 22:15Z)
+    const master: CalendarEvent = {
+      ...SAMPLE_EVENTS[1],
+      id: "ev-rec-1",
+      provider_event_id: "gcal-series-1",
+      uid: "gcal-series-1@example.com",
+      title: "Weekday Sync",
+      start_at: "2026-10-05T22:15:00Z",
+      end_at: "2026-10-05T22:45:00Z",
+      timezone: "America/Los_Angeles",
+      rrule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+    };
+    // Modified Wed Dec 16, 2026 exception moved 30 min later (PST, UTC-8 -> orig 23:15Z)
+    const exception: CalendarEvent = {
+      ...SAMPLE_EVENTS[1],
+      id: "ev-rec-exc-wed",
+      provider_event_id: "gcal-series-1_20261216T231500Z",
+      uid: "gcal-series-1@example.com",
+      title: "Weekday Sync (Shifted)",
+      start_at: "2026-12-16T23:45:00Z",
+      end_at: "2026-12-17T00:15:00Z",
+      timezone: "America/Los_Angeles",
+      rrule: null,
+    };
+
+    const expanded = expandEventsForRange(
+      [master, exception],
+      new Date(Date.UTC(2026, 11, 14, 0, 0, 0)),
+      new Date(Date.UTC(2026, 11, 20, 23, 59, 59)),
+    );
+    const seriesOccs = expanded.filter((e) => e.uid === "gcal-series-1@example.com");
+    // Mon, Tue, Thu, Fri from master + Wed from moved exception = 5 total (no duplicate Wed)
+    expect(seriesOccs).toHaveLength(5);
+    const mon = seriesOccs.find((e) => e.start_at.startsWith("2026-12-14"));
+    // In winter PST (UTC-8), 15:15 America/Los_Angeles is 23:15Z (not 22:15Z)
+    expect(mon?.start_at).toBe("2026-12-14T23:15:00.000Z");
+    const wedOccs = seriesOccs.filter((e) => e.start_at.startsWith("2026-12-16"));
+    expect(wedOccs).toHaveLength(1);
+    expect(wedOccs[0].id).toBe("ev-rec-exc-wed");
+  });
 });
 
 describe("CalendarWorkspace UI", () => {
@@ -302,7 +345,15 @@ describe("CalendarWorkspace UI", () => {
     });
 
     expect(container.querySelector('[data-testid="calendar-workspace"]')).toBeTruthy();
-    expect(container.querySelector('[data-testid="cal-event-ev-1"]')).toBeTruthy();
+    const ev1 = container.querySelector('[data-testid="cal-event-ev-1"]') as HTMLElement;
+    expect(ev1).toBeTruthy();
+
+    // Floating inspector starts closed and opens when clicking an event
+    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeNull();
+    await act(async () => {
+      ev1.click();
+    });
+    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeTruthy();
 
     // Private notes stay strictly local
     const notes = container.querySelector(
@@ -392,6 +443,7 @@ describe("CalendarWorkspace UI", () => {
             onSwitchToMail={onSwitchToMail}
             onOpenSettings={onOpenSettings}
             onToggleTheme={vi.fn()}
+            initialFocusEventId="ev-1"
             showWindowControls={false}
           />,
         );
@@ -415,7 +467,7 @@ describe("CalendarWorkspace UI", () => {
     }
   });
 
-  it("hides duplicate inspector toggle while inspector is open and renders abbreviated period heading", async () => {
+  it("renders floating inspector popup inside calendar stage without shifting and keeps accessible heading", async () => {
     const api = createStubApi();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -436,25 +488,33 @@ describe("CalendarWorkspace UI", () => {
       );
     });
 
-    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeTruthy();
-    expect(container.querySelector('button[aria-label="Toggle event inspector"]')).toBeNull();
-    expect(container.querySelector(".cal-period-full")?.textContent?.trim()).toBeTruthy();
-    expect(container.querySelector(".cal-period-short")?.textContent?.trim()).toBeTruthy();
-
-    await act(async () => {
-      (container!.querySelector('button[aria-label="Close inspector"]') as HTMLButtonElement).click();
-    });
-    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeNull();
+    const stage = container.querySelector(".cal-stage") as HTMLElement;
+    expect(stage.querySelector('[data-testid="cal-inspector"]')).toBeNull();
     const toggleBtn = container.querySelector(
       'button[aria-label="Toggle event inspector"]',
     ) as HTMLButtonElement;
     expect(toggleBtn).toBeTruthy();
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+
+    const heading = container.querySelector(".cal-period-heading") as HTMLHeadingElement;
+    expect(heading.getAttribute("aria-label")?.trim()).toBeTruthy();
+    expect(container.querySelector(".cal-period-full")?.textContent?.trim()).toBe(
+      heading.getAttribute("aria-label"),
+    );
+    expect(container.querySelector(".cal-period-short")?.textContent?.trim()).toBeTruthy();
 
     await act(async () => {
       toggleBtn.click();
     });
-    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeTruthy();
-    expect(container.querySelector('button[aria-label="Toggle event inspector"]')).toBeNull();
+    expect(stage.querySelector('[data-testid="cal-inspector"]')).toBeTruthy();
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // Pressing Escape closes the floating popup
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(stage.querySelector('[data-testid="cal-inspector"]')).toBeNull();
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("navigates periods on horizontal trackpad wheel with inertia gating and ignores pinch-zoom", async () => {
@@ -526,6 +586,15 @@ describe("CalendarWorkspace UI", () => {
         stage.dispatchEvent(new WheelEvent("wheel", { deltaX: -30, deltaY: 0, bubbles: true }));
       });
       expect(getVisibleDayNum()).toBe("17");
+
+      // Line-mode horizontal tilt wheel (deltaMode === 1, e.g. Windows mouse) steps forward (17 -> 18)
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+        stage.dispatchEvent(
+          new WheelEvent("wheel", { deltaX: 2, deltaY: 0, deltaMode: 1, bubbles: true }),
+        );
+      });
+      expect(getVisibleDayNum()).toBe("18");
     } finally {
       vi.useRealTimers();
     }
@@ -554,10 +623,9 @@ describe("CalendarWorkspace UI", () => {
       );
     });
 
-    // Switch to Day view and close inspector first
+    // Switch to Day view (inspector starts closed)
     await act(async () => {
       (container!.querySelector('[data-testid="cal-view-day"]') as HTMLButtonElement).click();
-      (container!.querySelector('button[aria-label="Close inspector"]') as HTMLButtonElement).click();
     });
     expect(container.querySelector('[data-testid="cal-inspector"]')).toBeNull();
 
@@ -583,6 +651,29 @@ describe("CalendarWorkspace UI", () => {
     expect(titleInput).toBeTruthy();
     expect(titleInput.value).toBe("New Event");
     expect(document.activeElement).toBe(titleInput);
+    expect(titleInput.selectionStart).toBe(0);
+    expect(titleInput.selectionEnd).toBe("New Event".length);
+
+    // Renaming and clicking Undo reverts the pending event title immediately
+    await act(async () => {
+      setNativeInputValue(titleInput, "Design Sync");
+    });
+    await act(async () => {
+      titleInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(
+      container.querySelector('[data-testid="cal-event-ev-created"]')?.textContent,
+    ).toContain("Design Sync");
+    const undoBtn = Array.from(
+      container.querySelectorAll('[data-testid="cal-toast"] button'),
+    ).find((b) => b.textContent?.includes("Undo")) as HTMLButtonElement | undefined;
+    expect(undoBtn).toBeTruthy();
+    await act(async () => {
+      undoBtn!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="cal-event-ev-created"]')?.textContent,
+    ).toContain("New Event");
 
     // Share times mode still paints a slot without calling createEvent
     await act(async () => {
@@ -592,5 +683,42 @@ describe("CalendarWorkspace UI", () => {
       (slots[3] as HTMLElement).click();
     });
     expect(api.createEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to create a slot event on a hidden calendar when all visible calendars are read-only", async () => {
+    const api = createStubApi();
+    const mixedCalendars: Calendar[] = [
+      { ...SAMPLE_CALENDARS[0], is_visible: true, is_read_only: true },
+      { ...SAMPLE_CALENDARS[1], is_visible: false, is_read_only: false },
+    ];
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={mixedCalendars}
+          events={[]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-view-day"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container!.querySelector(".cal-hour-slot") as HTMLElement).click();
+    });
+    expect(api.createEvent).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="cal-toast"]')?.textContent).toContain(
+      "No visible writable calendar available.",
+    );
   });
 });

@@ -38,6 +38,7 @@ import {
   calendarColorClass,
   eventOccursOnLocalDay,
   eventStartLocalDay,
+  expandEventsForRange,
   findUpNextEvent,
   formatDayShortHeader,
   formatEventDuration,
@@ -167,10 +168,14 @@ export function CalendarWorkspace({
     () => calendarConfig?.default_view ?? "week",
   );
   const [customDayCount, setCustomDayCount] = useState<number | null>(null);
+  const [periodSlide, setPeriodSlide] = useState<{ seq: number; dir: -1 | 0 | 1 }>({
+    seq: 0,
+    dir: 0,
+  });
   const [selectedEventId, setSelectedEventId] = useState<string | null>(
     () => initialFocusEventId ?? events[0]?.id ?? null,
   );
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(() => Boolean(initialFocusEventId));
   const [enabledSecondaryTzIds, setEnabledSecondaryTzIds] = useState<string[]>(() =>
     calendarConfig?.secondary_timezones ? [...calendarConfig.secondary_timezones] : ["pt"],
   );
@@ -284,7 +289,7 @@ export function CalendarWorkspace({
     return extras.length === 0 ? events : [...events, ...extras];
   }, [events, pendingCreatedEvents]);
 
-  const visibleEvents = useMemo(
+  const rawVisibleEvents = useMemo(
     () => allEvents.filter((ev) => visibleCalendarIds.has(ev.calendar_id)),
     [allEvents, visibleCalendarIds],
   );
@@ -297,6 +302,8 @@ export function CalendarWorkspace({
   useEffect(() => {
     if (
       !inspectorOpen ||
+      quickAddOpen ||
+      newCalOpen ||
       !selectedEvent ||
       pendingFocusEventIdRef.current !== selectedEvent.id
     ) {
@@ -307,7 +314,7 @@ export function CalendarWorkspace({
     pendingFocusEventIdRef.current = null;
     input.focus();
     input.select();
-  }, [inspectorOpen, selectedEvent?.id]);
+  }, [inspectorOpen, quickAddOpen, newCalOpen, selectedEvent?.id]);
 
   useEffect(() => {
     setEditingTitle(selectedEvent?.title ?? "");
@@ -378,6 +385,9 @@ export function CalendarWorkspace({
     }
   }, [selectedEvent, onPrepMeeting, showToast, formatErrorMessage]);
 
+  const slideClass =
+    periodSlide.dir > 0 ? "is-slide-next" : periodSlide.dir < 0 ? "is-slide-prev" : "";
+
   const visibleDays = useMemo(
     () => getVisibleDays(anchorDate, viewMode, customDayCount, weekStartsOn),
     [anchorDate, viewMode, customDayCount, weekStartsOn],
@@ -391,6 +401,30 @@ export function CalendarWorkspace({
     () => buildMonthMatrix(anchorDate, weekStartsOn),
     [anchorDate, weekStartsOn],
   );
+
+  const visibleEvents = useMemo(() => {
+    const candidates = [
+      today,
+      visibleDays[0],
+      visibleDays[visibleDays.length - 1],
+      miniMatrix[0]?.date,
+      miniMatrix[miniMatrix.length - 1]?.date,
+      monthMatrix[0]?.date,
+      monthMatrix[monthMatrix.length - 1]?.date,
+    ].filter((d): d is Date => Boolean(d));
+    let minMs = today.getTime();
+    let maxMs = today.getTime();
+    for (const d of candidates) {
+      const t = d.getTime();
+      if (t < minMs) minMs = t;
+      if (t > maxMs) maxMs = t;
+    }
+    return expandEventsForRange(
+      rawVisibleEvents,
+      addDays(new Date(minMs), -1),
+      addDays(new Date(maxMs), 2),
+    );
+  }, [rawVisibleEvents, today, visibleDays, miniMatrix, monthMatrix]);
 
   const busyDateKeys = useMemo(() => {
     const set = new Set<string>();
@@ -410,8 +444,8 @@ export function CalendarWorkspace({
   );
 
   const parsedQuickAdd = useMemo(
-    () => parseNaturalEventInput(quickAddInput, anchorDate, calendars, events),
-    [quickAddInput, anchorDate, calendars, events],
+    () => parseNaturalEventInput(quickAddInput, anchorDate, calendars, allEvents),
+    [quickAddInput, anchorDate, calendars, allEvents],
   );
 
   const activeSecondaryTzs = useMemo(
@@ -445,6 +479,7 @@ export function CalendarWorkspace({
 
   const stepPeriod = useCallback(
     (delta: 1 | -1) => {
+      setPeriodSlide((prev) => ({ seq: prev.seq + 1, dir: delta }));
       setAnchorDate((prev) => {
         if (viewMode === "month") {
           return new Date(prev.getFullYear(), prev.getMonth() + delta, 1);
@@ -463,6 +498,7 @@ export function CalendarWorkspace({
   }, []);
 
   const openQuickAdd = useCallback((prefill = "") => {
+    pendingFocusEventIdRef.current = null;
     setQuickAddInput(prefill);
     setQuickAddOpen(true);
     window.setTimeout(() => quickAddInputRef.current?.focus(), 0);
@@ -568,6 +604,11 @@ export function CalendarWorkspace({
         undo: async () => {
           try {
             await api.updateEvent({ id: selectedEvent.id, title: prevTitle });
+            setPendingCreatedEvents((prev) =>
+              prev.some((e) => e.id === selectedEvent.id)
+                ? prev.map((e) => (e.id === selectedEvent.id ? { ...e, title: prevTitle } : e))
+                : prev,
+            );
             onEventsChanged?.();
           } catch (err) {
             showToast(formatErrorMessage(err, "Could not undo rename."));
@@ -601,6 +642,15 @@ export function CalendarWorkspace({
           undo: async () => {
             try {
               await api.updateEvent({ id: selectedEvent.id, start_at: prevStart, end_at: prevEnd });
+              setPendingCreatedEvents((prev) =>
+                prev.some((e) => e.id === selectedEvent.id)
+                  ? prev.map((e) =>
+                      e.id === selectedEvent.id
+                        ? { ...e, start_at: prevStart, end_at: prevEnd }
+                        : e,
+                    )
+                  : prev,
+              );
               onEventsChanged?.();
             } catch (err) {
               showToast(formatErrorMessage(err, "Could not undo move."));
@@ -650,6 +700,10 @@ export function CalendarWorkspace({
             if (savedPrivateNote.trim()) {
               await api.setPrivateNote(recreated.id, savedPrivateNote);
             }
+            setPendingCreatedEvents((prev) => [
+              ...prev.filter((e) => e.id !== recreated.id),
+              recreated,
+            ]);
             setSelectedEventId(recreated.id);
             onEventsChanged?.();
           } catch (err) {
@@ -705,10 +759,9 @@ export function CalendarWorkspace({
       if (slotCreateInFlightRef.current) return;
       const targetCal =
         calendars.find((c) => !c.is_read_only && visibleCalendarIds.has(c.id) && c.is_primary) ??
-        calendars.find((c) => !c.is_read_only && visibleCalendarIds.has(c.id)) ??
-        calendars.find((c) => !c.is_read_only);
+        calendars.find((c) => !c.is_read_only && visibleCalendarIds.has(c.id));
       if (!targetCal) {
-        showToast("No writable calendar available.");
+        showToast("No visible writable calendar available.");
         return;
       }
       slotCreateInFlightRef.current = true;
@@ -762,25 +815,31 @@ export function CalendarWorkspace({
   const handleStageWheel = useCallback(
     (e: ReactWheelEvent<HTMLElement>) => {
       if (e.ctrlKey || e.metaKey || quickAddOpen || newCalOpen) return;
-      const target = e.target as HTMLElement | null;
+      const rawTarget = e.target as Node | null;
+      const target =
+        rawTarget instanceof HTMLElement ? rawTarget : rawTarget?.parentElement ?? null;
       if (
         target &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
-          target.isContentEditable)
+          target.isContentEditable ||
+          Boolean(target.closest(".cal-inspector")))
       ) {
         return;
       }
-      const absX = Math.abs(e.deltaX);
-      const absY = Math.abs(e.deltaY);
+      const scale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 480 : 1;
+      const deltaX = e.deltaX * scale;
+      const deltaY = e.deltaY * scale;
+      const absX = Math.abs(deltaX);
+      const absY = Math.abs(deltaY);
       const s = wheelStateRef.current;
       if (absX === 0 || absX <= absY) {
-        if (absY > absX * 1.5) s.accumX = 0;
+        s.accumX = 0;
         return;
       }
       const now = Date.now();
-      const dir: -1 | 1 = e.deltaX > 0 ? 1 : -1;
+      const dir: -1 | 1 = deltaX > 0 ? 1 : -1;
       const gap = now - s.lastEventMs;
 
       // Reset gesture state after a pause or when the user reverses direction.
@@ -804,7 +863,7 @@ export function CalendarWorkspace({
       s.lastEventMs = now;
       s.lastAbsDeltaX = absX;
       s.lastDir = dir;
-      s.accumX += e.deltaX;
+      s.accumX += deltaX;
 
       if (Math.abs(s.accumX) >= 48) {
         s.accumX = 0;
@@ -951,6 +1010,10 @@ export function CalendarWorkspace({
           setShareSlots([]);
           return;
         }
+        if (inspectorOpen) {
+          setInspectorOpen(false);
+          return;
+        }
       }
       if (isEditable || e.metaKey || e.ctrlKey || e.altKey) return;
 
@@ -1027,6 +1090,7 @@ export function CalendarWorkspace({
     api,
     quickAddOpen,
     shareMode,
+    inspectorOpen,
     jumpToday,
     stepPeriod,
     openQuickAdd,
@@ -1368,11 +1432,12 @@ export function CalendarWorkspace({
           onWheel={handleStageWheel}
         >
           <header
-            className={`cal-topbar ${!inspectorOpen ? "is-rightmost" : ""}`}
+            className="cal-topbar is-rightmost"
             data-tauri-drag-region
             onMouseDown={startWindowDragOnMouseDown}
             onDoubleClick={toggleWindowMaximizeOnDoubleClick}
           >
+            <div className="cal-topbar-inner">
             <div className="cal-topbar-group">
               <button
                 type="button"
@@ -1405,8 +1470,14 @@ export function CalendarWorkspace({
               >
                 <Icon name="chevronRight" size={14} />
               </button>
-              <h1 className="cal-period-heading" title={formatMonthHeading(anchorDate)}>
-                <span className="cal-period-full">{formatMonthHeading(anchorDate)}</span>
+              <h1
+                className="cal-period-heading"
+                aria-label={formatMonthHeading(anchorDate)}
+                title={formatMonthHeading(anchorDate)}
+              >
+                <span className="cal-period-full" aria-hidden="true">
+                  {formatMonthHeading(anchorDate)}
+                </span>
                 <span className="cal-period-short" aria-hidden="true">
                   {formatMonthHeadingShort(anchorDate)}
                 </span>
@@ -1452,7 +1523,9 @@ export function CalendarWorkspace({
                   aria-label={
                     localOnlyMode
                       ? "Calendar sync paused while Local-only mode is enabled"
-                      : "Sync calendars"
+                      : syncingCaldav
+                        ? "Syncing calendars…"
+                        : "Sync calendars"
                   }
                   title={
                     localOnlyMode
@@ -1487,18 +1560,17 @@ export function CalendarWorkspace({
                 <span className="cal-btn-label">Share times</span>
                 <KeyboardHint subtle>S</KeyboardHint>
               </button>
-              {!inspectorOpen && (
-                <button
-                  type="button"
-                  className="btn-icon"
-                  aria-label="Toggle event inspector"
-                  aria-pressed={inspectorOpen}
-                  title="Toggle Event Inspector (I)"
-                  onClick={() => setInspectorOpen((o) => !o)}
-                >
-                  <Icon name="paneList" size={14} />
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Toggle event inspector"
+                aria-pressed={inspectorOpen}
+                title="Toggle Event Inspector (I)"
+                onClick={() => setInspectorOpen((o) => !o)}
+              >
+                <Icon name="paneList" size={14} />
+              </button>
+            </div>
             </div>
           </header>
 
@@ -1516,7 +1588,8 @@ export function CalendarWorkspace({
                     <span className="cal-tz-tag is-primary">{localTzShort}</span>
                   </div>
                   <div
-                    className="cal-days-head-cols"
+                    key={`head-${periodSlide.seq}`}
+                    className={`cal-days-head-cols ${slideClass}`}
                     style={{ gridTemplateColumns: `repeat(${visibleDays.length}, 1fr)` }}
                   >
                     {visibleDays.map((day) => {
@@ -1538,7 +1611,8 @@ export function CalendarWorkspace({
                 <div className="cal-allday-row">
                   <div className="cal-allday-gutter">All-day</div>
                   <div
-                    className="cal-allday-cols"
+                    key={`allday-${periodSlide.seq}`}
+                    className={`cal-allday-cols ${slideClass}`}
                     style={{ gridTemplateColumns: `repeat(${visibleDays.length}, 1fr)` }}
                   >
                     {visibleDays.map((day) => {
@@ -1551,7 +1625,7 @@ export function CalendarWorkspace({
                             const cal = calendarById.get(ev.calendar_id);
                             return (
                               <button
-                                key={ev.id}
+                                key={`${ev.id}:${ev.start_at}`}
                                 type="button"
                                 className={`cal-allday-pill ${calendarColorClass(cal?.color_preset ?? "cobalt")}`}
                                 onClick={() => {
@@ -1610,7 +1684,8 @@ export function CalendarWorkspace({
 
                   {/* Day Columns */}
                   <div
-                    className={`cal-day-columns ${shareMode ? "is-share-mode" : ""}`}
+                    key={`cols-${periodSlide.seq}`}
+                    className={`cal-day-columns ${shareMode ? "is-share-mode" : ""} ${slideClass}`}
                     style={{ gridTemplateColumns: `repeat(${visibleDays.length}, 1fr)` }}
                   >
                     {visibleDays.map((day) => {
@@ -1670,7 +1745,7 @@ export function CalendarWorkspace({
 
                             return (
                               <button
-                                key={item.event.id}
+                                key={`${item.event.id}:${item.event.start_at}`}
                                 type="button"
                                 className={stateClass}
                                 data-testid={`cal-event-${item.event.id}`}
@@ -1749,7 +1824,11 @@ export function CalendarWorkspace({
 
           {/* MONTH VIEW */}
           {viewMode === "month" && (
-            <div className="cal-month-grid" data-testid="cal-month-view">
+            <div
+              key={`month-${periodSlide.seq}`}
+              className={`cal-month-grid ${slideClass}`}
+              data-testid="cal-month-view"
+            >
               {(weekStartsOn === "sunday"
                 ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
                 : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -1771,7 +1850,7 @@ export function CalendarWorkspace({
                       const cal = calendarById.get(ev.calendar_id);
                       return (
                         <button
-                          key={ev.id}
+                          key={`${ev.id}:${ev.start_at}`}
                           type="button"
                           className={`cal-month-ev-chip ${calendarColorClass(cal?.color_preset ?? "cobalt")}`}
                           onClick={() => {
@@ -1791,7 +1870,11 @@ export function CalendarWorkspace({
 
           {/* AGENDA VIEW */}
           {viewMode === "agenda" && (
-            <div className="cal-agenda-list" data-testid="cal-agenda-view">
+            <div
+              key={`agenda-${periodSlide.seq}`}
+              className={`cal-agenda-list ${slideClass}`}
+              data-testid="cal-agenda-view"
+            >
               {visibleDays.map((day) => {
                 const dayEvs = visibleEvents
                   .filter((ev) => eventOccursOnLocalDay(ev, day))
@@ -1809,7 +1892,7 @@ export function CalendarWorkspace({
                       const cal = calendarById.get(ev.calendar_id);
                       return (
                         <button
-                          key={ev.id}
+                          key={`${ev.id}:${ev.start_at}`}
                           type="button"
                           className={`cal-agenda-row ${calendarColorClass(cal?.color_preset ?? "cobalt")} ${ev.id === selectedEventId ? "is-selected" : ""}`}
                           onClick={() => {
@@ -1915,17 +1998,10 @@ export function CalendarWorkspace({
               </button>
             </div>
           )}
-        </section>
-
-        {/* RIGHT EVENT INSPECTOR */}
+        {/* FLOATING EVENT INSPECTOR POPUP (overlaps stage so calendar grid never shifts) */}
         {inspectorOpen && (
           <aside className="cal-inspector" aria-label="Event details" data-testid="cal-inspector">
-            <div
-              className="cal-inspector-topbar"
-              data-tauri-drag-region
-              onMouseDown={startWindowDragOnMouseDown}
-              onDoubleClick={toggleWindowMaximizeOnDoubleClick}
-            >
+            <div className="cal-inspector-topbar">
               {selectedCal ? (
                 <span className="hearth-chip">
                   <span
@@ -2220,6 +2296,7 @@ export function CalendarWorkspace({
             )}
           </aside>
         )}
+        </section>
       </main>
 
       {/* Natural-Language Quick Add Sheet (100% Local Parser) */}
