@@ -520,11 +520,11 @@ describe("Fix 4: Overlay open -> close cycles preserve arrow navigation", () => 
         );
       });
       expect(
-        container.querySelector('[role="menu"][aria-label="Thread actions"]'),
+        document.querySelector('[role="menu"][aria-label="Thread actions"]'),
       ).not.toBeNull();
       await press("Escape");
       expect(
-        container.querySelector('[role="menu"][aria-label="Thread actions"]'),
+        document.querySelector('[role="menu"][aria-label="Thread actions"]'),
       ).toBeNull();
       await assertArrowsAndCategoryCycleWork();
     },
