@@ -600,7 +600,7 @@ describe("CalendarWorkspace UI", () => {
     }
   });
 
-  it("deploys a new event block and focuses the inspector title input when clicking a calendar slot", async () => {
+  it("deploys a discardable local draft on slot click (removed on Escape or click-outside) and saves on Enter/Save", async () => {
     const api = createStubApi();
     const onEventsChanged = vi.fn();
     container = document.createElement("div");
@@ -629,37 +629,75 @@ describe("CalendarWorkspace UI", () => {
     });
     expect(container.querySelector('[data-testid="cal-inspector"]')).toBeNull();
 
-    // Click an empty hour slot
+    // 1. Click an empty hour slot -> creates a local draft WITHOUT calling api.createEvent
     const slots = container.querySelectorAll(".cal-hour-slot");
     expect(slots.length).toBeGreaterThan(2);
     await act(async () => {
       (slots[2] as HTMLElement).click();
     });
+    expect(api.createEvent).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="cal-quickadd-modal"]')).toBeNull();
+    expect(container.querySelector('[data-testid="cal-event-__hearth_draft_event__"]')).toBeTruthy();
+    const titleInput = container.querySelector(".cal-insp-title-input") as HTMLInputElement;
+    expect(titleInput).toBeTruthy();
+    expect(titleInput.placeholder).toBe("New Event");
+    expect(document.activeElement).toBe(titleInput);
 
+    // 2. Pressing Escape discards the unsaved draft cleanly
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="cal-event-__hearth_draft_event__"]')).toBeNull();
+    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeNull();
+    expect(api.createEvent).not.toHaveBeenCalled();
+
+    // 3. Clicking outside the inspector discards an unsaved draft even if typed into
+    await act(async () => {
+      (slots[2] as HTMLElement).click();
+    });
+    const titleInput2 = container.querySelector(".cal-insp-title-input") as HTMLInputElement;
+    await act(async () => {
+      setNativeInputValue(titleInput2, "Abandoned Draft");
+    });
+    expect(
+      container.querySelector('[data-testid="cal-event-__hearth_draft_event__"]')?.textContent,
+    ).toContain("Abandoned Draft");
+    const topbar = container.querySelector(".cal-topbar") as HTMLElement;
+    await act(async () => {
+      topbar.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="cal-event-__hearth_draft_event__"]')).toBeNull();
+    expect(container.querySelector('[data-testid="cal-inspector"]')).toBeNull();
+    expect(api.createEvent).not.toHaveBeenCalled();
+
+    // 4. Typing a title and clicking Save commits the event via api.createEvent
+    await act(async () => {
+      (slots[2] as HTMLElement).click();
+    });
+    const titleInput3 = container.querySelector(".cal-insp-title-input") as HTMLInputElement;
+    await act(async () => {
+      setNativeInputValue(titleInput3, "Confirmed Sync");
+    });
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-draft-save-btn"]') as HTMLButtonElement).click();
+    });
     expect(api.createEvent).toHaveBeenCalledTimes(1);
     const req = (api.createEvent as ReturnType<typeof vi.fn>).mock
       .calls[0][0] as CreateCalendarEventRequest;
     expect(req.calendar_id).toBe("cal-work");
-    expect(req.title).toBe("New Event");
+    expect(req.title).toBe("Confirmed Sync");
     expect(new Date(req.end_at).getTime() - new Date(req.start_at).getTime()).toBe(60 * 60_000);
-    expect(container.querySelector('[data-testid="cal-quickadd-modal"]')).toBeNull();
     expect(onEventsChanged).toHaveBeenCalled();
-
-    // New block is rendered immediately and inspector opens with focused title input
+    expect(container.querySelector('[data-testid="cal-event-__hearth_draft_event__"]')).toBeNull();
     expect(container.querySelector('[data-testid="cal-event-ev-created"]')).toBeTruthy();
-    const titleInput = container.querySelector(".cal-insp-title-input") as HTMLInputElement;
-    expect(titleInput).toBeTruthy();
-    expect(titleInput.value).toBe("New Event");
-    expect(document.activeElement).toBe(titleInput);
-    expect(titleInput.selectionStart).toBe(0);
-    expect(titleInput.selectionEnd).toBe("New Event".length);
 
     // Renaming and clicking Undo reverts the pending event title immediately
+    const savedTitleInput = container.querySelector(".cal-insp-title-input") as HTMLInputElement;
     await act(async () => {
-      setNativeInputValue(titleInput, "Design Sync");
+      setNativeInputValue(savedTitleInput, "Design Sync");
     });
     await act(async () => {
-      titleInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      savedTitleInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(
       container.querySelector('[data-testid="cal-event-ev-created"]')?.textContent,
@@ -673,7 +711,7 @@ describe("CalendarWorkspace UI", () => {
     });
     expect(
       container.querySelector('[data-testid="cal-event-ev-created"]')?.textContent,
-    ).toContain("New Event");
+    ).toContain("Confirmed Sync");
 
     // Share times mode still paints a slot without calling createEvent
     await act(async () => {
@@ -683,6 +721,86 @@ describe("CalendarWorkspace UI", () => {
       (slots[3] as HTMLElement).click();
     });
     expect(api.createEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("pops out a timed event on drag, snaps to 15-min slots on drop, and cancels cleanly on Escape", async () => {
+    const api = createStubApi();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={SAMPLE_CALENDARS}
+          events={SAMPLE_EVENTS}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-view-day"]') as HTMLButtonElement).click();
+    });
+
+    const cols = container.querySelector(".cal-day-columns") as HTMLElement;
+    vi.spyOn(cols, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 600,
+      height: 800,
+      right: 600,
+      bottom: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    const evBtn = container.querySelector('[data-testid="cal-event-ev-1"]') as HTMLButtonElement;
+    expect(evBtn).toBeTruthy();
+
+    // Drag down and cancel with Escape -> no updateEvent call
+    await act(async () => {
+      evBtn.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { clientX: 100, clientY: 152, bubbles: true }),
+      );
+    });
+    expect(container.querySelector('[data-testid="cal-drag-preview"]')).toBeTruthy();
+    expect(evBtn.className).toContain("is-drag-origin");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="cal-drag-preview"]')).toBeNull();
+    expect(api.updateEvent).not.toHaveBeenCalled();
+
+    // Drag down 1 hour (default hourHeightPx = 54) and drop -> calls updateEvent shifted +1h
+    const origStartMs = new Date(SAMPLE_EVENTS[0].start_at).getTime();
+    const origEndMs = new Date(SAMPLE_EVENTS[0].end_at).getTime();
+    await act(async () => {
+      evBtn.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { clientX: 100, clientY: 154, bubbles: true }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointerup", { clientX: 100, clientY: 154, bubbles: true }),
+      );
+    });
+    expect(container.querySelector('[data-testid="cal-drag-preview"]')).toBeNull();
+    expect(api.updateEvent).toHaveBeenCalledWith({
+      id: "ev-1",
+      start_at: new Date(origStartMs + 60 * 60_000).toISOString(),
+      end_at: new Date(origEndMs + 60 * 60_000).toISOString(),
+    });
   });
 
   it("refuses to create a slot event on a hidden calendar when all visible calendars are read-only", async () => {

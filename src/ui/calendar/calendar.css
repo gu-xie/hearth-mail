@@ -840,7 +840,88 @@
   font-family: inherit;
   color: var(--text-primary);
   transition: background var(--dur-fast) var(--ease-snappy),
-    border-color var(--dur-fast) var(--ease-snappy);
+    border-color var(--dur-fast) var(--ease-snappy),
+    transform var(--dur-fast) var(--ease-snappy),
+    box-shadow var(--dur-fast) var(--ease-snappy),
+    opacity var(--dur-fast) var(--ease-snappy);
+}
+
+.cal-event.is-draggable {
+  cursor: grab;
+  touch-action: none;
+}
+
+.cal-event.is-draggable:active {
+  cursor: grabbing;
+  transform: scale(0.985);
+}
+
+.cal-event.is-draft {
+  border-style: dashed;
+  border-color: var(--space-color, var(--accent));
+  box-shadow: var(--specular-top), 0 0 0 1px color-mix(in srgb, var(--space-color, var(--accent)) 35%, transparent);
+}
+
+.cal-event.is-drag-origin {
+  opacity: 0.3;
+  border-style: dashed;
+  box-shadow: none;
+}
+
+.cal-event.is-dragging {
+  z-index: 32;
+  pointer-events: none;
+  cursor: grabbing;
+  transform: scale(1.03);
+  border-color: var(--space-color, var(--accent));
+  box-shadow: var(--specular-top), var(--shadow-popover);
+  background: var(--bg-elevated);
+  transition: left var(--dur-fast) var(--ease-snappy),
+    top var(--dur-fast) var(--ease-snappy),
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+@keyframes cal-event-drop {
+  0% {
+    transform: scale(1.035);
+    box-shadow: var(--specular-top), var(--shadow-popover);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: var(--specular-top);
+  }
+}
+
+.cal-event.is-just-dropped {
+  animation: cal-event-drop var(--dur-context) var(--ease-spring);
+}
+
+.cal-day-columns.is-dragging-active {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.cal-day-col.is-drop-target {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+
+.cal-draft-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .cal-event.is-draggable:active,
+  .cal-event.is-dragging {
+    transform: none;
+    transition: none;
+  }
+
+  .cal-event.is-just-dropped {
+    animation: none;
+  }
 }
 
 .cal-event::before {
