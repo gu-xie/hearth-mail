@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, FetchedThread, SenderBundlePref, Thread } from "../../../contracts";
 import { BROWSER_DEMO_THREADS } from "../../../demoFallback";
 import { SplitInboxView } from "../SplitInboxView";
-import { DEFAULT_SPLIT_CATEGORIES } from "../inboxState";
+import { DEFAULT_SPLIT_CATEGORIES, computeUpdatesSubCategoryCounts } from "../inboxState";
 import {
   DEFAULT_SENDER_BUNDLE_PREFS,
   buildNotificationListRows,
@@ -416,5 +416,143 @@ describe("Notification bundling UI, keyboard Enter expand/collapse, and per-send
     });
     expect(container.querySelector(".bundle-row")).toBeNull();
     expect(container.querySelector('[data-thread-id="thr-demo-3"]')).not.toBeNull();
+  });
+
+  it("defensively deduplicates duplicate thread IDs in notification bundles and excludes snoozed threads from Updates sub-label counts", () => {
+    const t1 = makeAlert({
+      id: "rh-dup-1",
+      subject: "Your buy order for AAPL was executed",
+      last_message_at: "2026-12-15T16:00:00Z",
+      category_id: "updates",
+      sub_category_id: "notifications",
+    });
+    const t2 = makeAlert({
+      id: "rh-dup-2",
+      subject: "Your buy order for MSFT was executed",
+      last_message_at: "2026-12-15T15:00:00Z",
+      category_id: "updates",
+      sub_category_id: "notifications",
+    });
+    const snoozed = makeAlert({
+      id: "rh-snoozed-1",
+      subject: "Your buy order for NVDA was executed",
+      last_message_at: "2026-12-15T14:00:00Z",
+      category_id: "updates",
+      sub_category_id: "notifications",
+      snoozed_until: "2026-12-16T14:00:00Z",
+    });
+
+    const rows = buildNotificationListRows([t1, t2, t1, t2], {
+      bundlingActive: true,
+      prefs: DEFAULT_SENDER_BUNDLE_PREFS,
+      expandedBundleIds: new Set(["bundle:robinhood.com:2026-12-15"]),
+      getDayKey: utcCalendarDayKey,
+    });
+    expect(rows[0].kind).toBe("bundle");
+    if (rows[0].kind === "bundle") {
+      expect(rows[0].bundle.count).toBe(2);
+      expect(rows[0].bundle.threads).toHaveLength(2);
+    }
+    const children = rows.filter((r) => r.kind === "thread");
+    expect(children).toHaveLength(2);
+
+    const subCounts = computeUpdatesSubCategoryCounts(
+      [t1, t2, snoozed],
+      DEFAULT_SPLIT_CATEGORIES,
+      "all",
+    );
+    expect(subCounts.all).toBe(2);
+    expect(subCounts.bySlug.notifications).toBe(2);
+  });
+
+  it("refetches cached thread details when message_count updates and keeps middle-panel count aligned with hydrated messages", async () => {
+    const makeMessage = (id: string, sentAt: string) => ({
+      id,
+      thread_id: "thr-sync-count",
+      account_id: "acc-1",
+      provider_message_id: id,
+      from_addr: { name: "Alex", email: "alex@example.com" },
+      to_addrs: [{ name: "Sam", email: "sam@example.com" }],
+      cc_addrs: [],
+      bcc_addrs: [],
+      subject: "Conversation Count",
+      snippet: `Body ${id}`,
+      body_text: `Body ${id}`,
+      body_html: null,
+      sent_at: sentAt,
+      is_unread: false,
+      is_draft: false,
+      has_attachments: false,
+      label_ids: ["INBOX"],
+      created_at: sentAt,
+    });
+
+    const initialThread: Thread = makeAlert({
+      id: "thr-sync-count",
+      category_id: "primary",
+      subject: "Conversation Count",
+      message_count: 2,
+      last_message_at: "2026-12-15T15:00:00Z",
+    });
+
+    const updatedThread: Thread = {
+      ...initialThread,
+      message_count: 4,
+      last_message_at: "2026-12-15T16:00:00Z",
+    };
+
+    const getThread = vi
+      .fn<() => Promise<FetchedThread>>()
+      .mockResolvedValueOnce({
+        thread: initialThread,
+        labels: [],
+        messages: [
+          makeMessage("m1", "2026-12-15T14:00:00Z"),
+          makeMessage("m2", "2026-12-15T15:00:00Z"),
+        ],
+      })
+      .mockResolvedValueOnce({
+        thread: updatedThread,
+        labels: [],
+        messages: [
+          makeMessage("m1", "2026-12-15T14:00:00Z"),
+          makeMessage("m2", "2026-12-15T15:00:00Z"),
+          makeMessage("m3", "2026-12-15T15:30:00Z"),
+          makeMessage("m4", "2026-12-15T16:00:00Z"),
+        ],
+      });
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={[initialThread]}
+          accounts={ACCOUNTS}
+          initialCategoryId="primary"
+          api={{ enqueueOp: vi.fn(), undoOp: vi.fn(), getThread }}
+        />,
+      );
+    });
+
+    expect(getThread).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".row-msg-count")?.textContent?.trim()).toBe("[2]");
+    expect(container.querySelector(".thread-meta-bar")?.textContent).toContain("2 messages");
+
+    // Simulate background sync updating the thread to 4 messages: cached 2-message snapshot must refresh.
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={[updatedThread]}
+          accounts={ACCOUNTS}
+          initialCategoryId="primary"
+          api={{ enqueueOp: vi.fn(), undoOp: vi.fn(), getThread }}
+        />,
+      );
+    });
+
+    expect(getThread).toHaveBeenCalledTimes(2);
+    expect(container.querySelector(".row-msg-count")?.textContent?.trim()).toBe("[4]");
+    expect(container.querySelector(".thread-meta-bar")?.textContent).toContain("4 messages");
   });
 });

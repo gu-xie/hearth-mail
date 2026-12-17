@@ -773,6 +773,7 @@ export function SplitInboxView({
   const [loadedFetchedMap, setLoadedFetchedMap] = useState<
     Record<string, FetchedThread>
   >({});
+  const lastFetchedSigRef = useRef<Record<string, string>>({});
   const [fetchingThreadId, setFetchingThreadId] = useState<string | null>(null);
   const [failedThreadIds, setFailedThreadIds] = useState<Record<string, boolean>>({});
   const fetchingIds = useRef(new Set<string>());
@@ -845,8 +846,9 @@ export function SplitInboxView({
 
     void listenHearthEvent("hearth://thread-updated", (payload) => {
       if (!active) return;
-      if (payload.category_id && payload.reason !== "classified") {
-        // Refresh selected thread cache if updated remotely
+      if (payload.reason !== "classified") {
+        // Refresh cached thread details whenever sync, sent backfill, or remote ops update it
+        delete lastFetchedSigRef.current[payload.thread_id];
         setLoadedFetchedMap((prev) => {
           if (!prev[payload.thread_id]) return prev;
           const next = { ...prev };
@@ -1078,12 +1080,17 @@ export function SplitInboxView({
   // Load full thread messages when selectedThread changes and getThread is provided
   const loadThreadDetails = useCallback(
     (thread: Thread, retry = false) => {
+      const fetchSig = `${thread.message_count}:${thread.last_message_at}`;
+      const cached = loadedFetchedMap[thread.id];
+      const cachedIsFresh = Boolean(
+        cached && !retry && lastFetchedSigRef.current[thread.id] === fetchSig,
+      );
       if (
         fetchingIds.current.has(thread.id) ||
         (!retry && failedThreadIds[thread.id]) ||
         selectedFetchedThread?.thread.id === thread.id ||
         fetchedThreadsById?.[thread.id] ||
-        loadedFetchedMap[thread.id] ||
+        cachedIsFresh ||
         !api.getThread
       ) {
         return;
@@ -1094,6 +1101,7 @@ export function SplitInboxView({
       void api
         .getThread(thread.id)
         .then((fetched) => {
+          lastFetchedSigRef.current[thread.id] = fetchSig;
           setLoadedFetchedMap((prev) => ({ ...prev, [thread.id]: fetched }));
         })
         .catch(() => {
@@ -3346,17 +3354,42 @@ export function SplitInboxView({
   }, [visibleThreads]);
 
   const displayThreads = useMemo(() => {
-    if (state.folder !== "sent") return visibleThreads;
-    return visibleThreads.map((thread) => ({
-      ...thread,
-      participants: [
-        {
-          name: formatSentRecipientsLabel(thread, accounts, selfEmails),
-          email: "",
-        },
-      ],
-    }));
-  }, [state.folder, visibleThreads, accounts, selfEmails]);
+    const syncLoadedCount = (thread: Thread): Thread => {
+      const fetched = loadedFetchedMap[thread.id];
+      const fetchSig = `${thread.message_count}:${thread.last_message_at}`;
+      if (
+        fetched &&
+        lastFetchedSigRef.current[thread.id] === fetchSig &&
+        fetched.messages.length > 0 &&
+        fetched.thread.message_count === fetched.messages.length &&
+        fetched.messages.length !== thread.message_count
+      ) {
+        return { ...thread, message_count: fetched.messages.length };
+      }
+      return thread;
+    };
+    if (state.folder !== "sent") {
+      let changed = false;
+      const mapped = visibleThreads.map((thread) => {
+        const next = syncLoadedCount(thread);
+        if (next !== thread) changed = true;
+        return next;
+      });
+      return changed ? mapped : visibleThreads;
+    }
+    return visibleThreads.map((thread) => {
+      const synced = syncLoadedCount(thread);
+      return {
+        ...synced,
+        participants: [
+          {
+            name: formatSentRecipientsLabel(synced, accounts, selfEmails),
+            email: "",
+          },
+        ],
+      };
+    });
+  }, [state.folder, visibleThreads, loadedFetchedMap, accounts, selfEmails]);
 
   const resolveOriginalThread = useCallback(
     (thread: Thread) => visibleThreadById.get(thread.id) ?? thread,
