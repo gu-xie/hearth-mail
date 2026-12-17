@@ -22,6 +22,8 @@
 
 .cal-mode-btn {
   height: var(--space-7);
+  min-width: 0;
+  padding: 0 var(--space-1);
   border: var(--hairline) solid transparent;
   background: transparent;
   border-radius: var(--radius-xs);
@@ -38,6 +40,12 @@
   transition: background var(--dur-fast) var(--ease-snappy),
     border-color var(--dur-fast) var(--ease-snappy),
     color var(--dur-fast) var(--ease-snappy);
+}
+
+.cal-mode-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cal-mode-btn:hover {
@@ -114,6 +122,8 @@
 .cal-mini-day {
   position: relative;
   height: var(--cal-mini-day-size);
+  min-width: 0;
+  padding: 0;
   border: var(--hairline) solid transparent;
   background: transparent;
   border-radius: var(--radius-xs);

@@ -32,7 +32,7 @@ function getShortcutGroups(): ShortcutGroup[] {
           label: "Scroll reader down / up",
           keys: ["Space", formatShortcut({ shift: true, key: "Space" })],
         },
-        { label: "Go to Inbox", keys: ["G I"] },
+        { label: "Go to Inbox", keys: win ? ["G I"] : ["⌘1", "G I"] },
         { label: "Go to Calendar", keys: win ? ["G C"] : ["⌘2", "G C"] },
         { label: "Go to Drafts", keys: ["G D"] },
         { label: "Go to Snoozed", keys: ["G B"] },

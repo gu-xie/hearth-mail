@@ -214,6 +214,7 @@ afterEach(() => {
   container?.remove();
   container = null;
   localStorage.removeItem("hearth.calendar.hourHeight");
+  localStorage.removeItem("hearth-pane-layout:main");
 });
 
 function setNativeInputValue(input: HTMLInputElement, value: string) {
@@ -1755,5 +1756,96 @@ describe("CalendarWorkspace UI", () => {
     const footer = container.querySelector<HTMLElement>(".sidebar-footer")!;
     expect(switcher).toBeTruthy();
     expect(switcher.nextElementSibling).toBe(footer);
+  });
+
+  it("shares sidebar width, rail toggle, resize divider, shortcuts button, active space, and tablist arrow navigation", async () => {
+    const prevWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
+    localStorage.setItem(
+      "hearth-pane-layout:main",
+      JSON.stringify({ sidebar: "expanded", listHidden: false, sidebarWidth: 280, listWidth: 410 }),
+    );
+    const api = createStubApi();
+    const onSwitchToMail = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root?.render(
+          <CalendarWorkspace
+            calendars={SAMPLE_CALENDARS}
+            events={[]}
+            spaces={[
+              {
+                id: "sp-work",
+                name: "Work",
+                color_preset: "cobalt",
+                account_ids: [],
+                sort_order: 0,
+                created_at: "2026-01-01T00:00:00Z",
+              },
+            ]}
+            activeSpaceId="sp-work"
+            theme="dark"
+            api={api}
+            onSwitchToMail={onSwitchToMail}
+            onOpenSettings={vi.fn()}
+            onToggleTheme={vi.fn()}
+            showWindowControls={false}
+          />,
+        );
+      });
+
+      const shell = container.querySelector<HTMLElement>('[data-testid="calendar-workspace"]')!;
+      expect(shell.style.getPropertyValue("--sidebar-width")).toBe("280px");
+      expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+      expect(shell.classList.contains("has-active-space")).toBe(true);
+      expect(shell.classList.contains("space-preset-cobalt")).toBe(true);
+      expect(shell.getAttribute("data-active-space")).toBe("sp-work");
+
+      // Keyboard-resizing the shared PaneDivider updates --sidebar-width and persists
+      const divider = container.querySelector<HTMLElement>('.pane-divider[aria-controls="calendar-sidebar"]')!;
+      expect(divider).toBeTruthy();
+      await act(async () => {
+        divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      });
+      expect(shell.style.getPropertyValue("--sidebar-width")).toBe("290px");
+      expect(JSON.parse(localStorage.getItem("hearth-pane-layout:main")!).sidebarWidth).toBe(290);
+
+      // Footer includes both Theme and Keyboard Shortcuts (?) buttons matching Mail
+      const utilBtns = container.querySelectorAll(".sidebar-footer-utils .sidebar-util-btn");
+      expect(utilBtns.length).toBe(2);
+      const helpBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Keyboard shortcuts"]')!;
+      await act(async () => {
+        helpBtn.click();
+      });
+      expect(helpBtn.getAttribute("aria-expanded")).toBe("true");
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(helpBtn.getAttribute("aria-expanded")).toBe("false");
+
+      // ArrowLeft inside the workspace mode tablist switches to Mail instead of stepping the calendar
+      const calTab = container.querySelector<HTMLButtonElement>('[data-testid="mode-switch-calendar"]')!;
+      const headingBefore = container.querySelector("h1")?.textContent;
+      await act(async () => {
+        calTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+      });
+      expect(onSwitchToMail).toHaveBeenCalledTimes(1);
+      expect(container.querySelector("h1")?.textContent).toBe(headingBefore);
+
+      // Collapse sidebar toggle switches to rail mode and hides divider
+      const collapseBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Collapse sidebar"]')!;
+      await act(async () => {
+        collapseBtn.click();
+      });
+      expect(shell.getAttribute("data-sidebar")).toBe("rail");
+      expect(container.querySelector(".pane-divider")).toBeNull();
+      expect(JSON.parse(localStorage.getItem("hearth-pane-layout:main")!).sidebar).toBe("rail");
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: prevWidth, configurable: true });
+    }
   });
 });

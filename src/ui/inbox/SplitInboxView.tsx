@@ -1,4 +1,3 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AccountTabSource,
   Calendar,
@@ -42,6 +41,7 @@ import { ShortcutsHud } from "./ShortcutsHud";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { Icon } from "../shared/Icon";
+import { WorkspaceModeSwitch } from "../shared/WorkspaceModeSwitch";
 import {
   startWindowDragOnMouseDown,
   toggleWindowMaximizeOnDoubleClick,
@@ -58,7 +58,6 @@ import {
   formatShortcut,
   formatUpdatesSubShortcut,
   isWindows,
-  matchesPlatformModAltKey,
 } from "../shared/platform";
 import {
   useCallback,
@@ -163,7 +162,7 @@ import {
 } from "../compose/localDraftStore";
 import { DraftsView } from "./DraftsView";
 import { openPopout } from "../popout/popout";
-import { PaneDivider, usePaneLayout } from "./PaneLayout";
+import { PaneDivider, usePaneLayout, useSidebarToggleShortcuts } from "./PaneLayout";
 import "./inbox.css";
 import "./syncFeedback.css";
 import "./categoryNavigation.css";
@@ -650,51 +649,15 @@ export function SplitInboxView({
     document.addEventListener("keydown", back);
     return () => document.removeEventListener("keydown", back);
   }, [searchOpen, shortcutsEnabled, narrow, reading, setReading]);
-  const lastSidebarMenuToggleAtRef = useRef<number | null>(null);
-  const lastSidebarKeyToggleAtRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!shortcutsEnabled) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        !event.defaultPrevented &&
-        matchesPlatformModAltKey(event, { key: "s", code: "KeyS" })
-      ) {
-        event.preventDefault();
-        if (event.repeat) return;
-        if (nativeWindow) {
-          const now = Date.now();
-          const lastMenuAt = lastSidebarMenuToggleAtRef.current;
-          if (lastMenuAt !== null && now - lastMenuAt < 300) {
-            lastSidebarMenuToggleAtRef.current = null;
-            return;
-          }
-          lastSidebarKeyToggleAtRef.current = now;
-        }
-        toggleSidebar();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [toggleSidebar, shortcutsEnabled, nativeWindow]);
-  useEffect(() => {
-    if (!nativeWindow || !shortcutsEnabled) return;
-    let active = true;
-    let unlisten: (() => void) | undefined;
-    void getCurrentWindow().listen<string>("hearth://pane", ({ payload }) => {
-      if (payload === "sidebar") {
-        const now = Date.now();
-        const lastKeyAt = lastSidebarKeyToggleAtRef.current;
-        if (lastKeyAt !== null && now - lastKeyAt < 300) {
-          lastSidebarKeyToggleAtRef.current = null;
-          return;
-        }
-        lastSidebarMenuToggleAtRef.current = now;
-        toggleSidebar();
-      }
-      if (payload === "list") setLayout((prev) => ({ ...prev, listHidden: !prev.listHidden }));
-    }).then((stop) => { if (active) unlisten = stop; else stop(); });
-    return () => { active = false; unlisten?.(); };
-  }, [nativeWindow, shortcutsEnabled, setLayout, toggleSidebar]);
+  const toggleListPane = useCallback(
+    () => setLayout((prev) => ({ ...prev, listHidden: !prev.listHidden })),
+    [setLayout],
+  );
+  useSidebarToggleShortcuts(toggleSidebar, {
+    enabled: shortcutsEnabled,
+    nativeWindow,
+    onToggleList: toggleListPane,
+  });
   const allCategories = useMemo(
     () => (categories.length > 0 ? categories : DEFAULT_SPLIT_CATEGORIES),
     [categories],
@@ -4099,33 +4062,7 @@ export function SplitInboxView({
         </div>
 
         {onSwitchToCalendar && (
-          <div className="sidebar-mode-switch-wrap">
-            <div className="sidebar-mode-switch" role="tablist" aria-label="Workspace mode">
-              <button
-                type="button"
-                role="tab"
-                aria-selected="true"
-                className="cal-mode-btn active"
-                data-testid="mode-switch-mail"
-                title={isWindows() ? "Mail (G I)" : "Mail (⌘1)"}
-              >
-                <Icon name="mail" size={14} />
-                <span>Mail</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected="false"
-                className="cal-mode-btn"
-                data-testid="mode-switch-calendar"
-                onClick={() => onSwitchToCalendar()}
-                title={isWindows() ? "Calendar (G C)" : "Calendar (⌘2 · G C)"}
-              >
-                <Icon name="calendar" size={14} />
-                <span>Calendar</span>
-              </button>
-            </div>
-          </div>
+          <WorkspaceModeSwitch active="mail" onSelectCalendar={() => onSwitchToCalendar()} />
         )}
 
         <div className="sidebar-footer">
@@ -4165,7 +4102,7 @@ export function SplitInboxView({
         </div>
       </aside>
 
-      {sidebar === "expanded" && <PaneDivider label="Resize sidebar" controls="inbox-sidebar" value={layout.sidebarWidth} min={180} max={320} reset={224} onChange={(sidebarWidth) => setLayout((prev) => ({ ...prev, sidebarWidth }))} />}
+      {sidebar === "expanded" && <PaneDivider label="Resize sidebar" controls="inbox-sidebar" cssVar="--sidebar-width" value={layout.sidebarWidth} min={180} max={320} reset={224} onChange={(sidebarWidth) => setLayout((prev) => ({ ...prev, sidebarWidth }))} />}
       {/* Main 2-Pane Triage & Reader Area */}
       <main className="main-area">
         {state.folder === "drafts" ? (

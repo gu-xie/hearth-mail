@@ -209,6 +209,7 @@ function MainApp() {
     string | null
   >(null);
   const [settingsOpenSeq, setSettingsOpenSeq] = useState(0);
+  const settingsReturnViewRef = useRef<"inbox" | "calendar">("inbox");
 
   const openSettings = useCallback((tab: SettingsTabId) => {
     if (
@@ -218,9 +219,14 @@ function MainApp() {
     ) {
       document.activeElement.blur();
     }
+    setView((current) => {
+      if (current === "calendar" || current === "inbox") {
+        settingsReturnViewRef.current = current;
+      }
+      return "settings";
+    });
     setSettingsInitialTab(tab);
     setSettingsOpenSeq((seq) => seq + 1);
-    setView("settings");
   }, []);
   const handleOpenAiSettings = useCallback(() => {
     openSettings("ai");
@@ -1980,7 +1986,7 @@ function MainApp() {
         onExportData={handleExportData}
         onClose={() => {
           setSettingsReconnectAccountId(null);
-          setView("inbox");
+          setView(settingsReturnViewRef.current);
         }}
         onAccountsChanged={() => void refreshInboxData()}
         spaces={showDemoData ? demoSpaces : spaces}
@@ -2054,13 +2060,17 @@ function MainApp() {
   return (
     <>
       <AtmosphereBackdrop render={backdropRender} />
-      {secondaryView}
-      {/* Keep the live inbox's operation queue available to native pop-outs. */}
+      {view === "onboarding" || view === "settings" ? secondaryView : null}
       <div
-        hidden={view !== "inbox"}
-        style={{ display: view === "inbox" ? "contents" : "none" }}
+        className="app-frame"
+        hidden={view === "onboarding" || view === "settings"}
       >
-        <div className="app-frame">
+        {view === "calendar" ? secondaryView : null}
+        {/* Keep the live inbox's operation queue available to native pop-outs. */}
+        <div
+          hidden={view !== "inbox"}
+          style={{ display: view === "inbox" ? "contents" : "none" }}
+        >
           <ThreadMessageActionContext.Provider value={handleMessageAction}>
             <InboxWorkspace
               key={demoInbox ? "demo" : "live"}
@@ -2436,10 +2446,15 @@ function MainApp() {
               }}
             />
           </ThreadMessageActionContext.Provider>
-          {demoInbox && <DemoInboxBanner onSetUp={() => setView("onboarding")} />}
-          {!showDemoData && <GoogleContactsReconnectBanner />}
         </div>
+        {demoInbox && <DemoInboxBanner onSetUp={() => setView("onboarding")} />}
+        {!showDemoData && <GoogleContactsReconnectBanner />}
+      </div>
 
+      <div
+        hidden={view !== "inbox"}
+        style={{ display: view === "inbox" ? "contents" : "none" }}
+      >
         {composeDraftId && (
           <ComposeModal
             key={`${composeDraftId}:${composeMountSeq}`}

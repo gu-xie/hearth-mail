@@ -173,6 +173,7 @@
   :root .topbar-shell,
   :root .titlebar,
   :root .list-topbar,
+  :root .cal-topbar,
   :root .reader-toolbar,
   :root .drafts-pane-head,
   :root .drafts-filter-bar,
@@ -2025,6 +2026,7 @@
   :root[data-pane-style="framed"] .sidebar,
   :root[data-pane-style="framed"] .list-pane,
   :root[data-pane-style="framed"] .reader-pane,
+  :root[data-pane-style="framed"] .cal-stage,
   :root[data-email-paper] .msg-body {
     border: 1px solid CanvasText !important;
   }
