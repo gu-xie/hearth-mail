@@ -1777,3 +1777,117 @@ export interface CalDavSyncResult {
   events_updated: number;
   errors: string[];
 }
+
+export type SweepRecipe = "daily" | "weekly" | "clean_slate";
+
+export type SweepBucketKind =
+  | "expired_otp"
+  | "past_invites"
+  | "read_quiet"
+  | "stale_promotions"
+  | "stale_social"
+  | "settled_updates"
+  | "clean_slate";
+
+export type SweepProtectedReason =
+  | "starred"
+  | "needs_reply"
+  | "open_draft"
+  | "snoozed"
+  | "security"
+  | "recent_unread_primary";
+
+export interface SweepPlanRequest {
+  recipe: SweepRecipe;
+  account_id?: string | null;
+  space_id?: string | null;
+  category_id?: string | null;
+  sub_category_id?: string | null;
+  thread_ids?: string[] | null;
+  extra_draft_thread_ids?: string[];
+}
+
+export interface SweepThreadPreview {
+  thread_id: string;
+  account_id: string;
+  subject: string;
+  snippet: string;
+  sender_label: string;
+  last_message_at: string;
+  is_unread: boolean;
+  category_id?: string | null;
+  sub_category_id?: string | null;
+  bucket_id: SweepBucketKind;
+  reason: string;
+}
+
+export interface SweepBucket {
+  id: SweepBucketKind;
+  label: string;
+  description: string;
+  default_selected: boolean;
+  total_count: number;
+  threads: SweepThreadPreview[];
+}
+
+export interface SweepProtectedSummary {
+  reason: SweepProtectedReason;
+  label: string;
+  count: number;
+}
+
+export interface SweepPlan {
+  recipe: SweepRecipe;
+  generated_at: string;
+  scanned_count: number;
+  total_candidate_count: number;
+  default_selected_count: number;
+  truncated: boolean;
+  buckets: SweepBucket[];
+  protected_total: number;
+  protected_by_reason: SweepProtectedSummary[];
+}
+
+export interface CommitSweepItem {
+  thread_id: string;
+  account_id: string;
+  bucket_id: SweepBucketKind;
+}
+
+export interface CommitSweepRequest {
+  recipe: SweepRecipe;
+  scope_label: string;
+  account_id?: string | null;
+  space_id?: string | null;
+  category_id?: string | null;
+  mark_read?: boolean;
+  items: CommitSweepItem[];
+}
+
+export interface SweepRun {
+  id: string;
+  recipe: SweepRecipe;
+  scope_label: string;
+  account_id?: string | null;
+  space_id?: string | null;
+  category_id?: string | null;
+  mark_read: boolean;
+  thread_count: number;
+  created_at: string;
+  reverted_at?: string | null;
+}
+
+export interface CommitSweepResult {
+  run: SweepRun;
+  archived_count: number;
+  marked_read_count: number;
+  skipped_count: number;
+  archived_thread_ids: string[];
+}
+
+export interface UndoSweepResult {
+  run: SweepRun;
+  restored_count: number;
+  skipped_count: number;
+  restored_thread_ids: string[];
+}

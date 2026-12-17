@@ -38,6 +38,7 @@ export type InboxShortcutAction =
   | { type: "select_all" }
   | { type: "open_thread" }
   | { type: "archive" }
+  | { type: "open_sweep" }
   | { type: "trash" }
   | { type: "open_move_picker" }
   | { type: "open_snooze_picker" }
@@ -481,6 +482,10 @@ export function resolveInboxShortcut(
     return { type: "extend_selection", delta: -1 };
   }
 
+  if (hasShift && lower === "e") {
+    return { type: "open_sweep" };
+  }
+
   // Remaining single-key shortcuts require no Shift modifier
   if (hasShift) {
     return null;
@@ -583,6 +588,7 @@ export interface UseInboxShortcutsOptions {
   onTrash?: (thread: Thread) => void;
   onOpenMovePicker?: () => void;
   onOpenSnoozePicker?: () => void;
+  onOpenSweep?: () => void;
   onUndo: () => void;
   onReply: (thread: Thread) => void;
   onReplyAll?: (thread: Thread) => void;
@@ -637,6 +643,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onTrash,
     onOpenMovePicker,
     onOpenSnoozePicker,
+    onOpenSweep,
     onUndo,
     onReply,
     onReplyAll,
@@ -854,6 +861,11 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
             onOpenSnoozePicker?.();
           }
           break;
+        case "open_sweep":
+          if (draftsViewActive) break;
+          event.preventDefault();
+          onOpenSweep?.();
+          break;
         case "undo":
           if (draftsViewActive) break;
           event.preventDefault();
@@ -1001,6 +1013,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onTrash,
     onOpenMovePicker,
     onOpenSnoozePicker,
+    onOpenSweep,
     onUndo,
     onReply,
     onReplyAll,

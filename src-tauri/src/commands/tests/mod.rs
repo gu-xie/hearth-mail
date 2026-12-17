@@ -16,6 +16,7 @@ mod accounts_sync;
 mod classify;
 mod contacts_settings;
 mod drafts_sending;
+mod sweep;
 
 /// Reads a complete HTTP/1.1 request (headers + full `Content-Length` body) so mock servers
 /// never close the socket with unread request bytes in the kernel buffer (which causes Winsock
