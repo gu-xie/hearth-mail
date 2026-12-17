@@ -1,6 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AccountTabSource,
+  Calendar,
+  CalendarEvent,
+  CalendarRsvpStatus,
   ClassifierProfileKind,
   ColorPalette,
   DarkEmailMode,
@@ -141,6 +144,11 @@ import {
 } from "./VirtualizedThreadList";
 import { ThreadView, type ReplySlotContext } from "../thread";
 import {
+  CalendarPeekRail,
+  extractInviteFromMessages,
+  type ExtractedThreadInvite,
+} from "../calendar";
+import {
   newComposeId,
   savedComposeDrafts,
   type DraftConflictChoice,
@@ -200,9 +208,20 @@ export interface SplitInboxViewProps {
   extraPaletteItems?: CommandPaletteActionExtra[];
   onOpenSettings?: (tab?: SettingsTabId) => void;
   /** Optional handler to switch into the integrated Calendar workspace. */
-  onSwitchToCalendar?: () => void;
+  onSwitchToCalendar?: (options?: { focusEventId?: string; startShareMode?: boolean }) => void;
   /** Optional short countdown label (e.g. "8m") shown on the Calendar switcher when a meeting starts soon. */
   calendarUpNextLabel?: string | null;
+  /** Local calendars & events for Calendar Peek rail and inline invite conflict detection. */
+  calendars?: readonly Calendar[];
+  calendarEvents?: readonly CalendarEvent[];
+  /** Creates a local focus timeblock linked to the given email thread. */
+  onTimeblockThread?: (thread: Thread) => void;
+  /** Saves an explicitly confirmed RSVP for an inline .ics invite. */
+  onConfirmInviteRsvp?: (
+    thread: Thread,
+    invite: ExtractedThreadInvite,
+    rsvp: CalendarRsvpStatus,
+  ) => Promise<void> | void;
   onCompose?: (accountId: string | null) => void;
   onReply?: (thread: Thread, mode?: ReplyMode) => void;
   onOpenThread?: (thread: Thread) => void;
@@ -451,6 +470,10 @@ export function SplitInboxView({
   onOpenSettings,
   onSwitchToCalendar,
   calendarUpNextLabel = null,
+  calendars = [],
+  calendarEvents = [],
+  onTimeblockThread,
+  onConfirmInviteRsvp,
   onCompose,
   onReply,
   onOpenThread,
@@ -581,6 +604,7 @@ export function SplitInboxView({
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const [movePickerTargets, setMovePickerTargets] = useState<Thread[] | null>(null);
   const [shortcutsHudOpen, setShortcutsHudOpen] = useState(false);
+  const [calendarPeekOpen, setCalendarPeekOpen] = useState(false);
   const [expandedBundleIds, setExpandedBundleIds] = useState<Set<string>>(() => new Set());
   const [focusedBundleId, setFocusedBundleId] = useState<string | null>(null);
   const [localBundlePrefs, setLocalBundlePrefs] = useState<SenderBundlePref[]>(
@@ -2792,7 +2816,11 @@ export function SplitInboxView({
     onSwitchAccount: handleSwitchAccount,
     onCycleSpace: handleCycleSpace,
     onGoInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
-    onGoCalendar: onSwitchToCalendar,
+    onGoCalendar: onSwitchToCalendar ? () => onSwitchToCalendar() : undefined,
+    onToggleCalendarPeek: onSwitchToCalendar
+      ? () => setCalendarPeekOpen((open) => !open)
+      : undefined,
+    onTimeblockThread,
     onGoDrafts: () => handleSelectFolder("drafts"),
     onGoSnoozed: () => handleSelectFolder("snoozed"),
     onGoArchived: () => handleSelectFolder("archived"),
@@ -2899,6 +2927,32 @@ export function SplitInboxView({
         hint: isWindows() ? "G C" : "⌘2",
         keywords: "calendar schedule week day month events meetings",
         run: () => onSwitchToCalendar(),
+      });
+      windows.push({
+        id: "toggle-calendar-peek",
+        label: calendarPeekOpen ? "Hide Calendar Peek" : "Show Calendar Peek",
+        group: "Navigation",
+        hint: "P",
+        keywords: "calendar peek sidebar day timeline schedule",
+        run: () => setCalendarPeekOpen((open) => !open),
+      });
+      windows.push({
+        id: "propose-calendar-times",
+        label: "Propose Available Times (Share Times)",
+        group: "Navigation",
+        hint: "S",
+        keywords: "calendar share times availability propose slots",
+        run: () => onSwitchToCalendar({ startShareMode: true }),
+      });
+    }
+    if (onTimeblockThread && selectedThread) {
+      windows.push({
+        id: "timeblock-selected-thread",
+        label: "Timeblock Thread on Calendar",
+        group: "Triage",
+        hint: "T",
+        keywords: "calendar timeblock focus schedule reply",
+        run: () => onTimeblockThread(selectedThread),
       });
     }
     if (nativeWindow && enableTauriEvents) {
@@ -3331,6 +3385,7 @@ export function SplitInboxView({
       data-active-space={activeSpace ? activeSpace.id : undefined}
       data-sidebar={sidebar} data-list-hidden={layout.listHidden || undefined} data-narrow={narrow || undefined} data-reading={reading || undefined}
       data-windows-chrome={hasWindowsChrome ? "true" : undefined}
+      data-calendar-peek={calendarPeekOpen && Boolean(onSwitchToCalendar) ? "true" : undefined}
       style={{ "--sidebar-width": `${layout.sidebarWidth}px`, "--list-width": `${layout.listWidth}px` } as React.CSSProperties}
       onContextMenu={(event) => {
         if (!shouldAllowNativeContextMenu(event.target)) {
@@ -3386,7 +3441,7 @@ export function SplitInboxView({
                 aria-selected="false"
                 className="cal-mode-btn"
                 data-testid="mode-switch-calendar"
-                onClick={onSwitchToCalendar}
+                onClick={() => onSwitchToCalendar()}
                 title={isWindows() ? "Calendar (G C)" : "Calendar (⌘2 · G C)"}
               >
                 <Icon name="calendar" size={14} />
@@ -4545,8 +4600,42 @@ export function SplitInboxView({
           onToggleStar={handleToggleStar}
           onToggleUnread={handleToggleUnread}
           renderReplySlot={renderReplySlot}
+          calendarEvents={calendarEvents}
+          onConfirmInviteRsvp={onConfirmInviteRsvp}
+          onViewInCalendar={
+            onSwitchToCalendar
+              ? (eventId) => onSwitchToCalendar({ focusEventId: eventId })
+              : undefined
+          }
+          onTimeblockThread={onTimeblockThread}
+          calendarPeekOpen={calendarPeekOpen}
+          onToggleCalendarPeek={
+            onSwitchToCalendar
+              ? () => setCalendarPeekOpen((open) => !open)
+              : undefined
+          }
         />
         </div>
+        {calendarPeekOpen && onSwitchToCalendar && (
+          <CalendarPeekRail
+            calendars={calendars}
+            events={calendarEvents}
+            activeInvite={
+              activeFetchedThread
+                ? extractInviteFromMessages(activeFetchedThread.messages)
+                : null
+            }
+            canTimeblockThread={Boolean(readerThread && onTimeblockThread)}
+            onTimeblockThread={
+              readerThread && onTimeblockThread
+                ? () => onTimeblockThread(readerThread)
+                : undefined
+            }
+            onProposeTimes={() => onSwitchToCalendar({ startShareMode: true })}
+            onOpenCalendar={(eventId) => onSwitchToCalendar({ focusEventId: eventId })}
+            onClose={() => setCalendarPeekOpen(false)}
+          />
+        )}
         </>
         )}
       </main>

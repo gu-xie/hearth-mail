@@ -1,5 +1,19 @@
 export { CalendarWorkspace } from "./CalendarWorkspace";
-export type { CalendarWorkspaceApi, CalendarWorkspaceProps } from "./CalendarWorkspace";
+export type {
+  CalendarWorkspaceApi,
+  CalendarWorkspaceProps,
+  MeetingPrepBrief,
+} from "./CalendarWorkspace";
+export { CalendarPeekRail } from "./CalendarPeekRail";
+export type { CalendarPeekRailProps } from "./CalendarPeekRail";
+export { ThreadInviteCard } from "./ThreadInviteCard";
+export type { ThreadInviteCardProps } from "./ThreadInviteCard";
+export {
+  extractInviteFromMessages,
+  findNextFreeTimeblockSlot,
+  parseFirstIcsInvite,
+} from "./icsPreview";
+export type { ExtractedThreadInvite } from "./icsPreview";
 export {
   DEFAULT_SECONDARY_TIMEZONES,
   GRID_END_HOUR,

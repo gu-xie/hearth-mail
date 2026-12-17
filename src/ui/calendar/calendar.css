@@ -1225,3 +1225,241 @@
   gap: var(--space-2-5);
   font-size: var(--text-md);
 }
+
+/* Inline .ics Invite Card inside Thread Reader */
+.cal-thread-invite-card {
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-strong);
+  box-shadow: var(--specular-top), var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+}
+
+.cal-invite-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.cal-date-tile {
+  width: var(--space-12);
+  height: var(--space-12);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: var(--hairline) solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cal-date-tile-month {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: var(--tracking-caps);
+  color: var(--red);
+  line-height: var(--leading-none);
+}
+
+.cal-date-tile-day {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: var(--leading-tight);
+}
+
+.cal-invite-details {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.cal-invite-title {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: var(--tracking-heading);
+  color: var(--text-primary);
+}
+
+.cal-invite-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-md);
+  color: var(--text-secondary);
+}
+
+.cal-invite-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-top: var(--space-1);
+}
+
+.cal-invite-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  flex-shrink: 0;
+}
+
+/* Collapsible Calendar Peek Rail inside Mail */
+.cal-peek-rail {
+  width: var(--cal-peek-width);
+  flex-shrink: 0;
+  background: var(--bg-list);
+  border-left: var(--hairline) solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.cal-peek-topbar {
+  height: var(--topbar-height);
+  min-height: var(--topbar-height);
+  padding: 0 var(--space-2-5);
+  border-bottom: var(--hairline) solid var(--border-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.app-shell[data-windows-chrome="true"] .cal-peek-topbar {
+  padding-right: calc(var(--win-caption-width) + var(--space-2));
+}
+
+.app-shell[data-windows-chrome="true"][data-calendar-peek="true"] .reader-toolbar {
+  padding-right: var(--space-3);
+}
+
+.cal-peek-heading {
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: var(--tracking-heading);
+  white-space: nowrap;
+}
+
+.cal-peek-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-2-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cal-peek-empty {
+  padding: var(--space-6) var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-md);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+
+.cal-peek-event {
+  position: relative;
+  width: 100%;
+  padding: var(--space-2) var(--space-2-5) var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid color-mix(in srgb, var(--space-color, var(--accent)) var(--cal-border-mix), transparent);
+  background: color-mix(in srgb, var(--space-color, var(--accent)) var(--cal-tint-mix), var(--bg-surface));
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.cal-peek-event::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--space-1);
+  background: var(--space-color, var(--accent));
+}
+
+.cal-peek-event.is-timeblock {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+.cal-peek-event.is-timeblock::before {
+  background: transparent;
+  border-right: var(--space-1) dotted var(--accent-text);
+}
+
+.cal-peek-proposed {
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  background: var(--green-soft);
+  border: var(--focus-width) dashed var(--green);
+  color: var(--green);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.cal-peek-proposed.is-conflict {
+  background: var(--amber-soft);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.cal-peek-footer {
+  padding: var(--space-2-5);
+  border-top: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.cal-peek-action-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+/* Local Meeting Prep Box inside Event Inspector */
+.cal-prep-box {
+  padding: var(--space-2-5) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--green-soft);
+  border: var(--hairline) solid var(--green-outline);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  font-size: var(--text-md);
+  color: var(--text-primary);
+}
+
+.cal-prep-list {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}

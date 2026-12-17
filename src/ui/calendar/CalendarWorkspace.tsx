@@ -75,11 +75,19 @@ export interface CalendarWorkspaceApi {
   openVideoUrl: (url: string) => Promise<void>;
 }
 
+export interface MeetingPrepBrief {
+  bullets: string[];
+  privacyLabel: string;
+  sourceThreads: Array<{ id: string; subject: string }>;
+}
+
 export interface CalendarWorkspaceProps {
   calendars: Calendar[];
   events: CalendarEvent[];
   spaces?: readonly Space[];
   activeSpaceId?: string | null;
+  initialFocusEventId?: string | null;
+  initialShareMode?: boolean;
   theme: "dark" | "light";
   dense?: boolean;
   api: CalendarWorkspaceApi;
@@ -89,6 +97,7 @@ export interface CalendarWorkspaceProps {
   onOpenLinkedThread?: (threadId: string) => void;
   onEmailAttendees?: (emails: string[], subject: string) => void;
   onInsertSharedTimesToCompose?: (formattedText: string) => void;
+  onPrepMeeting?: (event: CalendarEvent) => Promise<MeetingPrepBrief>;
   onCalendarsChanged?: () => void;
   onEventsChanged?: () => void;
   showWindowControls?: boolean;
@@ -104,6 +113,8 @@ export function CalendarWorkspace({
   events,
   spaces = [],
   activeSpaceId = null,
+  initialFocusEventId = null,
+  initialShareMode = false,
   theme,
   dense = false,
   api,
@@ -113,6 +124,7 @@ export function CalendarWorkspace({
   onOpenLinkedThread,
   onEmailAttendees,
   onInsertSharedTimesToCompose,
+  onPrepMeeting,
   onCalendarsChanged,
   onEventsChanged,
   showWindowControls = true,
@@ -124,11 +136,13 @@ export function CalendarWorkspace({
   const [viewMode, setViewMode] = useState<CalendarViewMode>("week");
   const [customDayCount, setCustomDayCount] = useState<number | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(
-    () => events[0]?.id ?? null,
+    () => initialFocusEventId ?? events[0]?.id ?? null,
   );
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [enabledSecondaryTzIds, setEnabledSecondaryTzIds] = useState<string[]>(["pt"]);
-  const [shareMode, setShareMode] = useState(false);
+  const [shareMode, setShareMode] = useState(initialShareMode);
+  const [prepByEventId, setPrepByEventId] = useState<Record<string, MeetingPrepBrief>>({});
+  const [prepLoading, setPrepLoading] = useState(false);
   const [shareSlots, setShareSlots] = useState<ShareTimeSlot[]>([]);
   const [sharePlaceHolds, setSharePlaceHolds] = useState(true);
 
@@ -233,6 +247,44 @@ export function CalendarWorkspace({
     };
   }, [selectedEvent?.id, selectedEvent?.title, api]);
 
+  useEffect(() => {
+    if (initialFocusEventId) {
+      setSelectedEventId(initialFocusEventId);
+      setInspectorOpen(true);
+      const target = events.find((e) => e.id === initialFocusEventId);
+      if (target) {
+        const d = startOfLocalDay(new Date(target.start_at));
+        setAnchorDate(d);
+        setMiniMonthAnchor(d);
+      }
+    }
+  }, [initialFocusEventId, events]);
+
+  useEffect(() => {
+    if (initialShareMode) {
+      setShareMode(true);
+    }
+  }, [initialShareMode]);
+
+  const formatErrorMessage = useCallback((err: unknown, fallback: string) => {
+    if (err instanceof Error && err.message.trim()) return err.message;
+    if (typeof err === "string" && err.trim()) return err;
+    return fallback;
+  }, []);
+
+  const handleRunMeetingPrep = useCallback(async () => {
+    if (!selectedEvent || !onPrepMeeting) return;
+    setPrepLoading(true);
+    try {
+      const brief = await onPrepMeeting(selectedEvent);
+      setPrepByEventId((prev) => ({ ...prev, [selectedEvent.id]: brief }));
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not prepare meeting brief."));
+    } finally {
+      setPrepLoading(false);
+    }
+  }, [selectedEvent, onPrepMeeting, showToast, formatErrorMessage]);
+
   const visibleDays = useMemo(
     () => getVisibleDays(anchorDate, viewMode, customDayCount),
     [anchorDate, viewMode, customDayCount],
@@ -315,12 +367,6 @@ export function CalendarWorkspace({
     setQuickAddInput(prefill);
     setQuickAddOpen(true);
     window.setTimeout(() => quickAddInputRef.current?.focus(), 0);
-  }, []);
-
-  const formatErrorMessage = useCallback((err: unknown, fallback: string) => {
-    if (err instanceof Error && err.message.trim()) return err.message;
-    if (typeof err === "string" && err.trim()) return err;
-    return fallback;
   }, []);
 
   const handleCommitQuickAdd = useCallback(async () => {
@@ -1667,6 +1713,43 @@ export function CalendarWorkspace({
                       </div>
                     </div>
                   )}
+
+                  {onPrepMeeting &&
+                    (selectedEvent.attendees.length > 0 || selectedEvent.linked_thread_id) && (
+                      <div>
+                        <div className="cal-insp-section-head">
+                          <span className="type-caps">Meeting Prep</span>
+                          <button
+                            type="button"
+                            className="hearth-btn-ghost"
+                            disabled={prepLoading}
+                            data-testid="cal-prep-meeting-btn"
+                            onClick={() => void handleRunMeetingPrep()}
+                          >
+                            <Icon name="sparkle" size={12} />
+                            <span>
+                              {prepLoading ? "Reading local mail…" : "Prep from recent mail"}
+                            </span>
+                          </button>
+                        </div>
+                        {prepByEventId[selectedEvent.id] && (
+                          <div className="cal-prep-box" data-testid="cal-prep-box">
+                            <div className="cal-insp-section-head">
+                              <strong>Recent Mail Context</strong>
+                              <span className="cal-privacy-pill">
+                                <Icon name="lock" size={12} />
+                                <span>{prepByEventId[selectedEvent.id].privacyLabel}</span>
+                              </span>
+                            </div>
+                            <ul className="cal-prep-list">
+                              {prepByEventId[selectedEvent.id].bullets.map((bullet, idx) => (
+                                <li key={idx}>{bullet}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                   {selectedEvent.description && (
                     <div>

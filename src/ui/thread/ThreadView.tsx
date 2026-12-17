@@ -21,6 +21,8 @@ import {
 } from "react";
 import type {
   Account,
+  CalendarEvent,
+  CalendarRsvpStatus,
   Category,
   DarkEmailMode,
   DarkEmailSenderPref,
@@ -42,6 +44,11 @@ import "./thread.css";
 import "./readerFeedback.css";
 import { AttachmentSection } from "./AttachmentSection";
 import { ThreadSummaryCard } from "./ThreadSummaryCard";
+import {
+  ThreadInviteCard,
+  extractInviteFromMessages,
+  type ExtractedThreadInvite,
+} from "../calendar";
 import type { ReplyMode } from "../compose/helpers";
 import { formatSnoozeIso } from "../inbox/snoozeTime";
 import { resolveThreadUnsubscribeInfo } from "./unsubscribe";
@@ -141,6 +148,22 @@ export interface ThreadViewProps {
    * Slot/callback for embedding the Phase 1F Review-Only AI Reply composer.
    */
   renderReplySlot?: (context: ReplySlotContext) => ReactNode;
+  /** Local calendar events for live free/conflict detection on inline .ics invite cards. */
+  calendarEvents?: readonly CalendarEvent[];
+  /** Called when the user explicitly confirms an inline invite RSVP. */
+  onConfirmInviteRsvp?: (
+    thread: Thread,
+    invite: ExtractedThreadInvite,
+    rsvp: CalendarRsvpStatus,
+  ) => Promise<void> | void;
+  /** Jumps to Calendar optionally focused on a specific event ID. */
+  onViewInCalendar?: (eventId?: string) => void;
+  /** Blocks focus time on Calendar linked to this email thread. */
+  onTimeblockThread?: (thread: Thread) => void;
+  /** Whether the Calendar Peek rail is currently open. */
+  calendarPeekOpen?: boolean;
+  /** Toggles the right-hand Calendar Peek rail in Mail. */
+  onToggleCalendarPeek?: () => void;
 }
 
 function readThreadDocumentTheme(): "dark" | "light" {
@@ -275,6 +298,12 @@ export function ThreadView({
   summaryPrivacyBadge = null,
   onActiveDarkEmailStateChange,
   renderReplySlot,
+  calendarEvents = [],
+  onConfirmInviteRsvp,
+  onViewInCalendar,
+  onTimeblockThread,
+  calendarPeekOpen = false,
+  onToggleCalendarPeek,
 }: ThreadViewProps) {
   const effectiveTheme = useThreadTheme(theme);
   const contextMessageAction = useContext(ThreadMessageActionContext);
@@ -306,6 +335,22 @@ export function ThreadView({
     () => resolveThreadUnsubscribeInfo(messages),
     [messages],
   );
+
+  const threadInvite = useMemo(
+    () => extractInviteFromMessages(messages),
+    [messages],
+  );
+
+  const existingInviteEvent = useMemo(() => {
+    if (!threadInvite || calendarEvents.length === 0) return null;
+    return (
+      calendarEvents.find(
+        (ev) =>
+          ev.uid === threadInvite.uid ||
+          (activeThread && ev.linked_thread_id === activeThread.id && !ev.is_timeblock),
+      ) ?? null
+    );
+  }, [threadInvite, calendarEvents, activeThread]);
 
   useEffect(() => {
     setUnsubConfirmOpen(false);
@@ -896,7 +941,11 @@ export function ThreadView({
       ? `${category.name} · ${subCategory.name}`
       : (category?.name ?? (isSpamThread ? "Spam" : "Uncategorized"));
   const showNeedsReplyChip = !isSpamThread && Boolean(activeThread.needs_reply);
-  const hasSecondaryToolbar = messages.length > 1 || Boolean(onPopout);
+  const hasSecondaryToolbar =
+    messages.length > 1 ||
+    Boolean(onPopout) ||
+    Boolean(onTimeblockThread) ||
+    Boolean(onToggleCalendarPeek);
   const aiPillBaseTitle = activeThread.ai_provider_id
     ? `AI classification from ${activeThread.ai_provider_id}`
     : "Category";
@@ -1057,6 +1106,35 @@ export function ThreadView({
         </div>
         {hasSecondaryToolbar && (
           <div className="toolbar-group toolbar-group-secondary" data-tauri-drag-region>
+            {onTimeblockThread && !isSpam && (
+              <button
+                type="button"
+                className="btn-triage toolbar-btn"
+                data-testid="reader-timeblock-btn"
+                onClick={() => onTimeblockThread(activeThread)}
+                title="Timeblock on Calendar (T)"
+                aria-label="Timeblock on Calendar"
+              >
+                <Icon name="clock" />
+                <span className="toolbar-btn-label">Timeblock</span>
+                <KeyboardHint>T</KeyboardHint>
+              </button>
+            )}
+            {onToggleCalendarPeek && (
+              <button
+                type="button"
+                className={`btn-triage toolbar-btn ${calendarPeekOpen ? "primary" : ""}`}
+                data-testid="reader-calendar-peek-btn"
+                aria-pressed={calendarPeekOpen}
+                onClick={onToggleCalendarPeek}
+                title="Toggle Calendar Peek (P)"
+                aria-label="Toggle Calendar Peek"
+              >
+                <Icon name="calendar" />
+                <span className="toolbar-btn-label">Peek</span>
+                <KeyboardHint>P</KeyboardHint>
+              </button>
+            )}
             {messages.length > 1 && (
               <button
                 type="button"
@@ -1296,6 +1374,16 @@ export function ThreadView({
                   </p>
                 )}
               </div>
+            )}
+
+            {threadInvite && onConfirmInviteRsvp && onViewInCalendar && (
+              <ThreadInviteCard
+                invite={threadInvite}
+                calendarEvents={calendarEvents}
+                existingEvent={existingInviteEvent}
+                onConfirmRsvp={(inv, rsvp) => onConfirmInviteRsvp(activeThread, inv, rsvp)}
+                onViewInCalendar={onViewInCalendar}
+              />
             )}
 
             {summaryOpen && onSummarizeThread && (

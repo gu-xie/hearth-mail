@@ -92,7 +92,7 @@ import {
   resolveDarkEmailSenderPrefs,
   setDarkEmailSenderPref,
 } from "./ui/settings/configUtils";
-import { applyPlatformAttribute } from "./ui/shared/platform";
+import { applyPlatformAttribute, staysOnDeviceLabel } from "./ui/shared/platform";
 import { renderSafeEmailBody } from "./ui/thread";
 import { ThreadMessageActionContext } from "./ui/thread/ThreadView";
 import {
@@ -117,7 +117,13 @@ import { AppToasts } from "./app/AppToasts";
 import { useAppUpdater } from "./app/useAppUpdater";
 import { useCalendarState } from "./app/useCalendarState";
 import { useDraftSync } from "./app/useDraftSync";
-import { CalendarWorkspace } from "./ui/calendar";
+import {
+  CalendarWorkspace,
+  findNextFreeTimeblockSlot,
+  getLocalTimezoneIana,
+  type ExtractedThreadInvite,
+  type MeetingPrepBrief,
+} from "./ui/calendar";
 import { useLiveAppEvents } from "./app/useLiveAppEvents";
 import { useScheduledAndOutbox } from "./app/useScheduledAndOutbox";
 import { useSenderRulesAndClassify } from "./app/useSenderRulesAndClassify";
@@ -1501,6 +1507,128 @@ function MainApp() {
     [shownAccounts],
   );
 
+  const [calendarFocusEventId, setCalendarFocusEventId] = useState<string | null>(null);
+  const [calendarStartShareMode, setCalendarStartShareMode] = useState(false);
+
+  const handleOpenCalendar = useCallback(
+    (options?: { focusEventId?: string; startShareMode?: boolean }) => {
+      setCalendarFocusEventId(options?.focusEventId ?? null);
+      setCalendarStartShareMode(Boolean(options?.startShareMode));
+      setView("calendar");
+    },
+    [],
+  );
+
+  const handleTimeblockThread = useCallback(
+    async (thread: Thread) => {
+      const targetCal =
+        calendarList.find((c) => c.is_local_only && !c.is_primary) ??
+        calendarList.find((c) => c.is_primary) ??
+        calendarList[0];
+      if (!targetCal) return;
+      const { startAt, endAt } = findNextFreeTimeblockSlot(calendarEvents);
+      try {
+        const created = await calendarApi.createEvent({
+          calendar_id: targetCal.id,
+          title: `Reply: ${thread.subject || "(No subject)"}`,
+          description: thread.snippet || "",
+          start_at: startAt.toISOString(),
+          end_at: endAt.toISOString(),
+          timezone: getLocalTimezoneIana(),
+          linked_thread_id: thread.id,
+          is_timeblock: true,
+          self_rsvp: "accepted",
+        });
+        void refreshEvents();
+        setSentNotice({
+          message: `Timeblocked "${thread.subject || "thread"}" on Calendar`,
+        });
+        setCalendarFocusEventId(created.id);
+      } catch {
+        setSentNotice({ message: "Could not create calendar timeblock." });
+      }
+    },
+    [calendarList, calendarEvents, calendarApi, refreshEvents],
+  );
+
+  const handleConfirmInviteRsvp = useCallback(
+    async (
+      thread: Thread,
+      invite: ExtractedThreadInvite,
+      rsvp: "accepted" | "tentative" | "declined" | "needs_action",
+    ) => {
+      const targetCal = calendarList.find((c) => c.is_primary) ?? calendarList[0];
+      if (!targetCal) return;
+      const existing = calendarEvents.find((ev) => ev.uid === invite.uid);
+      if (existing) {
+        await calendarApi.updateEvent({
+          id: existing.id,
+          self_rsvp: rsvp,
+          linked_thread_id: thread.id,
+        });
+      } else {
+        await calendarApi.createEvent({
+          calendar_id: targetCal.id,
+          uid: invite.uid,
+          title: invite.title,
+          description: invite.description,
+          location: invite.location,
+          video_url: invite.videoUrl,
+          start_at: invite.startAt.toISOString(),
+          end_at: invite.endAt.toISOString(),
+          timezone: getLocalTimezoneIana(),
+          is_all_day: invite.isAllDay,
+          organizer_email: invite.organizerEmail,
+          organizer_name: invite.organizerName,
+          attendees: invite.attendees,
+          linked_thread_id: thread.id,
+          self_rsvp: rsvp,
+        });
+      }
+      void refreshEvents();
+      setSentNotice({ message: `Saved RSVP for "${invite.title}" on Calendar` });
+    },
+    [calendarList, calendarEvents, calendarApi, refreshEvents],
+  );
+
+  const handlePrepMeeting = useCallback(
+    async (ev: import("./contracts").CalendarEvent): Promise<MeetingPrepBrief> => {
+      const attendeeEmails = new Set(
+        ev.attendees.map((a) => a.email.trim().toLowerCase()).filter(Boolean),
+      );
+      if (ev.organizer_email) {
+        attendeeEmails.add(ev.organizer_email.trim().toLowerCase());
+      }
+      const matching = combinedShownThreads
+        .filter((thr) => {
+          if (ev.linked_thread_id && thr.id === ev.linked_thread_id) return true;
+          return thr.participants.some((p) =>
+            attendeeEmails.has(p.email.trim().toLowerCase()),
+          );
+        })
+        .slice(0, 4);
+
+      if (matching.length === 0) {
+        return {
+          bullets: ["No recent local email threads found with these attendees."],
+          privacyLabel: staysOnDeviceLabel(),
+          sourceThreads: [],
+        };
+      }
+
+      return {
+        bullets: matching.map((thr) => {
+          const sender = thr.participants[0]?.name || thr.participants[0]?.email || "Sender";
+          const excerpt = thr.snippet ? ` — ${thr.snippet.slice(0, 110)}` : "";
+          return `${thr.subject} (${sender})${excerpt}`;
+        }),
+        privacyLabel: staysOnDeviceLabel(),
+        sourceThreads: matching.map((thr) => ({ id: thr.id, subject: thr.subject })),
+      };
+    },
+    [combinedShownThreads],
+  );
+
   const secondaryView =
     view === "calendar" ? (
       <CalendarWorkspace
@@ -1508,10 +1636,15 @@ function MainApp() {
         events={calendarEvents}
         spaces={showDemoData ? demoSpaces : spaces}
         activeSpaceId={activeSpaceId}
+        initialFocusEventId={calendarFocusEventId}
+        initialShareMode={calendarStartShareMode}
         theme={theme}
         dense={config.layout.density === "compact"}
         api={calendarApi}
-        onSwitchToMail={() => setView("inbox")}
+        onSwitchToMail={() => {
+          setCalendarStartShareMode(false);
+          setView("inbox");
+        }}
         onOpenSettings={() => openSettings("accounts")}
         onToggleTheme={() => {
           const nextTheme = theme === "dark" ? "light" : "dark";
@@ -1523,6 +1656,7 @@ function MainApp() {
         onOpenLinkedThread={handleOpenLinkedThreadFromCalendar}
         onEmailAttendees={handleEmailCalendarAttendees}
         onInsertSharedTimesToCompose={handleInsertSharedTimesToCompose}
+        onPrepMeeting={handlePrepMeeting}
         onCalendarsChanged={() => void refreshCalendars()}
         onEventsChanged={() => void refreshEvents()}
         showWindowControls={view === "calendar"}
@@ -1652,8 +1786,12 @@ function MainApp() {
               spaces={showDemoData ? demoSpaces : spaces}
               activeSpaceId={activeSpaceId}
               onActiveSpaceChange={handleActiveSpaceChange}
-              onSwitchToCalendar={() => setView("calendar")}
+              onSwitchToCalendar={handleOpenCalendar}
               calendarUpNextLabel={calendarUpNextLabel}
+              calendars={calendarList}
+              calendarEvents={calendarEvents}
+              onTimeblockThread={(thr) => void handleTimeblockThread(thr)}
+              onConfirmInviteRsvp={handleConfirmInviteRsvp}
               accountTabSources={shownAccountTabSources}
               openThreadRequest={openThreadRequest}
               openScheduledRequest={openScheduledRequest}

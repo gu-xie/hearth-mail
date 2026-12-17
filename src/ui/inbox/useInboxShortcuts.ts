@@ -50,6 +50,8 @@ export type InboxShortcutAction =
   | { type: "scroll_reader"; direction: 1 | -1 }
   | { type: "toggle_theme" }
   | { type: "toggle_shortcuts_hud" }
+  | { type: "toggle_calendar_peek" }
+  | { type: "timeblock_thread" }
   | { type: "sync_now" }
   | { type: "go_inbox" }
   | { type: "go_calendar" }
@@ -293,6 +295,10 @@ export function resolveInboxShortcutWithChord(
         // Reserved for Trash: clear pending G and swallow key without dispatching.
         return { action: null, nextPendingChord: null, consumed: true };
       }
+      if (lower === "p") {
+        // Spam has no G-chord jump: clear pending G without triggering bare-key Calendar Peek.
+        return { action: null, nextPendingChord: null, consumed: false };
+      }
     }
 
     // Any other key cancels pending G and runs normally.
@@ -533,6 +539,12 @@ export function resolveInboxShortcut(
   if (lower === "l") {
     return { type: "toggle_theme" };
   }
+  if (lower === "p" && !hasShift) {
+    return { type: "toggle_calendar_peek" };
+  }
+  if (lower === "t" && !hasShift) {
+    return { type: "timeblock_thread" };
+  }
   if (key === "/") {
     return { type: "open_search" };
   }
@@ -597,6 +609,8 @@ export interface UseInboxShortcutsOptions {
   onOpenSearch?: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
+  onToggleCalendarPeek?: () => void;
+  onTimeblockThread?: (thread: Thread) => void;
   onToggleShortcutsHud?: () => void;
   onSyncNow?: () => void;
   onEscape?: () => void;
@@ -649,6 +663,8 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onOpenSearch,
     onOpenSettings,
     onToggleTheme,
+    onToggleCalendarPeek,
+    onTimeblockThread,
     onToggleShortcutsHud,
     onSyncNow,
     onEscape,
@@ -888,6 +904,17 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onToggleShortcutsHud?.();
           break;
+        case "toggle_calendar_peek":
+          event.preventDefault();
+          onToggleCalendarPeek?.();
+          break;
+        case "timeblock_thread":
+          if (draftsViewActive) break;
+          if (selectedThread && onTimeblockThread) {
+            event.preventDefault();
+            onTimeblockThread(selectedThread);
+          }
+          break;
         case "sync_now":
           event.preventDefault();
           onSyncNow?.();
@@ -999,6 +1026,8 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onOpenSearch,
     onOpenSettings,
     onToggleTheme,
+    onToggleCalendarPeek,
+    onTimeblockThread,
     onToggleShortcutsHud,
     onSyncNow,
     onEscape,

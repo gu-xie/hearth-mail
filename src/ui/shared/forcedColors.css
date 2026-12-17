@@ -1863,4 +1863,19 @@
     color: HighlightText !important;
     forced-color-adjust: none;
   }
+
+  :root .cal-thread-invite-card,
+  :root .cal-peek-event,
+  :root .cal-peek-proposed,
+  :root .cal-prep-box {
+    background: Canvas !important;
+    border: 1px solid CanvasText !important;
+    color: CanvasText !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .cal-peek-event::before {
+    background: Highlight !important;
+  }
 }
