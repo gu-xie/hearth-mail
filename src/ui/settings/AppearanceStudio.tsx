@@ -17,6 +17,7 @@ import {
   CUSTOM_PRESET_ID,
   EMAIL_PAPER_OPTIONS,
   clearCustomBackdropDataUrl,
+  computeSidebarVisualTokens,
   computeSolarDrift,
   getAtmospherePreset,
   processCustomBackdropFile,
@@ -54,9 +55,9 @@ export interface AppearanceStudioProps {
 }
 
 const FROST_OPTIONS: readonly { id: GlassFrost; label: string }[] = [
-  { id: "crystal", label: "Crystal" },
-  { id: "frosted", label: "Frosted" },
-  { id: "solid", label: "Solid" },
+  { id: "crystal", label: "Light" },
+  { id: "frosted", label: "Balanced" },
+  { id: "solid", label: "Deep" },
 ];
 
 const PANE_STYLE_OPTIONS: readonly { id: PaneStyle; label: string }[] = [
@@ -178,6 +179,14 @@ export function AppearanceStudio({
       miniRender.presetId,
       resolvedTheme,
     ],
+  );
+
+  const miniVisual = useMemo(
+    () =>
+      miniRender.active
+        ? computeSidebarVisualTokens(previewAppearance, miniRender.presetId, resolvedTheme)
+        : null,
+    [previewAppearance, miniRender.active, miniRender.presetId, resolvedTheme],
   );
 
   const activePresetLabel =
@@ -306,40 +315,49 @@ export function AppearanceStudio({
         </div>
 
         <p className="hearth-section-copy">
-          Set a quiet scene behind Hearth’s frosted glass panes. Hover any tile to
-          preview live. Nothing is ever fetched from the network.
+          Frame your sidebar with a crisp offline scene and matching key accents while
+          keeping your message list and reader sharp. Hover any tile to preview live.
         </p>
 
         {/* Live miniature workspace preview */}
         <div
-          className={`hearth-atmo-stage${previewAppearance.pane_style === "framed" ? " is-framed" : ""}`}
+          className={`hearth-atmo-stage${previewAppearance.pane_style === "framed" ? " is-framed" : ""}${miniRender.active ? " has-scene" : ""}`}
           data-frost={previewAppearance.frost}
           data-stage-theme={resolvedTheme}
           aria-hidden="true"
         >
-          <div
-            className="hearth-atmo-stage-bg"
-            style={{
-              backgroundImage: miniBgImage,
-              backgroundPosition: miniRender.position,
-              filter: miniRender.active
-                ? `blur(${Math.round((previewAppearance.blur / 100) * 6)}px) ${miniRender.solarFilter}`
-                : undefined,
-            }}
-          />
-          {miniRender.active && (
+          {previewAppearance.pane_style === "framed" && miniRender.active && (
             <div
-              className="hearth-atmo-stage-scrim"
+              className="hearth-atmo-stage-bg"
               style={{
-                background:
-                  resolvedTheme === "dark"
-                    ? `rgba(10, 12, 16, ${Math.min(0.75, 0.12 + (previewAppearance.scrim / 100) * 0.55).toFixed(2)})`
-                    : `rgba(244, 246, 250, ${Math.min(0.75, 0.12 + (previewAppearance.scrim / 100) * 0.55).toFixed(2)})`,
+                backgroundImage: miniBgImage,
+                backgroundPosition: miniRender.position,
+                filter: `blur(${Math.round((previewAppearance.blur / 100) * 3)}px) ${miniRender.solarFilter}`,
               }}
             />
           )}
           <div className="hearth-atmo-stage-shell">
-            <div className="hearth-atmo-stage-sidebar">
+            {miniRender.active &&
+              previewAppearance.pane_style !== "framed" &&
+              miniVisual &&
+              miniVisual.accentGradient !== "none" && (
+                <span
+                  className="hearth-atmo-stage-accent-line"
+                  style={{ backgroundImage: miniVisual.accentGradient }}
+                />
+              )}
+            <div
+              className={`hearth-atmo-stage-sidebar${miniRender.active ? " is-scenic" : ""}`}
+              style={
+                miniRender.active && miniVisual
+                  ? {
+                      backgroundImage: `${miniVisual.sidebarScrim}, ${miniRender.solarOverlay === "transparent" ? "none" : miniRender.solarOverlay}, ${miniBgImage}`,
+                      backgroundPosition: `center, center, ${miniRender.position}`,
+                      backgroundSize: "cover, cover, cover",
+                    }
+                  : undefined
+              }
+            >
               <span
                 className="hearth-atmo-stage-cta"
                 style={{ background: miniAccentColor }}
@@ -348,7 +366,10 @@ export function AppearanceStudio({
               <span className="hearth-atmo-stage-line" />
               <span className="hearth-atmo-stage-line is-short" />
             </div>
-            <div className="hearth-atmo-stage-list">
+            <div
+              className="hearth-atmo-stage-list"
+              style={miniVisual ? { background: miniVisual.listTint } : undefined}
+            >
               <div className="hearth-atmo-stage-row is-selected">
                 <i style={{ background: miniAccentColor }} />
                 <div>
@@ -369,7 +390,10 @@ export function AppearanceStudio({
                 </div>
               </div>
             </div>
-            <div className="hearth-atmo-stage-reader">
+            <div
+              className="hearth-atmo-stage-reader"
+              style={miniVisual ? { background: miniVisual.readerTint } : undefined}
+            >
               <div
                 className={`hearth-atmo-stage-paper${miniPaper.frosted ? " is-frosted" : ""}`}
                 style={{
@@ -570,7 +594,7 @@ export function AppearanceStudio({
             data-testid="atmosphere-tune-toggle"
             onClick={() => setTuneOpen((open) => !open)}
           >
-            <span>Tune glass, color &amp; mood</span>
+            <span>Tune scene, color &amp; mood</span>
             <span className={`hearth-atmo-chevron${tuneOpen ? " is-open" : ""}`} aria-hidden="true">
               <Icon name="chevronDown" size={12} />
             </span>
@@ -580,8 +604,8 @@ export function AppearanceStudio({
             <div className="hearth-atmo-tune-body">
               <div className="hearth-atmo-tune-row">
                 <div className="hearth-atmo-tune-field">
-                  <span className="hearth-field-heading">Glass frost</span>
-                  <div className="hearth-segmented" role="radiogroup" aria-label="Glass frost">
+                  <span className="hearth-field-heading">Sidebar tint</span>
+                  <div className="hearth-segmented" role="radiogroup" aria-label="Sidebar tint">
                     {FROST_OPTIONS.map((opt) => (
                       <button
                         key={opt.id}
@@ -650,7 +674,7 @@ export function AppearanceStudio({
               <div className="hearth-atmo-sliders">
                 <label className="hearth-atmo-slider">
                   <span className="hearth-atmo-slider-head">
-                    <span>Backdrop blur</span>
+                    <span>Backdrop blur (Framed &amp; empty reader)</span>
                     <span className="tabular">{appearance.blur}%</span>
                   </span>
                   <input
@@ -659,6 +683,9 @@ export function AppearanceStudio({
                     max={100}
                     step={5}
                     value={appearance.blur}
+                    disabled={
+                      appearance.pane_style !== "framed" && !appearance.inbox_zero_reveal
+                    }
                     onChange={(e) => update({ blur: Number(e.target.value) })}
                   />
                 </label>
@@ -712,8 +739,8 @@ export function AppearanceStudio({
                     onChange={(e) => update({ ambient_motion: e.target.checked })}
                   />
                   <span>
-                    Subtle ambient motion — slow drift (pauses when unfocused; honors
-                    Reduced Motion)
+                    Subtle ambient motion — slow drift in Framed &amp; empty reader
+                    (pauses when unfocused; honors Reduced Motion)
                   </span>
                 </label>
 

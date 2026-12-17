@@ -50,20 +50,7 @@
   transition: opacity 280ms var(--ease-out), filter 240ms var(--ease-out);
 }
 
-/* Subtle procedural contour lines for Topographic Ink (zero network assets) */
-.hearth-atmosphere-media[data-procedural="topo-ink"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: 0.22;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' viewBox='0 0 640 640'%3E%3Cg fill='none' stroke='%23ffffff' stroke-width='1.1'%3E%3Cpath d='M-40 120 C 120 40, 260 220, 440 140 S 600 40, 700 130'/%3E%3Cpath d='M-40 180 C 130 95, 250 275, 450 190 S 610 95, 700 185'/%3E%3Cpath d='M-40 245 C 140 160, 260 330, 460 245 S 620 155, 700 245'/%3E%3Cpath d='M-40 320 C 110 250, 290 405, 470 315 S 620 230, 700 320'/%3E%3Cpath d='M-40 405 C 120 340, 280 490, 480 395 S 620 315, 700 405'/%3E%3Cpath d='M-40 495 C 140 435, 290 565, 490 480 S 625 405, 700 495'/%3E%3Cellipse cx='190' cy='180' rx='95' ry='52'/%3E%3Cellipse cx='190' cy='180' rx='54' ry='28'/%3E%3Cellipse cx='490' cy='430' rx='112' ry='62'/%3E%3Cellipse cx='490' cy='430' rx='66' ry='34'/%3E%3C/g%3E%3C/svg%3E");
-  background-size: 640px 640px;
-}
-
-:root[data-theme="light"] .hearth-atmosphere-media[data-procedural="topo-ink"]::after {
-  opacity: 0.14;
-  filter: invert(1);
-}
+/* Subtle procedural contour lines are embedded directly in the topo-ink fallback stack. */
 
 .hearth-atmosphere-solar {
   position: absolute;
@@ -97,65 +84,151 @@
 }
 
 /* -------------------------------------------------------------------------- */
-/* Glass Frost levels when an Atmosphere is active                            */
+/* Scenic Sidebar (Direction A): sharp photo in the left rail, crisp panes    */
 /* -------------------------------------------------------------------------- */
 
+:root[data-atmosphere] .sidebar,
+:root[data-atmosphere] .hearth-settings-subnav {
+  background-color: var(--atmo-sidebar-base);
+  background-image:
+    var(--atmo-sidebar-scrim),
+    var(--atmo-solar-overlay-layer, none),
+    var(--atmo-scene-bg);
+  background-size: cover, cover, cover;
+  background-position: center, center, var(--atmo-scene-pos, center);
+  background-repeat: no-repeat;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-right: var(--hairline) solid var(--atmo-sidebar-border);
+  color-scheme: dark;
+  color: var(--atmo-on-photo-primary);
+  /* Pin dark-calibrated tokens so light-mode ancestors never leak dark text onto the rail */
+  --text-primary: var(--atmo-on-photo-primary);
+  --text-secondary: var(--atmo-on-photo-secondary);
+  --text-muted: var(--atmo-on-photo-muted);
+  --text-faint: var(--atmo-on-photo-muted);
+  --bg-surface: var(--atmo-on-photo-surface);
+  --bg-surface-hover: var(--atmo-on-photo-surface-hover);
+  --bg-surface-active: var(--atmo-on-photo-surface-active);
+  --bg-input: var(--atmo-on-photo-surface);
+  --border-hairline: var(--atmo-on-photo-hairline);
+  --border-strong: var(--atmo-on-photo-border);
+  --border-specular: var(--atmo-on-photo-border-specular);
+  --specular-top: var(--atmo-on-photo-specular-top);
+  --accent-text: var(--atmo-on-photo-primary);
+  --accent-soft: var(--atmo-on-photo-accent-soft);
+  --kbd-bg: var(--atmo-on-photo-surface);
+  --kbd-border: var(--atmo-on-photo-border);
+  --scrollbar-thumb: var(--atmo-on-photo-scrollbar);
+  --scrollbar-thumb-hover: var(--atmo-on-photo-scrollbar-hover);
+  --green: var(--atmo-dark-green);
+  --green-soft: var(--atmo-dark-green-soft);
+  --blue: var(--atmo-dark-blue);
+  --blue-soft: var(--atmo-dark-blue-soft);
+  --amber: var(--atmo-dark-amber);
+  --amber-soft: var(--atmo-dark-amber-soft);
+  --red: var(--atmo-dark-red);
+  --red-soft: var(--atmo-dark-red-soft);
+  --space-cobalt: var(--atmo-dark-space-cobalt);
+  --space-emerald: var(--atmo-dark-space-emerald);
+  --space-amber: var(--atmo-dark-space-amber);
+  --space-rose: var(--atmo-dark-space-rose);
+  --space-violet: var(--atmo-dark-space-violet);
+  --space-teal: var(--atmo-dark-space-teal);
+  /* Re-declare derived focus & outline tokens so they resolve against the dark rail tokens */
+  --focus-ring: var(--atmo-on-photo-focus-ring);
+  --accent-outline: var(--atmo-on-photo-border);
+  --green-outline: color-mix(in srgb, var(--atmo-dark-green) 42%, transparent);
+  --blue-outline: color-mix(in srgb, var(--atmo-dark-blue) 42%, transparent);
+  --amber-outline: color-mix(in srgb, var(--atmo-dark-amber) 42%, transparent);
+  --red-outline: color-mix(in srgb, var(--atmo-dark-red) 42%, transparent);
+  text-shadow: var(--atmo-on-photo-shadow);
+}
+
+/* Tile topo-ink SVG contours at natural scale instead of stretching on tall narrow rails */
+:root[data-atmosphere="topo-ink"] .sidebar,
+:root[data-atmosphere="topo-ink"] .hearth-settings-subnav {
+  background-size: cover, cover, 640px 640px, cover;
+  background-repeat: no-repeat, no-repeat, repeat, no-repeat;
+}
+
+:root[data-atmosphere] .sidebar .nav-item.active,
+:root[data-atmosphere] .hearth-settings-subnav .hearth-settings-tab.active {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+:root[data-atmosphere] .hearth-settings-subnav .hearth-settings-tab.active::before {
+  background: var(--atmo-on-photo-primary);
+}
+
+/* Keep filled controls, inputs, and keycaps crisp without inherited drop shadows */
+:root[data-atmosphere] .sidebar .btn-compose,
+:root[data-atmosphere] .sidebar .kbd,
+:root[data-atmosphere] .sidebar .acct-monogram,
+:root[data-atmosphere] .sidebar .outbox-count-pill,
+:root[data-atmosphere] .sidebar .cal-mini-day.is-today,
+:root[data-atmosphere] .sidebar input,
+:root[data-atmosphere] .hearth-settings-subnav .kbd,
+:root[data-atmosphere] .hearth-settings-subnav input,
+:root[data-atmosphere] .hearth-settings-subnav .hearth-settings-search-input,
+:root[data-atmosphere] .hearth-settings-subnav .hearth-input {
+  text-shadow: none;
+}
+
+/* Ensure dark account monogram hues remain readable over the dark scenic rail */
+:root[data-atmosphere] .sidebar .acct-monogram:not(.unified) {
+  background-color: var(--atmo-on-photo-monogram-plate);
+  border-color: var(--atmo-on-photo-border);
+}
+
+/* Prevent outside mini-month days from compounding too dim over the scenic scrim */
+:root[data-atmosphere] .sidebar .cal-mini-day.is-outside {
+  opacity: 0.72;
+}
+
+/* 2px signature top gradient hairline across list & reader (defers to Space bar) */
+:root[data-atmosphere] .app-shell:not(.has-active-space)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--sidebar-width, 224px);
+  right: 0;
+  height: 2px;
+  background-image: var(--atmo-accent-gradient);
+  pointer-events: none;
+  z-index: 12;
+}
+
+:root[data-atmosphere] .app-shell[data-sidebar="rail"]:not(.has-active-space)::after {
+  left: var(--rail-width, 52px);
+}
+
+:root[data-atmosphere][data-pane-style="framed"] .app-shell:not(.has-active-space)::after {
+  display: none;
+}
+
+/* Clean, lightly hue-tinted reading surfaces (zero muddy blur behind email text) */
 :root[data-atmosphere][data-theme="dark"],
-:root[data-atmosphere][data-theme="dark"][data-frost="frosted"],
 :root[data-atmosphere][data-theme="dark"] [data-theme="dark"] {
-  --bg-sidebar: var(--atmo-sidebar-dark-frosted);
-  --bg-list: var(--atmo-list-dark-frosted);
-  --bg-reader: var(--atmo-reader-dark-frosted);
-  --glass-blur: 24px;
+  --bg-list: var(--atmo-list-tint, var(--atmo-list-dark-opaque));
+  --bg-reader: var(--atmo-reader-tint, var(--atmo-reader-dark-opaque));
 }
 
 :root[data-atmosphere][data-theme="light"],
-:root[data-atmosphere][data-theme="light"][data-frost="frosted"],
 :root[data-atmosphere][data-theme="light"] [data-theme="light"] {
-  --bg-sidebar: var(--atmo-sidebar-light-frosted);
-  --bg-list: var(--atmo-list-light-frosted);
-  --bg-reader: var(--atmo-reader-light-frosted);
-  --glass-blur: 24px;
+  --bg-list: var(--atmo-list-tint, var(--atmo-list-light-opaque));
+  --bg-reader: var(--atmo-reader-tint, var(--atmo-reader-light-opaque));
 }
 
-:root[data-atmosphere][data-theme="dark"][data-frost="crystal"],
-:root[data-atmosphere][data-theme="dark"][data-frost="crystal"] [data-theme="dark"] {
-  --bg-sidebar: var(--atmo-sidebar-dark-crystal);
-  --bg-list: var(--atmo-list-dark-crystal);
-  --bg-reader: var(--atmo-reader-dark-crystal);
-  --glass-blur: 16px;
+:root[data-atmosphere] .hearth-settings-topbar {
+  background: var(--bg-list);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: inset 0 -1px 0 var(--border-hairline);
 }
 
-:root[data-atmosphere][data-theme="light"][data-frost="crystal"],
-:root[data-atmosphere][data-theme="light"][data-frost="crystal"] [data-theme="light"] {
-  --bg-sidebar: var(--atmo-sidebar-light-crystal);
-  --bg-list: var(--atmo-list-light-crystal);
-  --bg-reader: var(--atmo-reader-light-crystal);
-  --glass-blur: 16px;
-}
-
-:root[data-atmosphere][data-theme="dark"][data-frost="solid"],
-:root[data-atmosphere][data-theme="dark"][data-frost="solid"] [data-theme="dark"] {
-  --bg-sidebar: var(--atmo-sidebar-dark-solid);
-  --bg-list: var(--atmo-list-dark-solid);
-  --bg-reader: var(--atmo-reader-dark-solid);
-  --glass-blur: 12px;
-}
-
-:root[data-atmosphere][data-theme="light"][data-frost="solid"],
-:root[data-atmosphere][data-theme="light"][data-frost="solid"] [data-theme="light"] {
-  --bg-sidebar: var(--atmo-sidebar-light-solid);
-  --bg-list: var(--atmo-list-light-solid);
-  --bg-reader: var(--atmo-reader-light-solid);
-  --glass-blur: 12px;
-}
-
-:root[data-atmosphere] .list-pane,
-:root[data-atmosphere] .reader-pane {
-  backdrop-filter: blur(var(--glass-blur)) saturate(125%);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(125%);
-}
-
+/* Keep solid-feeling focus/accent outline synced when custom accent is active */
 :root[data-atmosphere] {
   --focus-color: var(--accent);
   accent-color: var(--accent);
@@ -351,10 +424,70 @@
     --bg-reader: var(--atmo-reader-light-opaque);
     --glass-blur: 0px;
   }
+  :root[data-atmosphere] .sidebar,
+  :root[data-atmosphere] .hearth-settings-subnav {
+    background-image: none;
+    background-color: var(--bg-sidebar);
+    text-shadow: none;
+    color-scheme: normal;
+    color: inherit;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-right-color: var(--border-hairline);
+    --text-primary: unset;
+    --text-secondary: unset;
+    --text-muted: unset;
+    --text-faint: unset;
+    --bg-surface: unset;
+    --bg-surface-hover: unset;
+    --bg-surface-active: unset;
+    --bg-input: unset;
+    --border-hairline: unset;
+    --border-strong: unset;
+    --border-specular: unset;
+    --specular-top: unset;
+    --accent-text: unset;
+    --accent-soft: unset;
+    --accent-outline: unset;
+    --kbd-bg: unset;
+    --kbd-border: unset;
+    --scrollbar-thumb: unset;
+    --scrollbar-thumb-hover: unset;
+    --focus-ring: unset;
+    --green: unset;
+    --green-soft: unset;
+    --green-outline: unset;
+    --blue: unset;
+    --blue-soft: unset;
+    --blue-outline: unset;
+    --amber: unset;
+    --amber-soft: unset;
+    --amber-outline: unset;
+    --red: unset;
+    --red-soft: unset;
+    --red-outline: unset;
+    --space-cobalt: unset;
+    --space-emerald: unset;
+    --space-amber: unset;
+    --space-rose: unset;
+    --space-violet: unset;
+    --space-teal: unset;
+  }
+  :root[data-atmosphere] .hearth-settings-subnav .hearth-settings-tab.active::before {
+    background: var(--accent);
+  }
+  :root[data-atmosphere] .sidebar .nav-item.active,
+  :root[data-atmosphere] .hearth-settings-subnav .hearth-settings-tab.active,
+  :root[data-atmosphere][data-inbox-zero-reveal="true"] .reader-pane.is-empty,
+  :root[data-atmosphere][data-inbox-zero-reveal="true"] .reader-pane.is-empty .reader-toolbar,
+  :root[data-atmosphere][data-inbox-zero-reveal="true"] .reader-pane.is-empty .reader-empty,
   :root[data-atmosphere] .list-pane,
   :root[data-atmosphere] .reader-pane,
   :root[data-atmosphere] .hearth-settings-root {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+  }
+  :root[data-atmosphere][data-inbox-zero-reveal="true"] .reader-pane.is-empty {
+    background: var(--bg-reader);
   }
 }

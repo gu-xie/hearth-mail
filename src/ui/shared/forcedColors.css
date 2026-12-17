@@ -1961,6 +1961,7 @@
    * 11. Atmospheres & Paper & Ink (disable decorative backdrops & tints)
    * ------------------------------------------------------------------------ */
   :root .hearth-atmosphere-layer,
+  :root[data-atmosphere] .app-shell:not(.has-active-space)::after,
   :root[data-paper-grain="true"] .msg-html-canvas::after,
   :root[data-paper-grain="true"] .reader-pane::after {
     display: none !important;
@@ -1971,6 +1972,7 @@
   :root[data-atmosphere] #root,
   :root[data-atmosphere] .app-shell,
   :root[data-atmosphere] .sidebar,
+  :root[data-atmosphere] .hearth-settings-subnav,
   :root[data-atmosphere] .list-pane,
   :root[data-atmosphere] .reader-pane,
   :root[data-atmosphere] .reader-pane.is-empty,
@@ -1979,7 +1981,9 @@
   :root[data-email-paper] .msg-body,
   :root[data-email-paper] .msg-html-canvas {
     background: Canvas !important;
+    background-image: none !important;
     color: CanvasText !important;
+    text-shadow: none !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     box-shadow: none !important;
@@ -1991,6 +1995,26 @@
   :root[data-pane-style="framed"] .reader-pane,
   :root[data-email-paper] .msg-body {
     border: 1px solid CanvasText !important;
+  }
+
+  :root[data-atmosphere] .sidebar,
+  :root[data-atmosphere] .hearth-settings-subnav {
+    color-scheme: normal !important;
+    border-right: 1px solid CanvasText !important;
+    --text-primary: CanvasText !important;
+    --text-secondary: CanvasText !important;
+    --text-muted: CanvasText !important;
+    --text-faint: CanvasText !important;
+    --bg-surface: Canvas !important;
+    --bg-surface-hover: Canvas !important;
+    --bg-surface-active: Highlight !important;
+    --bg-input: Field !important;
+    --border-hairline: CanvasText !important;
+    --border-strong: CanvasText !important;
+    --border-specular: CanvasText !important;
+    --accent-text: HighlightText !important;
+    --kbd-bg: ButtonFace !important;
+    --kbd-border: ButtonBorder !important;
   }
 
   :root[data-focus-desk="true"] .hearth-compose-root.overlay {
