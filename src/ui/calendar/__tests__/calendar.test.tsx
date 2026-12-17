@@ -801,6 +801,64 @@ describe("CalendarWorkspace UI", () => {
       start_at: new Date(origStartMs + 60 * 60_000).toISOString(),
       end_at: new Date(origEndMs + 60 * 60_000).toISOString(),
     });
+
+    // Re-rendering with Rust-formatted ISO strings (without .000) prunes optimisticMoves cleanly
+    const stripMs = (iso: string) => iso.replace(/\.000Z$/, "Z");
+    const movedStart = stripMs(new Date(origStartMs + 60 * 60_000).toISOString());
+    const movedEnd = stripMs(new Date(origEndMs + 60 * 60_000).toISOString());
+    const laterStart = stripMs(new Date(origStartMs + 120 * 60_000).toISOString());
+    const laterEnd = stripMs(new Date(origEndMs + 120 * 60_000).toISOString());
+    const renderEvents = async (evs: CalendarEvent[]) => {
+      await act(async () => {
+        root?.render(
+          <CalendarWorkspace
+            calendars={SAMPLE_CALENDARS}
+            events={evs}
+            theme="dark"
+            api={api}
+            onSwitchToMail={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onToggleTheme={vi.fn()}
+            showWindowControls={false}
+          />,
+        );
+      });
+    };
+    await renderEvents([
+      { ...SAMPLE_EVENTS[0], start_at: movedStart, end_at: movedEnd },
+      SAMPLE_EVENTS[1],
+    ]);
+    await renderEvents([
+      { ...SAMPLE_EVENTS[0], start_at: laterStart, end_at: laterEnd },
+      SAMPLE_EVENTS[1],
+    ]);
+    const shiftedEl = container.querySelector('[data-testid="cal-event-ev-1"]') as HTMLElement;
+    const expectedLaterTop = (new Date(laterStart).getHours() - 7) * 54;
+    expect(shiftedEl.style.top).toBe(`${expectedLaterTop}px`);
+
+    // Pressing Escape while dragging an active draft cancels the drag WITHOUT discarding the draft
+    const slots = container.querySelectorAll(".cal-hour-slot");
+    await act(async () => {
+      (slots[6] as HTMLElement).click();
+    });
+    const draftEl = container.querySelector(
+      '[data-testid="cal-event-__hearth_draft_event__"]',
+    ) as HTMLButtonElement;
+    expect(draftEl).toBeTruthy();
+    await act(async () => {
+      draftEl.dispatchEvent(
+        new MouseEvent("pointerdown", { button: 0, clientX: 100, clientY: 200, bubbles: true }),
+      );
+      window.dispatchEvent(
+        new MouseEvent("pointermove", { clientX: 100, clientY: 254, bubbles: true }),
+      );
+    });
+    expect(container.querySelector('[data-testid="cal-drag-preview"]')).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="cal-drag-preview"]')).toBeNull();
+    expect(container.querySelector('[data-testid="cal-event-__hearth_draft_event__"]')).toBeTruthy();
   });
 
   it("refuses to create a slot event on a hidden calendar when all visible calendars are read-only", async () => {

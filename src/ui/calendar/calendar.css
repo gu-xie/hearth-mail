@@ -859,7 +859,7 @@
 .cal-event.is-draft {
   border-style: dashed;
   border-color: var(--space-color, var(--accent));
-  box-shadow: var(--specular-top), 0 0 0 1px color-mix(in srgb, var(--space-color, var(--accent)) 35%, transparent);
+  box-shadow: var(--specular-top), 0 0 0 var(--hairline) color-mix(in srgb, var(--space-color, var(--accent)) 35%, transparent);
 }
 
 .cal-event.is-drag-origin {

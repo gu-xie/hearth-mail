@@ -136,6 +136,7 @@ interface EventDragState {
   pointerId: number;
   startClientX: number;
   startClientY: number;
+  startRectTop: number;
   started: boolean;
   targetDayIndex: number;
   targetStartMinutes: number;
@@ -335,16 +336,38 @@ export function CalendarWorkspace({
       if (keys.length === 0) return prev;
       let changed = false;
       const next = { ...prev };
+      const pendingIds = new Set(pendingCreatedEvents.map((p) => p.id));
       for (const id of keys) {
         const match = events.find((e) => e.id === id);
-        if (match && match.start_at === prev[id].start_at && match.end_at === prev[id].end_at) {
+        if (!match && !pendingIds.has(id)) {
+          delete next[id];
+          changed = true;
+          continue;
+        }
+        if (
+          match &&
+          Date.parse(match.start_at) === Date.parse(prev[id].start_at) &&
+          Date.parse(match.end_at) === Date.parse(prev[id].end_at)
+        ) {
           delete next[id];
           changed = true;
         }
       }
       return changed ? next : prev;
     });
-  }, [events]);
+  }, [events, pendingCreatedEvents]);
+
+  // Discard any unsaved slot-click draft when leaving time-grid views or entering Share Times.
+  useEffect(() => {
+    if (!draftEvent) return;
+    if (viewMode === "month" || viewMode === "agenda" || shareMode) {
+      setDraftEvent(null);
+      setEditingTitle("");
+      setPrivateNoteDraft("");
+      setSelectedEventId((prev) => (prev === DRAFT_EVENT_ID ? null : prev));
+      setInspectorOpen(false);
+    }
+  }, [draftEvent, viewMode, shareMode]);
 
   const allEvents = useMemo(() => {
     const hasMoves = Object.keys(optimisticMoves).length > 0;
@@ -361,9 +384,8 @@ export function CalendarWorkspace({
         const mv = optimisticMoves[e.id];
         return mv ? { ...e, start_at: mv.start_at, end_at: mv.end_at } : e;
       });
-    const merged = extras.length === 0 ? base : [...base, ...extras];
-    return draftEvent ? [...merged, draftEvent] : merged;
-  }, [events, pendingCreatedEvents, optimisticMoves, draftEvent]);
+    return extras.length === 0 ? base : [...base, ...extras];
+  }, [events, pendingCreatedEvents, optimisticMoves]);
 
   const rawVisibleEvents = useMemo(
     () => allEvents.filter((ev) => visibleCalendarIds.has(ev.calendar_id)),
@@ -371,8 +393,11 @@ export function CalendarWorkspace({
   );
 
   const selectedEvent = useMemo(
-    () => allEvents.find((e) => e.id === selectedEventId) ?? null,
-    [allEvents, selectedEventId],
+    () =>
+      selectedEventId === DRAFT_EVENT_ID
+        ? draftEvent
+        : (allEvents.find((e) => e.id === selectedEventId) ?? null),
+    [allEvents, selectedEventId, draftEvent],
   );
   const isDraftSelected = selectedEvent?.id === DRAFT_EVENT_ID;
 
@@ -391,7 +416,7 @@ export function CalendarWorkspace({
     pendingFocusEventIdRef.current = null;
     input.focus();
     input.select();
-  }, [inspectorOpen, quickAddOpen, newCalOpen, selectedEvent?.id]);
+  }, [inspectorOpen, quickAddOpen, newCalOpen, selectedEvent?.id, draftEvent?.start_at]);
 
   useEffect(() => {
     if (selectedEvent?.id === DRAFT_EVENT_ID) {
@@ -734,8 +759,11 @@ export function CalendarWorkspace({
         is_all_day: false,
         self_rsvp: "accepted",
       });
+      let noteFailed = false;
       if (noteToSave.trim()) {
-        await api.setPrivateNote(created.id, noteToSave).catch(() => {});
+        await api.setPrivateNote(created.id, noteToSave).catch(() => {
+          noteFailed = true;
+        });
       }
       setDraftEvent(null);
       setPendingCreatedEvents((prev) => [...prev.filter((e) => e.id !== created.id), created]);
@@ -743,7 +771,10 @@ export function CalendarWorkspace({
       setSelectedEventId(created.id);
       setInspectorOpen(true);
       onEventsChanged?.();
-      showToast(`Created "${created.title}"`, {
+      const createdMsg = noteFailed
+        ? `Created "${created.title}" (private note could not be saved)`
+        : `Created "${created.title}"`;
+      showToast(createdMsg, {
         message: `Created "${created.title}"`,
         undo: async () => {
           try {
@@ -810,6 +841,12 @@ export function CalendarWorkspace({
       }
       try {
         await api.updateEvent({ id: selectedEvent.id, start_at: nextStart, end_at: nextEnd });
+        setOptimisticMoves((prev) => {
+          if (!prev[selectedEvent.id]) return prev;
+          const copy = { ...prev };
+          delete copy[selectedEvent.id];
+          return copy;
+        });
         setPendingCreatedEvents((prev) =>
           prev.some((e) => e.id === selectedEvent.id)
             ? prev.map((e) =>
@@ -823,6 +860,12 @@ export function CalendarWorkspace({
           undo: async () => {
             try {
               await api.updateEvent({ id: selectedEvent.id, start_at: prevStart, end_at: prevEnd });
+              setOptimisticMoves((prev) => {
+                if (!prev[selectedEvent.id]) return prev;
+                const copy = { ...prev };
+                delete copy[selectedEvent.id];
+                return copy;
+              });
               setPendingCreatedEvents((prev) =>
                 prev.some((e) => e.id === selectedEvent.id)
                   ? prev.map((e) =>
@@ -855,6 +898,12 @@ export function CalendarWorkspace({
     const savedPrivateNote = privateNoteDraft;
     try {
       await api.deleteEvent(snapshot.id);
+      setOptimisticMoves((prev) => {
+        if (!prev[snapshot.id]) return prev;
+        const copy = { ...prev };
+        delete copy[snapshot.id];
+        return copy;
+      });
       setPendingCreatedEvents((prev) => prev.filter((e) => e.id !== snapshot.id));
       setSelectedEventId(null);
       onEventsChanged?.();
@@ -885,6 +934,7 @@ export function CalendarWorkspace({
             if (savedPrivateNote.trim()) {
               await api.setPrivateNote(recreated.id, savedPrivateNote);
             }
+            setDraftEvent(null);
             setPendingCreatedEvents((prev) => [
               ...prev.filter((e) => e.id !== recreated.id),
               recreated,
@@ -913,7 +963,7 @@ export function CalendarWorkspace({
 
   const handleConfirmRsvp = useCallback(
     async (status: CalendarRsvpStatus) => {
-      if (!selectedEvent) return;
+      if (!selectedEvent || selectedEvent.id === DRAFT_EVENT_ID) return;
       try {
         await api.updateEvent({ id: selectedEvent.id, self_rsvp: status });
         setPendingRsvpConfirm(null);
@@ -930,6 +980,10 @@ export function CalendarWorkspace({
 
   const handleGridSlotClick = useCallback(
     (day: Date, hour: number) => {
+      if (suppressNextEventClickRef.current) {
+        suppressNextEventClickRef.current = false;
+        return;
+      }
       const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, 0, 0, 0);
       const end = new Date(start.getTime() + 60 * 60_000);
       if (shareMode) {
@@ -985,8 +1039,9 @@ export function CalendarWorkspace({
   );
 
   // Discard an unsaved slot-click draft whenever the user clicks outside the floating popup.
+  const hasDraft = Boolean(draftEvent);
   useEffect(() => {
-    if (!draftEvent) return;
+    if (!hasDraft) return;
     const onPointerDownOutside = (e: PointerEvent) => {
       if (dragStateRef.current?.started) return;
       const raw = e.target as Node | null;
@@ -1013,7 +1068,7 @@ export function CalendarWorkspace({
     };
     document.addEventListener("pointerdown", onPointerDownOutside);
     return () => document.removeEventListener("pointerdown", onPointerDownOutside);
-  }, [draftEvent]);
+  }, [hasDraft]);
 
   const handleEventPointerDown = useCallback(
     (
@@ -1023,10 +1078,18 @@ export function CalendarWorkspace({
       isReadOnly: boolean,
     ) => {
       if (e.button !== 0 || shareMode || isReadOnly || occurrence.is_all_day) return;
-      const master = allEvents.find((ev) => ev.id === occurrence.id) ?? occurrence;
+      const master =
+        occurrence.id === DRAFT_EVENT_ID
+          ? occurrence
+          : (allEvents.find((ev) => ev.id === occurrence.id) ?? occurrence);
       const origStart = new Date(occurrence.start_at);
       const origEnd = new Date(occurrence.end_at);
       const origStartMinutes = origStart.getHours() * 60 + origStart.getMinutes();
+      const durationMinutes = Math.max(
+        SNAP_MINUTES,
+        Math.round((origEnd.getTime() - origStart.getTime()) / 60_000),
+      );
+      const startRectTop = dayColumnsRef.current?.getBoundingClientRect().top ?? 0;
       const initial: EventDragState = {
         event: occurrence,
         masterStartMs: new Date(master.start_at).getTime(),
@@ -1036,10 +1099,15 @@ export function CalendarWorkspace({
         pointerId: e.pointerId,
         startClientX: e.clientX,
         startClientY: e.clientY,
+        startRectTop,
         started: false,
         targetDayIndex: dayIndex,
         targetStartMinutes: origStartMinutes,
       };
+      if (dragCleanupRef.current) {
+        dragCleanupRef.current();
+        setDragState(null);
+      }
       dragStateRef.current = initial;
 
       const cleanup = () => {
@@ -1052,7 +1120,6 @@ export function CalendarWorkspace({
           dragCleanupRef.current = null;
         }
       };
-      dragCleanupRef.current?.();
       dragCleanupRef.current = cleanup;
 
       const onMove = (ev: PointerEvent) => {
@@ -1073,10 +1140,11 @@ export function CalendarWorkspace({
             Math.min(visibleDays.length - 1, Math.floor((ev.clientX - rect.left) / colWidth)),
           );
         }
-        const deltaY = ev.clientY - cur.startClientY;
+        const deltaY =
+          ev.clientY - (rect?.top ?? cur.startRectTop) - (cur.startClientY - cur.startRectTop);
         const deltaMin = Math.round(((deltaY / hourHeightPx) * 60) / SNAP_MINUTES) * SNAP_MINUTES;
         const minStart = GRID_START_HOUR * 60;
-        const maxStart = GRID_END_HOUR * 60 - SNAP_MINUTES;
+        const maxStart = Math.max(minStart, GRID_END_HOUR * 60 - durationMinutes);
         const nextStartMin = Math.max(minStart, Math.min(maxStart, origStartMinutes + deltaMin));
 
         const updated: EventDragState = {
@@ -1090,15 +1158,23 @@ export function CalendarWorkspace({
       };
 
       const onCancel = () => {
+        const wasStarted = Boolean(dragStateRef.current?.started);
         dragStateRef.current = null;
         setDragState(null);
         cleanup();
+        if (wasStarted) {
+          suppressNextEventClickRef.current = true;
+          window.setTimeout(() => {
+            suppressNextEventClickRef.current = false;
+          }, 0);
+        }
       };
 
       const onKeyDown = (ev: KeyboardEvent) => {
         if (ev.key === "Escape" && dragStateRef.current?.started) {
           ev.preventDefault();
           ev.stopPropagation();
+          ev.stopImmediatePropagation();
           onCancel();
         }
       };
@@ -1192,6 +1268,12 @@ export function CalendarWorkspace({
                   onEventsChanged?.();
                 } catch (err) {
                   setOptimisticMoves((prev) => {
+                    if (
+                      prev[eventId]?.start_at !== prevStartIso ||
+                      prev[eventId]?.end_at !== prevEndIso
+                    ) {
+                      return prev;
+                    }
                     const copy = { ...prev };
                     delete copy[eventId];
                     return copy;
@@ -1203,10 +1285,32 @@ export function CalendarWorkspace({
           })
           .catch((err) => {
             setOptimisticMoves((prev) => {
+              if (
+                prev[eventId]?.start_at !== nextMasterStart ||
+                prev[eventId]?.end_at !== nextMasterEnd
+              ) {
+                return prev;
+              }
               const copy = { ...prev };
               delete copy[eventId];
               return copy;
             });
+            setPendingCreatedEvents((prev) =>
+              prev.some(
+                (item) =>
+                  item.id === eventId &&
+                  item.start_at === nextMasterStart &&
+                  item.end_at === nextMasterEnd,
+              )
+                ? prev.map((item) =>
+                    item.id === eventId &&
+                    item.start_at === nextMasterStart &&
+                    item.end_at === nextMasterEnd
+                      ? { ...item, start_at: prevStartIso, end_at: prevEndIso }
+                      : item,
+                  )
+                : prev,
+            );
             showToast(formatErrorMessage(err, "Could not move event."));
           });
       };
@@ -2136,9 +2240,15 @@ export function CalendarWorkspace({
                       const isTodayCol = isSameLocalDay(day, today);
                       const isDropTarget =
                         Boolean(dragState?.started) && dragState?.targetDayIndex === dayIndex;
-                      const dayEvents = visibleEvents.filter(
+                      const baseDayEvents = visibleEvents.filter(
                         (ev) => !ev.is_all_day && isSameLocalDay(new Date(ev.start_at), day),
                       );
+                      const dayEvents =
+                        draftEvent &&
+                        visibleCalendarIds.has(draftEvent.calendar_id) &&
+                        isSameLocalDay(new Date(draftEvent.start_at), day)
+                          ? [...baseDayEvents, draftEvent]
+                          : baseDayEvents;
                       const positioned = layoutDayEvents(dayEvents);
                       const dayShareSlots = shareSlots.filter((slot) =>
                         isSameLocalDay(new Date(slot.startIso), day),
@@ -2305,8 +2415,9 @@ export function CalendarWorkspace({
                         const previewEnd = new Date(previewStart.getTime() + durationMs);
                         const startHr = dragState.targetStartMinutes / 60;
                         const durHr = durationMs / 3_600_000;
+                        const clampedEndHr = Math.min(GRID_END_HOUR, startHr + durHr);
                         const topPx = (startHr - GRID_START_HOUR) * hourHeightPx;
-                        const heightPx = Math.max(24, durHr * hourHeightPx - 3);
+                        const heightPx = Math.max(24, (clampedEndHr - startHr) * hourHeightPx - 3);
                         const colPct = 100 / Math.max(1, visibleDays.length);
                         const leftPct = dragState.targetDayIndex * colPct;
                         const cal = calendarById.get(dragState.event.calendar_id);
