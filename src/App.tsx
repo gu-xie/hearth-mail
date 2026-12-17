@@ -1688,6 +1688,7 @@ function MainApp() {
         initialShareMode={calendarStartShareMode}
         onConsumeInitialFocus={() => setCalendarFocusEventId(null)}
         calendarConfig={config.calendar}
+        localOnlyMode={config.privacy.local_only_mode}
         onSyncCaldav={handleSyncCaldav}
         syncingCaldav={caldavSyncing}
         theme={theme}

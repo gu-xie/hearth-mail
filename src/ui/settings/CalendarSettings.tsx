@@ -88,6 +88,14 @@ function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+const TAURI_CALDAV_API: CalendarSettingsApi = {
+  listCaldavAccounts: (...args) => hearthApi.listCaldavAccounts(...args),
+  testCaldavConnection: (...args) => hearthApi.testCaldavConnection(...args),
+  connectCaldavAccount: (...args) => hearthApi.connectCaldavAccount(...args),
+  removeCaldavAccount: (...args) => hearthApi.removeCaldavAccount(...args),
+  syncCaldavCalendars: (...args) => hearthApi.syncCaldavCalendars(...args),
+};
+
 export function resolveCalendarConfig(config: AppConfig): CalendarConfig {
   const c = config.calendar;
   if (!c) return DEFAULT_CALENDAR_CONFIG;
@@ -135,22 +143,17 @@ export function CalendarSettings({
   const [serverUrl, setServerUrl] = useState(PRESET_DEFAULTS.icloud.url);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<"test" | "connect" | "remove" | null>(
+    null,
+  );
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const busy = busyAction !== null;
   const resolvedApi: CalendarSettingsApi | null =
-    caldavApi ??
-    (isTauriRuntime()
-      ? {
-          listCaldavAccounts: hearthApi.listCaldavAccounts,
-          testCaldavConnection: hearthApi.testCaldavConnection,
-          connectCaldavAccount: hearthApi.connectCaldavAccount,
-          removeCaldavAccount: hearthApi.removeCaldavAccount,
-          syncCaldavCalendars: hearthApi.syncCaldavCalendars,
-        }
-      : null);
+    caldavApi ?? (isTauriRuntime() ? TAURI_CALDAV_API : null);
 
   const refreshAccounts = useCallback(async () => {
     if (!resolvedApi) return;
@@ -207,7 +210,7 @@ export function CalendarSettings({
       setErrorMessage("CalDAV connection testing requires the desktop app.");
       return;
     }
-    setBusy(true);
+    setBusyAction("test");
     setErrorMessage(null);
     setStatusMessage(null);
     try {
@@ -221,7 +224,7 @@ export function CalendarSettings({
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -230,7 +233,7 @@ export function CalendarSettings({
       setErrorMessage("Connecting a CalDAV account requires the desktop app.");
       return;
     }
-    setBusy(true);
+    setBusyAction("connect");
     setErrorMessage(null);
     setStatusMessage(null);
     try {
@@ -251,7 +254,7 @@ export function CalendarSettings({
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -280,18 +283,19 @@ export function CalendarSettings({
 
   const handleRemoveAccount = async (accountId: string, deleteLocal: boolean) => {
     if (!resolvedApi) return;
-    setBusy(true);
+    setBusyAction("remove");
     setErrorMessage(null);
     setStatusMessage(null);
     try {
       await resolvedApi.removeCaldavAccount(accountId, deleteLocal);
+      setConfirmRemoveId(null);
       setStatusMessage("Disconnected CalDAV account and removed credentials.");
       await refreshAccounts();
       onCalendarsChanged?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -511,14 +515,45 @@ export function CalendarSettings({
                     <Icon name="sync" size={12} />
                     <span>{syncingId === acc.id ? "Syncing…" : "Sync"}</span>
                   </button>
-                  <button
-                    type="button"
-                    className="hearth-btn small danger"
-                    disabled={busy}
-                    onClick={() => void handleRemoveAccount(acc.id, true)}
-                  >
-                    <span>Disconnect</span>
-                  </button>
+                  {confirmRemoveId === acc.id ? (
+                    <>
+                      <button
+                        type="button"
+                        className="hearth-btn small"
+                        disabled={busy}
+                        onClick={() => void handleRemoveAccount(acc.id, false)}
+                        title="Disconnect CalDAV account but keep already-synced local events"
+                      >
+                        <span>Keep local</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="hearth-btn small danger"
+                        disabled={busy}
+                        onClick={() => void handleRemoveAccount(acc.id, true)}
+                        title="Disconnect CalDAV account and delete its synced local calendars"
+                      >
+                        <span>{busyAction === "remove" ? "Removing…" : "Remove & delete"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="hearth-btn small"
+                        disabled={busy}
+                        onClick={() => setConfirmRemoveId(null)}
+                      >
+                        <span>Cancel</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="hearth-btn small danger"
+                      disabled={busy}
+                      onClick={() => setConfirmRemoveId(acc.id)}
+                    >
+                      <span>Disconnect</span>
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -611,7 +646,7 @@ export function CalendarSettings({
               data-testid="caldav-test-btn"
               onClick={() => void handleTestConnection()}
             >
-              <span>{busy ? "Testing…" : "Test connection"}</span>
+              <span>{busyAction === "test" ? "Testing…" : "Test connection"}</span>
             </button>
             <button
               type="button"
@@ -627,7 +662,7 @@ export function CalendarSettings({
               onClick={() => void handleConnectAccount()}
             >
               <Icon name="calendar" size={12} />
-              <span>{busy ? "Connecting…" : "Connect & Sync"}</span>
+              <span>{busyAction === "connect" ? "Connecting…" : "Connect & Sync"}</span>
             </button>
           </div>
 

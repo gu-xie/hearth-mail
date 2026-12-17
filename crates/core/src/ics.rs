@@ -810,4 +810,45 @@ END:VCALENDAR\n";
         assert!(!ics.contains("\r\nX-BAD:"));
         assert!(!ics.contains("\r\nSUMMARY:Injected"));
     }
+
+    #[test]
+    fn parses_vtimezone_and_tzid_fallback_offsets_while_preserving_all_day() {
+        let raw = "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:America/Custom_Zone\r\n\
+BEGIN:STANDARD\r\n\
+TZOFFSETFROM:-0500\r\n\
+TZOFFSETTO:-0600\r\n\
+END:STANDARD\r\n\
+END:VTIMEZONE\r\n\
+BEGIN:VEVENT\r\n\
+UID:tz-test-1@example.com\r\n\
+SUMMARY:VTIMEZONE Event\r\n\
+DTSTART;TZID=America/Custom_Zone:20261217T100000\r\n\
+DTEND;TZID=America/Custom_Zone:20261217T110000\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:tz-test-2@example.com\r\n\
+SUMMARY:Fallback IANA Event\r\n\
+DTSTART;TZID=Asia/Tokyo:20261217T180000\r\n\
+DTEND;TZID=Asia/Tokyo:20261217T190000\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:tz-test-3@example.com\r\n\
+SUMMARY:All Day Event\r\n\
+DTSTART;VALUE=DATE:20261224\r\n\
+DTEND;VALUE=DATE:20261225\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+        let events = parse_ics_events(raw);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].start_at.to_rfc3339(), "2026-12-17T16:00:00+00:00");
+        assert_eq!(events[0].timezone, "America/Custom_Zone");
+        assert_eq!(events[1].start_at.to_rfc3339(), "2026-12-17T09:00:00+00:00");
+        assert!(events[2].is_all_day);
+        assert_eq!(events[2].start_at.to_rfc3339(), "2026-12-24T00:00:00+00:00");
+    }
 }

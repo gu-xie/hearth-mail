@@ -21,10 +21,11 @@ pub async fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String>
 pub async fn save_config(
     app: AppHandle,
     state: State<'_, AppState>,
-    config: AppConfig,
+    mut config: AppConfig,
 ) -> Result<AppConfig, String> {
-    let (prev_notifications_enabled, prev_helper_enabled) = state
-        .read_config()
+    let current = state.read_config().ok();
+    let (prev_notifications_enabled, prev_helper_enabled) = current
+        .as_ref()
         .map(|cfg| {
             (
                 cfg.notifications.enabled,
@@ -32,6 +33,11 @@ pub async fn save_config(
             )
         })
         .unwrap_or((false, true));
+    // CalDAV account bindings are managed exclusively via dedicated CalDAV IPC commands
+    // (never overwritten or stripped by webview Settings saves / undo).
+    if let Some(prev) = current {
+        config.calendar.caldav_accounts = prev.calendar.caldav_accounts;
+    }
     let saved = state.update_config(config)?;
     crate::window_craft::sync_app_theme(&app, saved.layout.theme);
     if prev_helper_enabled != saved.sending.background_send_helper_enabled {

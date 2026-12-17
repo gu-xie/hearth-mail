@@ -92,6 +92,7 @@ export interface CalendarWorkspaceProps {
   initialShareMode?: boolean;
   onConsumeInitialFocus?: () => void;
   calendarConfig?: CalendarConfig;
+  localOnlyMode?: boolean;
   onSyncCaldav?: () => Promise<void> | void;
   syncingCaldav?: boolean;
   theme: "dark" | "light";
@@ -123,6 +124,7 @@ export function CalendarWorkspace({
   initialShareMode = false,
   onConsumeInitialFocus,
   calendarConfig,
+  localOnlyMode = false,
   onSyncCaldav,
   syncingCaldav = false,
   theme,
@@ -156,6 +158,13 @@ export function CalendarWorkspace({
   const [enabledSecondaryTzIds, setEnabledSecondaryTzIds] = useState<string[]>(() =>
     calendarConfig?.secondary_timezones ? [...calendarConfig.secondary_timezones] : ["pt"],
   );
+
+  const configuredSecondaryTzKey = calendarConfig?.secondary_timezones?.join(",") ?? "";
+  useEffect(() => {
+    if (calendarConfig?.secondary_timezones) {
+      setEnabledSecondaryTzIds([...calendarConfig.secondary_timezones]);
+    }
+  }, [configuredSecondaryTzKey]);
   const [shareMode, setShareMode] = useState(initialShareMode);
   const [prepByEventId, setPrepByEventId] = useState<Record<string, MeetingPrepBrief>>({});
   const [prepLoading, setPrepLoading] = useState(false);
@@ -1235,12 +1244,22 @@ export function CalendarWorkspace({
                   type="button"
                   className="hearth-btn-ghost"
                   data-testid="cal-sync-caldav-btn"
-                  disabled={syncingCaldav}
+                  disabled={syncingCaldav || localOnlyMode}
                   onClick={() => void onSyncCaldav()}
-                  title="Sync CalDAV calendars now"
+                  title={
+                    localOnlyMode
+                      ? "CalDAV sync paused while Local-only mode is enabled"
+                      : "Sync CalDAV calendars now"
+                  }
                 >
                   <Icon name="sync" size={12} />
-                  <span>{syncingCaldav ? "Syncing…" : "Sync"}</span>
+                  <span>
+                    {localOnlyMode
+                      ? "Local-only"
+                      : syncingCaldav
+                        ? "Syncing…"
+                        : "Sync"}
+                  </span>
                 </button>
               )}
               <button

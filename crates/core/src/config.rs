@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{HearthError, Result};
 use crate::privacy::{classify_endpoint_privacy, offline_privacy_badge};
+use crate::secrets::caldav_password_secret_key;
 use crate::types::PrivacyBadge;
 
 pub const DEFAULT_JEV_BASE_URL: &str = "https://api.typesafe.ai";
@@ -932,9 +933,10 @@ pub fn validate_config(config: &AppConfig) -> Result<()> {
                 "calendar.caldav_accounts[].id cannot be empty".to_string(),
             ));
         }
-        if acc.keychain_item.trim().is_empty() {
+        let expected_key = caldav_password_secret_key(&acc.id);
+        if acc.keychain_item != expected_key {
             return Err(HearthError::Config(format!(
-                "calendar.caldav_accounts['{}'].keychain_item cannot be empty",
+                "calendar.caldav_accounts['{}'].keychain_item must equal '{expected_key}'",
                 acc.id
             )));
         }

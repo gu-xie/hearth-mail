@@ -134,24 +134,30 @@ fn basic_auth_header(username: &str, password: &str) -> String {
 }
 
 fn is_allowed_caldav_followup_url(base: &Url, candidate: &Url, preset: CalDavPreset) -> bool {
+    if !candidate.username().is_empty() || candidate.password().is_some() {
+        return false;
+    }
     if candidate.scheme() != base.scheme() {
         return false;
     }
     let (Some(base_host), Some(cand_host)) = (base.host_str(), candidate.host_str()) else {
         return false;
     };
-    if base_host.eq_ignore_ascii_case(cand_host) && base.port_or_known_default() == candidate.port_or_known_default() {
-        return true;
-    }
-    // iCloud CalDAV discovery redirects principal/home URLs from `caldav.icloud.com`
-    // to partition hosts like `p42-caldav.icloud.com` over HTTPS.
-    if preset == CalDavPreset::ICloud
-        && candidate.scheme() == "https"
-        && cand_host.to_ascii_lowercase().ends_with(".icloud.com")
+    if base_host.eq_ignore_ascii_case(cand_host)
+        && base.port_or_known_default() == candidate.port_or_known_default()
     {
         return true;
     }
-    false
+    // iCloud CalDAV discovery redirects principal/home URLs from `caldav.icloud.com`
+    // to partition hosts like `p42-caldav.icloud.com` over HTTPS port 443.
+    let base_lower = base_host.to_ascii_lowercase();
+    let cand_lower = cand_host.to_ascii_lowercase();
+    let base_is_icloud = base_lower == "icloud.com" || base_lower.ends_with(".icloud.com");
+    preset == CalDavPreset::ICloud
+        && base_is_icloud
+        && candidate.scheme() == "https"
+        && candidate.port_or_known_default() == Some(443)
+        && cand_lower.ends_with(".icloud.com")
 }
 
 fn resolve_href(base: &Url, href: &str, preset: CalDavPreset) -> Option<Url> {
@@ -315,12 +321,12 @@ async fn send_caldav_xml(
 }
 
 fn decode_xml_entities(input: &str) -> String {
-    let stripped = if let Some(rest) = input.trim().strip_prefix("<![CDATA[") {
-        rest.strip_suffix("]]>").unwrap_or(rest)
-    } else {
-        input
-    };
-    stripped
+    let trimmed = input.trim();
+    if let Some(rest) = trimmed.strip_prefix("<![CDATA[") {
+        // XML CDATA sections carry literal character data without entity decoding.
+        return rest.strip_suffix("]]>").unwrap_or(rest).to_string();
+    }
+    input
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
@@ -328,7 +334,13 @@ fn decode_xml_entities(input: &str) -> String {
         .replace("&#13;", "\r")
         .replace("&#10;", "\n")
         .replace("&#x0D;", "\r")
+        .replace("&#x0d;", "\r")
+        .replace("&#xD;", "\r")
+        .replace("&#xd;", "\r")
         .replace("&#x0A;", "\n")
+        .replace("&#x0a;", "\n")
+        .replace("&#xA;", "\n")
+        .replace("&#xa;", "\n")
         .replace("&amp;", "&")
 }
 
@@ -503,7 +515,7 @@ async fn discover_caldav_calendars(
     username: &str,
     password: &str,
 ) -> Result<Vec<DiscoveredCalDavCalendar>, String> {
-    let (status, body) = send_caldav_xml(
+    let (mut status, mut body) = send_caldav_xml(
         state,
         sink,
         CalDavXmlCall {
@@ -518,6 +530,31 @@ async fn discover_caldav_calendars(
         },
     )
     .await?;
+
+    // Some CalDAV servers reject Depth: 1 on the discovery root with 400/403; retry Depth: 0.
+    if status == 400 || status == 403 {
+        if let Ok((retry_status, retry_body)) = send_caldav_xml(
+            state,
+            sink,
+            CalDavXmlCall {
+                client,
+                preset,
+                method: "PROPFIND",
+                url: base_url,
+                depth: "0",
+                username,
+                password,
+                body: PROPFIND_DISCOVERY_BODY,
+            },
+        )
+        .await
+        {
+            if (200..300).contains(&retry_status) {
+                status = retry_status;
+                body = retry_body;
+            }
+        }
+    }
 
     if status == 401 || status == 403 {
         return Err(
@@ -645,9 +682,10 @@ pub fn list_caldav_accounts_with_state(
     let cfg = state.read_config()?;
     let mut out = Vec::with_capacity(cfg.calendar.caldav_accounts.len());
     for acc in &cfg.calendar.caldav_accounts {
+        let derived_key = caldav_password_secret_key(&acc.id);
         let has_password = state
             .secrets
-            .get_secret(&acc.keychain_item)
+            .get_secret(&derived_key)
             .ok()
             .flatten()
             .is_some_and(|v| !v.is_empty());
@@ -719,7 +757,13 @@ pub async fn connect_caldav_account_with_state(
         last_synced_at: None,
         last_error: None,
     });
-    let saved = state.update_config(cfg)?;
+    let saved = match state.update_config(cfg) {
+        Ok(saved) => saved,
+        Err(err) => {
+            let _ = state.secrets.delete_secret(&keychain_item);
+            return Err(err);
+        }
+    };
     sink.emit_config_updated(ConfigUpdatedEvent { config: saved });
 
     // Trigger initial sync for this newly connected account.
@@ -746,7 +790,8 @@ pub fn remove_caldav_account_with_state(
         .find(|a| a.id == account_id)
         .cloned();
     if let Some(acc) = existing {
-        let _ = state.secrets.delete_secret(&acc.keychain_item);
+        let derived_key = caldav_password_secret_key(&acc.id);
+        let _ = state.secrets.delete_secret(&derived_key);
     }
     cfg.calendar
         .caldav_accounts
@@ -823,7 +868,8 @@ pub async fn sync_caldav_calendars_with_state(
     let mut updated_status: Vec<(String, Option<String>, Option<String>)> = Vec::new();
 
     for acc in &targets {
-        let password = match state.secrets.get_secret(&acc.keychain_item) {
+        let derived_key = caldav_password_secret_key(&acc.id);
+        let password = match state.secrets.get_secret(&derived_key) {
             Ok(Some(pw)) if !pw.is_empty() => pw,
             _ => {
                 let msg = format!(
@@ -1272,5 +1318,54 @@ END:VCALENDAR</c:calendar-data>
         .expect_err("local_only_mode must block remote CalDAV calls");
         assert!(err.contains("Local-only mode"));
         assert!(state.db.list_network_log(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_spoofed_caldav_keychain_item_and_unsafe_followup_urls() {
+        let mut cfg = hearth_core::AppConfig::default();
+        cfg.calendar.caldav_accounts.push(CalDavAccountConfig {
+            id: "caldav-test".to_string(),
+            preset: CalDavPreset::Custom,
+            display_name: "Custom".to_string(),
+            server_url: "https://caldav.example.com/dav/".to_string(),
+            username: "alice@example.com".to_string(),
+            keychain_item: "hearth.db.encryption_key".to_string(),
+            enabled: true,
+            last_synced_at: None,
+            last_error: None,
+        });
+        let err = hearth_core::validate_config(&cfg)
+            .expect_err("must reject arbitrary keychain_item pointing to internal keys");
+        assert!(err.to_string().contains("hearth.caldav.caldav-test.password"));
+
+        let base = Url::parse("https://caldav.example.com/dav/").unwrap();
+        let with_creds = Url::parse("https://user:pass@caldav.example.com/dav/").unwrap();
+        assert!(!is_allowed_caldav_followup_url(
+            &base,
+            &with_creds,
+            CalDavPreset::Custom
+        ));
+        let spoofed_icloud = Url::parse("https://p42-caldav.icloud.com/dav/").unwrap();
+        assert!(!is_allowed_caldav_followup_url(
+            &base,
+            &spoofed_icloud,
+            CalDavPreset::ICloud
+        ));
+        let icloud_base = Url::parse("https://caldav.icloud.com/").unwrap();
+        assert!(is_allowed_caldav_followup_url(
+            &icloud_base,
+            &spoofed_icloud,
+            CalDavPreset::ICloud
+        ));
+        let icloud_bad_port = Url::parse("https://p42-caldav.icloud.com:8443/dav/").unwrap();
+        assert!(!is_allowed_caldav_followup_url(
+            &icloud_base,
+            &icloud_bad_port,
+            CalDavPreset::ICloud
+        ));
+        assert_eq!(
+            decode_xml_entities("<![CDATA[A &amp; B <tag>]]>"),
+            "A &amp; B <tag>"
+        );
     }
 }

@@ -2,14 +2,14 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AppConfig, CalDavAccountSummary } from "../../../contracts";
+import { hearthApi, type AppConfig, type CalDavAccountSummary } from "../../../contracts";
 import { buildMonthMatrix, getVisibleDays } from "../../calendar/calendarState";
 import {
   classifyNetworkEntryPrivacy,
   networkEntryUsesPrivacyBadge,
 } from "../../privacy/privacyBadge";
 import { CalendarSettings, type CalendarSettingsApi } from "../CalendarSettings";
-import { DEFAULT_APP_CONFIG } from "../configUtils";
+import { DEFAULT_APP_CONFIG, stripSecretsFromConfig } from "../configUtils";
 import { searchSettingsIndex } from "../settingsIndex";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -263,5 +263,85 @@ describe("Settings → Calendar & Direct CalDAV", () => {
 
     const hits = searchSettingsIndex("caldav", "macos");
     expect(hits.some((h) => h.tab === "calendar")).toBe(true);
+  });
+
+  it("stripSecretsFromConfig preserves calendar preferences and caldav metadata while stripping unknown secret fields", () => {
+    const raw = {
+      ...makeConfig(),
+      calendar: {
+        default_view: "month" as const,
+        week_starts_on: "sunday" as const,
+        work_day_start_hour: 8,
+        work_day_end_hour: 17,
+        secondary_timezones: ["pt", "lon"],
+        caldav_accounts: [
+          {
+            id: "caldav-1",
+            preset: "icloud" as const,
+            display_name: "iCloud",
+            server_url: "https://caldav.icloud.com/",
+            username: "alex@example.com",
+            keychain_item: "hearth.caldav.caldav-1.password",
+            enabled: true,
+            last_synced_at: null,
+            last_error: null,
+            password: "leaked-password-should-be-stripped",
+          },
+        ],
+      },
+    } as unknown as AppConfig;
+
+    const cleaned = stripSecretsFromConfig(raw);
+    expect(cleaned.calendar?.default_view).toBe("month");
+    expect(cleaned.calendar?.week_starts_on).toBe("sunday");
+    expect(cleaned.calendar?.work_day_start_hour).toBe(8);
+    expect(cleaned.calendar?.secondary_timezones).toEqual(["pt", "lon"]);
+    expect(cleaned.calendar?.caldav_accounts).toHaveLength(1);
+    expect(
+      (cleaned.calendar?.caldav_accounts[0] as unknown as Record<string, unknown>)
+        .password,
+    ).toBeUndefined();
+  });
+
+  it("does not enter an infinite listCaldavAccounts loop in Tauri runtime", async () => {
+    const prevTauri = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const listSpy = vi
+      .spyOn(hearthApi, "listCaldavAccounts")
+      .mockResolvedValue([
+        {
+          id: "caldav-tauri-1",
+          preset: "icloud",
+          display_name: "iCloud",
+          server_url: "https://caldav.icloud.com/",
+          username: "alex@example.com",
+          enabled: true,
+          has_password: true,
+          last_synced_at: null,
+          last_error: null,
+        },
+      ]);
+
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      await act(async () => {
+        root?.render(<CalendarSettings config={makeConfig()} onChange={vi.fn()} />);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      listSpy.mockRestore();
+      if (prevTauri === undefined) {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      } else {
+        (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = prevTauri;
+      }
+    }
   });
 });
