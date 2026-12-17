@@ -100,6 +100,13 @@
   /* Specular silver / graphite focus halo */
   --focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent-text) 52%, transparent),
     0 2px 10px color-mix(in srgb, var(--accent) 26%, transparent);
+
+  /* Calendar layout geometry */
+  --cal-hour-height: 54px;
+  --cal-hour-height-dense: 42px;
+  --cal-tz-col-width: 48px;
+  --cal-inspector-width: 324px;
+  --cal-mini-day-size: 26px;
 }
 
 /* Dark Theme: Smoked Glass & Graphite */
@@ -205,6 +212,19 @@
   --email-dark-link: #8ab4ff;
   --email-logo-chip: #eceef1;
   --email-image-dim: 0.92;
+
+  /* Calendar surface tokens (Dark: Smoked Glass & Graphite) */
+  --cal-offhours-bg: rgba(7, 8, 10, 0.24);
+  --cal-tint-mix: 15%;
+  --cal-tint-hover-mix: 22%;
+  --cal-tint-selected-mix: 28%;
+  --cal-border-mix: 34%;
+  --cal-hatch: repeating-linear-gradient(
+    -45deg,
+    transparent 0 5px,
+    rgba(255, 255, 255, 0.035) 5px 10px
+  );
+  --cal-now-fg: #0c0d0f;
 }
 
 /* Light Theme: Frosted Glass & Mist Grey */
@@ -298,6 +318,19 @@
   --scrollbar-thumb-hover: rgba(22, 26, 34, 0.28);
   --skeleton-base: rgba(22, 26, 34, 0.065);
   --skeleton-sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+
+  /* Calendar surface tokens (Light: Frosted Glass & Mist Grey) */
+  --cal-offhours-bg: rgba(22, 26, 34, 0.028);
+  --cal-tint-mix: 10%;
+  --cal-tint-hover-mix: 16%;
+  --cal-tint-selected-mix: 21%;
+  --cal-border-mix: 28%;
+  --cal-hatch: repeating-linear-gradient(
+    -45deg,
+    transparent 0 5px,
+    rgba(22, 26, 34, 0.035) 5px 10px
+  );
+  --cal-now-fg: #ffffff;
 }
 
 :root,

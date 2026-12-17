@@ -84,7 +84,7 @@ export function resolveMailtoSenderAccountId(
 export interface UseMailtoHandlerOptions {
   enabled: boolean;
   ready: boolean;
-  view: "onboarding" | "inbox" | "settings";
+  view: "onboarding" | "inbox" | "calendar" | "settings";
   demoMode: boolean;
   realAccounts: readonly Account[];
   shownAccounts: readonly Account[];

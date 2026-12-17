@@ -115,7 +115,9 @@ import {
 } from "./app/appHelpers";
 import { AppToasts } from "./app/AppToasts";
 import { useAppUpdater } from "./app/useAppUpdater";
+import { useCalendarState } from "./app/useCalendarState";
 import { useDraftSync } from "./app/useDraftSync";
+import { CalendarWorkspace } from "./ui/calendar";
 import { useLiveAppEvents } from "./app/useLiveAppEvents";
 import { useScheduledAndOutbox } from "./app/useScheduledAndOutbox";
 import { useSenderRulesAndClassify } from "./app/useSenderRulesAndClassify";
@@ -1438,8 +1440,94 @@ function MainApp() {
     [showDemoData, refreshInboxData],
   );
 
+  const {
+    calendars: calendarList,
+    events: calendarEvents,
+    calendarApi,
+    calendarUpNextLabel,
+    refreshCalendars,
+    refreshEvents,
+  } = useCalendarState({
+    tauri,
+    showDemoData,
+    storageStatus,
+  });
+
+  const handleOpenLinkedThreadFromCalendar = useCallback((threadId: string) => {
+    setView("inbox");
+    setOpenThreadRequest({
+      threadId,
+      seq: ++notificationOpenSeq.current,
+    });
+  }, []);
+
+  const handleEmailCalendarAttendees = useCallback(
+    (emails: string[], subject: string) => {
+      const accountId = shownAccounts[0]?.id ?? "";
+      const id = newComposeId(accountId);
+      setView("inbox");
+      setComposeAccountId(accountId || null);
+      setComposeDraftId(id);
+      setComposePrefill({
+        to: emails.join(", "),
+        cc: "",
+        bcc: "",
+        subject: `Re: ${subject}`,
+        body: "",
+      });
+      setComposeMountSeq((s) => s + 1);
+      setComposeOpen(true);
+    },
+    [shownAccounts],
+  );
+
+  const handleInsertSharedTimesToCompose = useCallback(
+    (formattedText: string) => {
+      const accountId = shownAccounts[0]?.id ?? "";
+      const id = newComposeId(accountId);
+      setView("inbox");
+      setComposeAccountId(accountId || null);
+      setComposeDraftId(id);
+      setComposePrefill({
+        to: "",
+        cc: "",
+        bcc: "",
+        subject: "Times that work for me",
+        body: formattedText,
+      });
+      setComposeMountSeq((s) => s + 1);
+      setComposeOpen(true);
+    },
+    [shownAccounts],
+  );
+
   const secondaryView =
-    view === "onboarding" ? (
+    view === "calendar" ? (
+      <CalendarWorkspace
+        calendars={calendarList}
+        events={calendarEvents}
+        spaces={showDemoData ? demoSpaces : spaces}
+        activeSpaceId={activeSpaceId}
+        theme={theme}
+        dense={config.layout.density === "compact"}
+        api={calendarApi}
+        onSwitchToMail={() => setView("inbox")}
+        onOpenSettings={() => openSettings("accounts")}
+        onToggleTheme={() => {
+          const nextTheme = theme === "dark" ? "light" : "dark";
+          void handleSaveConfig({
+            ...config,
+            layout: { ...config.layout, theme: nextTheme },
+          });
+        }}
+        onOpenLinkedThread={handleOpenLinkedThreadFromCalendar}
+        onEmailAttendees={handleEmailCalendarAttendees}
+        onInsertSharedTimesToCompose={handleInsertSharedTimesToCompose}
+        onCalendarsChanged={() => void refreshCalendars()}
+        onEventsChanged={() => void refreshEvents()}
+        showWindowControls={view === "calendar"}
+      />
+    ) : view === "onboarding" ? (
       <FirstRunWizard
         config={config}
         accounts={accounts}
@@ -1564,6 +1652,8 @@ function MainApp() {
               spaces={showDemoData ? demoSpaces : spaces}
               activeSpaceId={activeSpaceId}
               onActiveSpaceChange={handleActiveSpaceChange}
+              onSwitchToCalendar={() => setView("calendar")}
+              calendarUpNextLabel={calendarUpNextLabel}
               accountTabSources={shownAccountTabSources}
               openThreadRequest={openThreadRequest}
               openScheduledRequest={openScheduledRequest}

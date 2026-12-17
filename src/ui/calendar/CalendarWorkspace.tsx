@@ -1,0 +1,1962 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import type {
+  Calendar,
+  CalendarEvent,
+  CalendarRsvpStatus,
+  CreateCalendarEventRequest,
+  CreateCalendarRequest,
+  PrivateEventNote,
+  Space,
+  SpaceColorPreset,
+  UpdateCalendarEventRequest,
+  UpdateCalendarRequest,
+} from "../../contracts";
+import { HearthEmblem } from "../shared/HearthEmblem";
+import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
+import { formatShortcut, isWindows, staysOnDeviceLabel } from "../shared/platform";
+import { WindowControls, isWindowsCustomChromeActive } from "../shared/WindowControls";
+import {
+  startWindowDragOnMouseDown,
+  toggleWindowMaximizeOnDoubleClick,
+} from "../shared/windowDrag";
+import {
+  DEFAULT_SECONDARY_TIMEZONES,
+  GRID_END_HOUR,
+  GRID_START_HOUR,
+  addDays,
+  buildMonthMatrix,
+  calendarColorClass,
+  eventOccursOnLocalDay,
+  findUpNextEvent,
+  formatDayShortHeader,
+  formatEventDuration,
+  formatEventTimeRange,
+  formatFullDateLabel,
+  formatHourShort,
+  formatLocalDateKey,
+  formatMonthHeading,
+  formatSharedSlotsText,
+  formatUtcDateKey,
+  getIsoWeekNumber,
+  getLocalTimezoneIana,
+  getLocalTimezoneShort,
+  getTimezoneDeltaHours,
+  getVisibleDays,
+  isSameLocalDay,
+  layoutDayEvents,
+  parseNaturalEventInput,
+  startOfLocalDay,
+  type CalendarViewMode,
+  type ShareTimeSlot,
+} from "./calendarState";
+import "./calendar.css";
+
+const COLOR_PRESETS: SpaceColorPreset[] = [
+  "cobalt",
+  "emerald",
+  "amber",
+  "rose",
+  "violet",
+  "teal",
+];
+
+export interface CalendarWorkspaceApi {
+  createCalendar: (req: CreateCalendarRequest) => Promise<Calendar>;
+  updateCalendar: (req: UpdateCalendarRequest) => Promise<Calendar>;
+  deleteCalendar: (calendarId: string) => Promise<void>;
+  createEvent: (req: CreateCalendarEventRequest) => Promise<CalendarEvent>;
+  updateEvent: (req: UpdateCalendarEventRequest) => Promise<CalendarEvent>;
+  deleteEvent: (eventId: string) => Promise<void>;
+  getPrivateNote: (eventId: string) => Promise<PrivateEventNote | null>;
+  setPrivateNote: (eventId: string, markdown: string) => Promise<PrivateEventNote>;
+  importIcs: (calendarId: string, icsContent: string) => Promise<CalendarEvent[]>;
+  exportIcs: (calendarId: string) => Promise<string>;
+  openVideoUrl: (url: string) => Promise<void>;
+}
+
+export interface CalendarWorkspaceProps {
+  calendars: Calendar[];
+  events: CalendarEvent[];
+  spaces?: readonly Space[];
+  activeSpaceId?: string | null;
+  theme: "dark" | "light";
+  dense?: boolean;
+  api: CalendarWorkspaceApi;
+  onSwitchToMail: () => void;
+  onOpenSettings: () => void;
+  onToggleTheme: () => void;
+  onOpenLinkedThread?: (threadId: string) => void;
+  onEmailAttendees?: (emails: string[], subject: string) => void;
+  onInsertSharedTimesToCompose?: (formattedText: string) => void;
+  onCalendarsChanged?: () => void;
+  onEventsChanged?: () => void;
+  showWindowControls?: boolean;
+}
+
+interface CalendarUndoAction {
+  message: string;
+  undo: () => Promise<void>;
+}
+
+export function CalendarWorkspace({
+  calendars,
+  events,
+  spaces = [],
+  activeSpaceId = null,
+  theme,
+  dense = false,
+  api,
+  onSwitchToMail,
+  onOpenSettings,
+  onToggleTheme,
+  onOpenLinkedThread,
+  onEmailAttendees,
+  onInsertSharedTimesToCompose,
+  onCalendarsChanged,
+  onEventsChanged,
+  showWindowControls = true,
+}: CalendarWorkspaceProps) {
+  const [anchorDate, setAnchorDate] = useState<Date>(() => startOfLocalDay(new Date()));
+  const [miniMonthAnchor, setMiniMonthAnchor] = useState<Date>(() =>
+    startOfLocalDay(new Date()),
+  );
+  const [viewMode, setViewMode] = useState<CalendarViewMode>("week");
+  const [customDayCount, setCustomDayCount] = useState<number | null>(null);
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(
+    () => events[0]?.id ?? null,
+  );
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [enabledSecondaryTzIds, setEnabledSecondaryTzIds] = useState<string[]>(["pt"]);
+  const [shareMode, setShareMode] = useState(false);
+  const [shareSlots, setShareSlots] = useState<ShareTimeSlot[]>([]);
+  const [sharePlaceHolds, setSharePlaceHolds] = useState(true);
+
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickAddInput, setQuickAddInput] = useState("");
+  const quickAddInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [newCalOpen, setNewCalOpen] = useState(false);
+  const [newCalName, setNewCalName] = useState("");
+  const [newCalColor, setNewCalColor] = useState<SpaceColorPreset>("cobalt");
+
+  const [privateNoteDraft, setPrivateNoteDraft] = useState("");
+  const [privateNoteSaved, setPrivateNoteSaved] = useState(false);
+  const [editingTitle, setEditingTitle] = useState("");
+  const [pendingRsvpConfirm, setPendingRsvpConfirm] = useState<CalendarRsvpStatus | null>(
+    null,
+  );
+  const [dismissedUpNextId, setDismissedUpNextId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    undoAction?: CalendarUndoAction;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const icsInputRef = useRef<HTMLInputElement | null>(null);
+
+  const hasWindowsChrome = showWindowControls && isWindowsCustomChromeActive();
+  const win = isWindows();
+  const devicePrivacyCopy = staysOnDeviceLabel();
+  const localTzShort = useMemo(() => getLocalTimezoneShort(), []);
+  const localTzIana = useMemo(() => getLocalTimezoneIana(), []);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const now = useMemo(() => new Date(nowMs), [nowMs]);
+  const today = useMemo(() => startOfLocalDay(now), [now]);
+  const pendingGChordRef = useRef<number | null>(null);
+
+  const showToast = useCallback(
+    (message: string, undoAction?: CalendarUndoAction) => {
+      setToast({ message, undoAction });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => setToast(null), 4500);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const calendarById = useMemo(() => {
+    const map = new Map<string, Calendar>();
+    for (const c of calendars) map.set(c.id, c);
+    return map;
+  }, [calendars]);
+
+  const visibleCalendarIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of calendars) {
+      if (!c.is_visible) continue;
+      if (activeSpaceId && activeSpaceId !== "all" && c.space_id && c.space_id !== activeSpaceId) {
+        continue;
+      }
+      set.add(c.id);
+    }
+    return set;
+  }, [calendars, activeSpaceId]);
+
+  const visibleEvents = useMemo(
+    () => events.filter((ev) => visibleCalendarIds.has(ev.calendar_id)),
+    [events, visibleCalendarIds],
+  );
+
+  const selectedEvent = useMemo(
+    () => events.find((e) => e.id === selectedEventId) ?? null,
+    [events, selectedEventId],
+  );
+
+  useEffect(() => {
+    setEditingTitle(selectedEvent?.title ?? "");
+    setPendingRsvpConfirm(null);
+    setPrivateNoteSaved(false);
+    if (!selectedEvent) {
+      setPrivateNoteDraft("");
+      return;
+    }
+    let active = true;
+    void api
+      .getPrivateNote(selectedEvent.id)
+      .then((note) => {
+        if (active) setPrivateNoteDraft(note?.markdown ?? "");
+      })
+      .catch(() => {
+        if (active) setPrivateNoteDraft("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedEvent?.id, selectedEvent?.title, api]);
+
+  const visibleDays = useMemo(
+    () => getVisibleDays(anchorDate, viewMode, customDayCount),
+    [anchorDate, viewMode, customDayCount],
+  );
+
+  const miniMatrix = useMemo(() => buildMonthMatrix(miniMonthAnchor), [miniMonthAnchor]);
+  const monthMatrix = useMemo(() => buildMonthMatrix(anchorDate), [anchorDate]);
+
+  const busyDateKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const ev of visibleEvents) {
+      set.add(
+        ev.is_all_day
+          ? formatUtcDateKey(ev.start_at)
+          : formatLocalDateKey(new Date(ev.start_at)),
+      );
+    }
+    return set;
+  }, [visibleEvents]);
+
+  const upNext = useMemo(
+    () => findUpNextEvent(visibleEvents, now.getTime()),
+    [visibleEvents, now],
+  );
+
+  const parsedQuickAdd = useMemo(
+    () => parseNaturalEventInput(quickAddInput, anchorDate, calendars, events),
+    [quickAddInput, anchorDate, calendars, events],
+  );
+
+  const activeSecondaryTzs = useMemo(
+    () =>
+      DEFAULT_SECONDARY_TIMEZONES.filter((tz) => enabledSecondaryTzIds.includes(tz.id)).map(
+        (tz) => ({
+          ...tz,
+          offsetDeltaHours: getTimezoneDeltaHours(tz.iana, anchorDate),
+        }),
+      ),
+    [enabledSecondaryTzIds, anchorDate],
+  );
+  const allSecondaryTzsWithDelta = useMemo(
+    () =>
+      DEFAULT_SECONDARY_TIMEZONES.map((tz) => ({
+        ...tz,
+        offsetDeltaHours: getTimezoneDeltaHours(tz.iana, anchorDate),
+      })),
+    [anchorDate],
+  );
+
+  const hourHeightPx = dense ? 42 : 54;
+  const hours = useMemo(
+    () =>
+      Array.from(
+        { length: GRID_END_HOUR - GRID_START_HOUR },
+        (_, idx) => GRID_START_HOUR + idx,
+      ),
+    [],
+  );
+
+  const stepPeriod = useCallback(
+    (delta: 1 | -1) => {
+      setAnchorDate((prev) => {
+        if (viewMode === "month") {
+          return new Date(prev.getFullYear(), prev.getMonth() + delta, 1);
+        }
+        const daysStep = customDayCount ?? (viewMode === "day" ? 1 : viewMode === "3day" ? 3 : 7);
+        return addDays(prev, delta * daysStep);
+      });
+    },
+    [viewMode, customDayCount],
+  );
+
+  const jumpToday = useCallback(() => {
+    const t = startOfLocalDay(new Date());
+    setAnchorDate(t);
+    setMiniMonthAnchor(t);
+  }, []);
+
+  const openQuickAdd = useCallback((prefill = "") => {
+    setQuickAddInput(prefill);
+    setQuickAddOpen(true);
+    window.setTimeout(() => quickAddInputRef.current?.focus(), 0);
+  }, []);
+
+  const formatErrorMessage = useCallback((err: unknown, fallback: string) => {
+    if (err instanceof Error && err.message.trim()) return err.message;
+    if (typeof err === "string" && err.trim()) return err;
+    return fallback;
+  }, []);
+
+  const handleCommitQuickAdd = useCallback(async () => {
+    if (!quickAddInput.trim()) return;
+    try {
+      const p = parsedQuickAdd;
+      const created = await api.createEvent({
+        calendar_id: p.calendarId,
+        title: p.title,
+        location: p.location,
+        start_at: p.startAt.toISOString(),
+        end_at: p.endAt.toISOString(),
+        timezone: localTzIana,
+        is_all_day: false,
+        self_rsvp: "accepted",
+      });
+      setQuickAddOpen(false);
+      setQuickAddInput("");
+      setSelectedEventId(created.id);
+      setInspectorOpen(true);
+      onEventsChanged?.();
+      showToast(`Created "${created.title}"`, {
+        message: `Created "${created.title}"`,
+        undo: async () => {
+          try {
+            await api.deleteEvent(created.id);
+            onEventsChanged?.();
+          } catch (err) {
+            showToast(formatErrorMessage(err, "Could not undo event creation."));
+          }
+        },
+      });
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not create event."));
+    }
+  }, [
+    quickAddInput,
+    parsedQuickAdd,
+    api,
+    localTzIana,
+    onEventsChanged,
+    showToast,
+    formatErrorMessage,
+  ]);
+
+  const handleToggleCalendarVisible = useCallback(
+    async (cal: Calendar) => {
+      try {
+        await api.updateCalendar({ id: cal.id, is_visible: !cal.is_visible });
+        onCalendarsChanged?.();
+      } catch (err) {
+        showToast(formatErrorMessage(err, "Could not update calendar visibility."));
+      }
+    },
+    [api, onCalendarsChanged, showToast, formatErrorMessage],
+  );
+
+  const handleCreateCalendar = useCallback(async () => {
+    const trimmed = newCalName.trim();
+    if (!trimmed) return;
+    try {
+      await api.createCalendar({
+        name: trimmed,
+        color_preset: newCalColor,
+        space_id: activeSpaceId && activeSpaceId !== "all" ? activeSpaceId : null,
+        is_local_only: true,
+      });
+      setNewCalName("");
+      setNewCalOpen(false);
+      onCalendarsChanged?.();
+      showToast(`Created local calendar "${trimmed}"`);
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not create calendar."));
+    }
+  }, [
+    newCalName,
+    newCalColor,
+    activeSpaceId,
+    api,
+    onCalendarsChanged,
+    showToast,
+    formatErrorMessage,
+  ]);
+
+  const handleSaveTitle = useCallback(async () => {
+    if (!selectedEvent) return;
+    const trimmed = editingTitle.trim();
+    if (!trimmed || trimmed === selectedEvent.title) return;
+    const prevTitle = selectedEvent.title;
+    try {
+      await api.updateEvent({ id: selectedEvent.id, title: trimmed });
+      onEventsChanged?.();
+      showToast(`Renamed to "${trimmed}"`, {
+        message: "Rename undone",
+        undo: async () => {
+          try {
+            await api.updateEvent({ id: selectedEvent.id, title: prevTitle });
+            onEventsChanged?.();
+          } catch (err) {
+            showToast(formatErrorMessage(err, "Could not undo rename."));
+          }
+        },
+      });
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not rename event."));
+    }
+  }, [selectedEvent, editingTitle, api, onEventsChanged, showToast, formatErrorMessage]);
+
+  const handleShiftSelectedEvent = useCallback(
+    async (deltaMinutes: number) => {
+      if (!selectedEvent) return;
+      const prevStart = selectedEvent.start_at;
+      const prevEnd = selectedEvent.end_at;
+      const nextStart = new Date(new Date(prevStart).getTime() + deltaMinutes * 60_000).toISOString();
+      const nextEnd = new Date(new Date(prevEnd).getTime() + deltaMinutes * 60_000).toISOString();
+      try {
+        await api.updateEvent({ id: selectedEvent.id, start_at: nextStart, end_at: nextEnd });
+        onEventsChanged?.();
+        showToast(`Moved "${selectedEvent.title}"`, {
+          message: "Move undone",
+          undo: async () => {
+            try {
+              await api.updateEvent({ id: selectedEvent.id, start_at: prevStart, end_at: prevEnd });
+              onEventsChanged?.();
+            } catch (err) {
+              showToast(formatErrorMessage(err, "Could not undo move."));
+            }
+          },
+        });
+      } catch (err) {
+        showToast(formatErrorMessage(err, "Could not move event."));
+      }
+    },
+    [selectedEvent, api, onEventsChanged, showToast, formatErrorMessage],
+  );
+
+  const handleDeleteSelectedEvent = useCallback(async () => {
+    if (!selectedEvent) return;
+    const snapshot = selectedEvent;
+    const savedPrivateNote = privateNoteDraft;
+    try {
+      await api.deleteEvent(snapshot.id);
+      setSelectedEventId(null);
+      onEventsChanged?.();
+      showToast(`Deleted "${snapshot.title}"`, {
+        message: `Restored "${snapshot.title}"`,
+        undo: async () => {
+          try {
+            const recreated = await api.createEvent({
+              calendar_id: snapshot.calendar_id,
+              title: snapshot.title,
+              description: snapshot.description,
+              location: snapshot.location,
+              video_url: snapshot.video_url,
+              start_at: snapshot.start_at,
+              end_at: snapshot.end_at,
+              timezone: snapshot.timezone,
+              is_all_day: snapshot.is_all_day,
+              rrule: snapshot.rrule,
+              status: snapshot.status,
+              self_rsvp: snapshot.self_rsvp,
+              organizer_email: snapshot.organizer_email,
+              organizer_name: snapshot.organizer_name,
+              linked_thread_id: snapshot.linked_thread_id,
+              is_timeblock: snapshot.is_timeblock,
+              attendees: snapshot.attendees,
+              uid: snapshot.uid,
+            });
+            if (savedPrivateNote.trim()) {
+              await api.setPrivateNote(recreated.id, savedPrivateNote);
+            }
+            setSelectedEventId(recreated.id);
+            onEventsChanged?.();
+          } catch (err) {
+            showToast(formatErrorMessage(err, "Could not restore deleted event."));
+          }
+        },
+      });
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not delete event."));
+    }
+  }, [selectedEvent, privateNoteDraft, api, onEventsChanged, showToast, formatErrorMessage]);
+
+  const handleSavePrivateNote = useCallback(async () => {
+    if (!selectedEvent) return;
+    try {
+      await api.setPrivateNote(selectedEvent.id, privateNoteDraft);
+      setPrivateNoteSaved(true);
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not save private note."));
+    }
+  }, [selectedEvent, privateNoteDraft, api, showToast, formatErrorMessage]);
+
+  const handleConfirmRsvp = useCallback(
+    async (status: CalendarRsvpStatus) => {
+      if (!selectedEvent) return;
+      try {
+        await api.updateEvent({ id: selectedEvent.id, self_rsvp: status });
+        setPendingRsvpConfirm(null);
+        onEventsChanged?.();
+        const label =
+          status === "accepted" ? "Yes" : status === "tentative" ? "Maybe" : "No";
+        showToast(`RSVP saved locally as ${label}`);
+      } catch (err) {
+        showToast(formatErrorMessage(err, "Could not update RSVP."));
+      }
+    },
+    [selectedEvent, api, onEventsChanged, showToast, formatErrorMessage],
+  );
+
+  const handleGridSlotClick = useCallback(
+    (day: Date, hour: number) => {
+      const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, 0, 0, 0);
+      const end = new Date(start.getTime() + 60 * 60_000);
+      if (shareMode) {
+        const slotId = `${start.toISOString()}_${end.toISOString()}`;
+        setShareSlots((prev) =>
+          prev.some((s) => s.id === slotId)
+            ? prev.filter((s) => s.id !== slotId)
+            : [...prev, { id: slotId, startIso: start.toISOString(), endIso: end.toISOString() }],
+        );
+        return;
+      }
+      const dow = formatDayShortHeader(day);
+      const h12 = hour % 12 === 0 ? 12 : hour % 12;
+      const suffix = hour >= 12 ? "pm" : "am";
+      openQuickAdd(`${dow} ${h12}${suffix} 45m `);
+    },
+    [shareMode, openQuickAdd],
+  );
+
+  const handleCopySharedTimes = useCallback(
+    async (insertIntoCompose = false) => {
+      if (shareSlots.length === 0) return;
+      try {
+        const formatted = formatSharedSlotsText(shareSlots, localTzShort);
+        if (sharePlaceHolds) {
+          const primaryCal = calendars.find((c) => c.is_primary)?.id ?? calendars[0]?.id;
+          if (primaryCal) {
+            for (const slot of shareSlots) {
+              await api.createEvent({
+                calendar_id: primaryCal,
+                title: "Hold (Shared Availability)",
+                start_at: slot.startIso,
+                end_at: slot.endIso,
+                timezone: localTzIana,
+                status: "tentative",
+                self_rsvp: "tentative",
+              });
+            }
+            onEventsChanged?.();
+          }
+        }
+        if (insertIntoCompose && onInsertSharedTimesToCompose) {
+          onInsertSharedTimesToCompose(formatted);
+        } else {
+          await navigator.clipboard?.writeText(formatted).catch(() => {});
+        }
+        setShareMode(false);
+        setShareSlots([]);
+        showToast(
+          insertIntoCompose
+            ? `Inserted ${shareSlots.length} available slot(s) into compose`
+            : `Copied ${shareSlots.length} available slot(s) (${localTzShort})`,
+        );
+      } catch (err) {
+        showToast(formatErrorMessage(err, "Could not share availability slots."));
+      }
+    },
+    [
+      shareSlots,
+      localTzShort,
+      localTzIana,
+      sharePlaceHolds,
+      calendars,
+      api,
+      onEventsChanged,
+      onInsertSharedTimesToCompose,
+      showToast,
+      formatErrorMessage,
+    ],
+  );
+
+  const handleExportPrimaryIcs = useCallback(async () => {
+    const primary = calendars.find((c) => c.is_primary) ?? calendars[0];
+    if (!primary) return;
+    try {
+      const ics = await api.exportIcs(primary.id);
+      const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${primary.name.toLowerCase().replace(/\s+/g, "-")}.ics`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported "${primary.name}" (.ics · private notes omitted)`);
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not export calendar."));
+    }
+  }, [calendars, api, showToast, formatErrorMessage]);
+
+  const handleImportIcsFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const targetCal = calendars.find((c) => c.is_primary)?.id ?? calendars[0]?.id;
+        if (!targetCal) return;
+        const imported = await api.importIcs(targetCal, text);
+        onEventsChanged?.();
+        showToast(`Imported ${imported.length} event(s) from ${file.name}`);
+      } catch (err) {
+        showToast(formatErrorMessage(err, `Could not import ${file.name}.`));
+      }
+    },
+    [calendars, api, onEventsChanged, showToast, formatErrorMessage],
+  );
+
+  // Keyboard shortcuts scoped to Calendar mode
+  useEffect(() => {
+    const clearGChord = () => {
+      if (pendingGChordRef.current) {
+        window.clearTimeout(pendingGChordRef.current);
+        pendingGChordRef.current = null;
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable = Boolean(
+        target &&
+          (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) ||
+            target.isContentEditable),
+      );
+
+      // Global: Cmd+, / Ctrl+, opens Settings
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
+        e.preventDefault();
+        clearGChord();
+        onOpenSettings();
+        return;
+      }
+      // macOS: Cmd+1 returns to Mail without conflicting with Ctrl+0..9 account shortcuts
+      if (!win && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "1") {
+        e.preventDefault();
+        clearGChord();
+        onSwitchToMail();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "j") {
+        const joinTarget = upNext?.event.video_url ?? selectedEvent?.video_url;
+        if (joinTarget) {
+          e.preventDefault();
+          void api.openVideoUrl(joinTarget);
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        clearGChord();
+        if (quickAddOpen) {
+          setQuickAddOpen(false);
+          return;
+        }
+        if (shareMode) {
+          setShareMode(false);
+          setShareSlots([]);
+          return;
+        }
+      }
+      if (isEditable || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const k = e.key.toLowerCase();
+      if (pendingGChordRef.current) {
+        clearGChord();
+        if (k === "i" || k === "m") {
+          e.preventDefault();
+          onSwitchToMail();
+          return;
+        }
+        if (k === "c") {
+          e.preventDefault();
+          return;
+        }
+      }
+      if (k === "g" && !e.shiftKey) {
+        pendingGChordRef.current = window.setTimeout(() => {
+          pendingGChordRef.current = null;
+        }, 1200);
+        return;
+      }
+      if (k === "t") {
+        e.preventDefault();
+        jumpToday();
+      } else if (k === "j" || e.key === "ArrowRight") {
+        e.preventDefault();
+        stepPeriod(1);
+      } else if (k === "k" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepPeriod(-1);
+      } else if (k === "d") {
+        setCustomDayCount(null);
+        setViewMode("day");
+      } else if (k === "w") {
+        setCustomDayCount(null);
+        setViewMode("week");
+      } else if (k === "m") {
+        setCustomDayCount(null);
+        setViewMode("month");
+      } else if (k === "a") {
+        setCustomDayCount(null);
+        setViewMode("agenda");
+      } else if (k >= "1" && k <= "7") {
+        const count = Number(k);
+        setCustomDayCount(count);
+        setViewMode(count === 1 ? "day" : count === 3 ? "3day" : "week");
+      } else if (k === "c" || k === "q") {
+        e.preventDefault();
+        openQuickAdd();
+      } else if (k === "s") {
+        e.preventDefault();
+        setShareMode((prev) => !prev);
+      } else if (k === "i") {
+        setInspectorOpen((prev) => !prev);
+      } else if (k === "l") {
+        onToggleTheme();
+      } else if (k === "z" && toast?.undoAction) {
+        e.preventDefault();
+        void toast.undoAction.undo().then(() => setToast(null));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      clearGChord();
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [
+    win,
+    onOpenSettings,
+    onSwitchToMail,
+    upNext,
+    selectedEvent,
+    api,
+    quickAddOpen,
+    shareMode,
+    jumpToday,
+    stepPeriod,
+    openQuickAdd,
+    onToggleTheme,
+    toast,
+  ]);
+
+  const isTimeGrid = viewMode === "day" || viewMode === "3day" || viewMode === "week";
+  const selectedCal = selectedEvent ? calendarById.get(selectedEvent.calendar_id) : null;
+  const nowMinutesFromStart =
+    (now.getHours() - GRID_START_HOUR) * 60 + now.getMinutes();
+  const showNowLine =
+    nowMinutesFromStart >= 0 &&
+    nowMinutesFromStart <= (GRID_END_HOUR - GRID_START_HOUR) * 60;
+  const nowTopPercent =
+    (nowMinutesFromStart / ((GRID_END_HOUR - GRID_START_HOUR) * 60)) * 100;
+
+  return (
+    <div
+      className="app-shell"
+      data-theme={theme}
+      data-windows-chrome={hasWindowsChrome ? "true" : undefined}
+      data-testid="calendar-workspace"
+    >
+      {hasWindowsChrome && <WindowControls overlay className="inbox-window-controls" />}
+
+      {/* Left Smoked-Glass Sidebar (shared 224px architecture with Mail) */}
+      <aside className="sidebar" aria-label="Calendar Navigation">
+        <div
+          className="titlebar"
+          data-tauri-drag-region
+          onMouseDown={startWindowDragOnMouseDown}
+          onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+        >
+          <div className="brand-tag">
+            <HearthEmblem />
+            <span>Hearth Mail</span>
+          </div>
+        </div>
+
+        {/* Mail | Calendar Mode Switcher */}
+        <div className="sidebar-mode-switch-wrap">
+          <div className="sidebar-mode-switch" role="tablist" aria-label="Workspace mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              className="cal-mode-btn"
+              data-testid="mode-switch-mail"
+              onClick={onSwitchToMail}
+              title={win ? "Mail (G I)" : "Mail (⌘1 · G I)"}
+            >
+              <Icon name="mail" size={14} />
+              <span>Mail</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              className="cal-mode-btn active"
+              data-testid="mode-switch-calendar"
+              title={win ? "Calendar (G C)" : "Calendar (⌘2 · G C)"}
+            >
+              <Icon name="calendar" size={14} />
+              <span>Calendar</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Primary CTA */}
+        <div className="sidebar-top-actions">
+          <button
+            type="button"
+            className="btn-compose"
+            data-testid="calendar-new-event-btn"
+            onClick={() => openQuickAdd()}
+            title="New Event (C)"
+          >
+            <span className="btn-compose-left">
+              <Icon name="plus" size={14} />
+              <span>New Event</span>
+            </span>
+            <KeyboardHint>C</KeyboardHint>
+          </button>
+        </div>
+
+        <div className="sidebar-scroll">
+          {/* Interactive Mini Month Calendar */}
+          <div className="cal-mini-wrap" aria-label="Mini month calendar">
+            <div className="cal-mini-head">
+              <span className="cal-mini-title">{formatMonthHeading(miniMonthAnchor)}</span>
+              <div className="cal-mini-nav">
+                <button
+                  type="button"
+                  className="cal-mini-nav-btn"
+                  aria-label="Previous month"
+                  onClick={() =>
+                    setMiniMonthAnchor(
+                      (prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1),
+                    )
+                  }
+                >
+                  <Icon name="chevronLeft" size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="cal-mini-nav-btn"
+                  aria-label="Next month"
+                  onClick={() =>
+                    setMiniMonthAnchor(
+                      (prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1),
+                    )
+                  }
+                >
+                  <Icon name="chevronRight" size={12} />
+                </button>
+              </div>
+            </div>
+            <div className="cal-mini-grid tabular">
+              {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => (
+                <span key={`${d}-${i}`} className="cal-mini-dow">
+                  {d}
+                </span>
+              ))}
+              {miniMatrix.map(({ date, inMonth }) => {
+                const key = formatLocalDateKey(date);
+                const isTodayCell = isSameLocalDay(date, today);
+                const inRange = visibleDays.some((vd) => isSameLocalDay(vd, date));
+                const hasEv = busyDateKeys.has(key);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`cal-mini-day ${!inMonth ? "is-outside" : ""} ${inRange ? "is-in-range" : ""} ${isTodayCell ? "is-today" : ""} ${hasEv ? "has-events" : ""}`}
+                    onClick={() => setAnchorDate(date)}
+                    aria-label={formatFullDateLabel(date)}
+                  >
+                    {date.getDate()}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Time Zones */}
+          <div className="nav-label">Time Zones</div>
+          <div className="nav-item active">
+            <span className="nav-item-left">
+              <Icon name="globe" size={14} />
+              <span className="truncate">{localTzShort} (Local)</span>
+            </span>
+            <span className="cal-tz-offset">Now</span>
+          </div>
+          {allSecondaryTzsWithDelta.map((tz) => {
+            const on = enabledSecondaryTzIds.includes(tz.id);
+            return (
+              <button
+                key={tz.id}
+                type="button"
+                className="nav-item"
+                onClick={() =>
+                  setEnabledSecondaryTzIds((prev) =>
+                    prev.includes(tz.id) ? prev.filter((id) => id !== tz.id) : [...prev, tz.id],
+                  )
+                }
+              >
+                <span className="nav-item-left">
+                  <span className={`cal-check-box ${on ? "is-checked" : ""}`}>
+                    {on && <Icon name="check" size={12} />}
+                  </span>
+                  <span className="truncate">{tz.label}</span>
+                </span>
+                <span className="cal-tz-offset tabular">
+                  {tz.offsetDeltaHours >= 0 ? `+${tz.offsetDeltaHours}h` : `${tz.offsetDeltaHours}h`}
+                </span>
+              </button>
+            );
+          })}
+
+          {/* Calendars */}
+          <div className="cal-section-head">
+            <span className="type-caps">Calendars</span>
+            <button
+              type="button"
+              className="cal-section-action"
+              aria-label="New calendar"
+              title="New local calendar"
+              onClick={() => setNewCalOpen((o) => !o)}
+            >
+              <Icon name="plus" size={12} />
+            </button>
+          </div>
+
+          {newCalOpen && (
+            <div className="cal-inline-create">
+              <input
+                type="text"
+                className="hearth-input"
+                placeholder="Calendar name..."
+                value={newCalName}
+                onChange={(e) => setNewCalName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleCreateCalendar();
+                  if (e.key === "Escape") setNewCalOpen(false);
+                }}
+              />
+              <div className="cal-preset-row">
+                {COLOR_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    aria-label={`Color ${preset}`}
+                    className={`cal-preset-swatch ${calendarColorClass(preset)} ${newCalColor === preset ? "is-active" : ""}`}
+                    onClick={() => setNewCalColor(preset)}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                className="hearth-btn-primary"
+                onClick={() => void handleCreateCalendar()}
+              >
+                Create local calendar
+              </button>
+            </div>
+          )}
+
+          {calendars.map((cal) => {
+            const space = cal.space_id ? spaces.find((s) => s.id === cal.space_id) : null;
+            return (
+              <button
+                key={cal.id}
+                type="button"
+                className="nav-item"
+                data-testid={`calendar-toggle-${cal.id}`}
+                onClick={() => void handleToggleCalendarVisible(cal)}
+                title={`${cal.name}${space ? ` · ${space.name}` : ""}${cal.is_local_only ? " · Local only" : ""}`}
+              >
+                <span className="nav-item-left">
+                  <span
+                    className={`cal-check-box ${calendarColorClass(cal.color_preset)} ${cal.is_visible ? "is-checked" : ""}`}
+                  >
+                    {cal.is_visible && <Icon name="check" size={12} />}
+                  </span>
+                  <span className="truncate">{cal.name}</span>
+                </span>
+                <span className="nav-item-right">
+                  {cal.is_local_only && <Icon name="lock" size={12} />}
+                </span>
+              </button>
+            );
+          })}
+
+          {/* ICS Import / Export */}
+          <div className="cal-sidebar-ics-row">
+            <input
+              ref={icsInputRef}
+              type="file"
+              accept=".ics,text/calendar"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleImportIcsFile(file);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="hearth-btn-ghost cal-sidebar-ics-btn"
+              onClick={() => icsInputRef.current?.click()}
+              title="Import .ics calendar file locally"
+            >
+              <Icon name="upload" size={12} />
+              <span>Import .ics</span>
+            </button>
+            <button
+              type="button"
+              className="hearth-btn-ghost cal-sidebar-ics-btn"
+              onClick={() => void handleExportPrimaryIcs()}
+              title="Export calendar as .ics (private notes excluded)"
+            >
+              <Icon name="download" size={12} />
+              <span>Export</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Shared Sidebar Footer */}
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="settings-launch-btn"
+            onClick={onOpenSettings}
+            title={`Open Settings (${formatShortcut({ mod: true, key: "," })})`}
+          >
+            <span className="nav-item-left">
+              <Icon name="settings" />
+              <span>Settings</span>
+            </span>
+            <KeyboardHint>{formatShortcut({ mod: true, key: "," })}</KeyboardHint>
+          </button>
+          <div className="sidebar-footer-utils">
+            <button
+              type="button"
+              className="btn-icon sidebar-util-btn"
+              onClick={onToggleTheme}
+              title="Toggle Light / Dark Theme (L)"
+              aria-label="Toggle theme"
+            >
+              <Icon name={theme === "dark" ? "sun" : "moon"} />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Calendar Area + Collapsible Event Inspector */}
+      <main className="main-area">
+        <section
+          className={`cal-stage ${dense ? "is-dense" : ""}`}
+          style={{ "--cal-tz-count": activeSecondaryTzs.length + 1 } as CSSProperties}
+        >
+          <header
+            className={`cal-topbar ${!inspectorOpen ? "is-rightmost" : ""}`}
+            data-tauri-drag-region
+            onMouseDown={startWindowDragOnMouseDown}
+            onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+          >
+            <div className="cal-topbar-group">
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Previous period"
+                title="Previous (K)"
+                onClick={() => stepPeriod(-1)}
+              >
+                <Icon name="chevronLeft" size={14} />
+              </button>
+              <button
+                type="button"
+                className="hearth-btn-ghost"
+                onClick={jumpToday}
+                title="Jump to Today (T)"
+              >
+                <span>Today</span>
+                <KeyboardHint subtle>T</KeyboardHint>
+              </button>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Next period"
+                title="Next (J)"
+                onClick={() => stepPeriod(1)}
+              >
+                <Icon name="chevronRight" size={14} />
+              </button>
+              <h1 className="cal-period-heading">{formatMonthHeading(anchorDate)}</h1>
+              <span className="cal-week-chip tabular">W{getIsoWeekNumber(anchorDate)}</span>
+            </div>
+
+            <div className="cal-segmented" role="tablist" aria-label="Calendar view mode">
+              {(
+                [
+                  ["day", "Day"],
+                  ["3day", "3-Day"],
+                  ["week", "Week"],
+                  ["month", "Month"],
+                  ["agenda", "Agenda"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === mode}
+                  className={`cal-seg-btn ${viewMode === mode ? "active" : ""}`}
+                  data-testid={`cal-view-${mode}`}
+                  onClick={() => {
+                    setCustomDayCount(null);
+                    setViewMode(mode);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="cal-topbar-group">
+              <button
+                type="button"
+                className={`hearth-btn-ghost cal-share-btn ${shareMode ? "is-active" : ""}`}
+                data-testid="cal-share-times-btn"
+                onClick={() => {
+                  setShareMode((prev) => !prev);
+                  if (shareMode) setShareSlots([]);
+                }}
+                title="Paint available slots to share in email (S)"
+              >
+                <span>Share times</span>
+                <KeyboardHint subtle>S</KeyboardHint>
+              </button>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Toggle event inspector"
+                aria-pressed={inspectorOpen}
+                title="Toggle Event Inspector (I)"
+                onClick={() => setInspectorOpen((o) => !o)}
+              >
+                <Icon name="paneList" size={14} />
+              </button>
+            </div>
+          </header>
+
+          {/* TIME GRID VIEW (Day / 3-Day / Week / Custom N-Day) */}
+          {isTimeGrid && (
+            <>
+              <div className="cal-grid-header">
+                <div className="cal-day-headers-row">
+                  <div className="cal-gutter-head">
+                    {activeSecondaryTzs.map((tz) => (
+                      <span key={tz.id} className="cal-tz-tag">
+                        {tz.shortLabel}
+                      </span>
+                    ))}
+                    <span className="cal-tz-tag is-primary">{localTzShort}</span>
+                  </div>
+                  <div
+                    className="cal-days-head-cols"
+                    style={{ gridTemplateColumns: `repeat(${visibleDays.length}, 1fr)` }}
+                  >
+                    {visibleDays.map((day) => {
+                      const isTodayCol = isSameLocalDay(day, today);
+                      return (
+                        <div
+                          key={formatLocalDateKey(day)}
+                          className={`cal-day-head ${isTodayCol ? "is-today" : ""}`}
+                        >
+                          <span className="cal-day-dow">{formatDayShortHeader(day)}</span>
+                          <span className="cal-day-num tabular">{day.getDate()}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* All-Day Strip */}
+                <div className="cal-allday-row">
+                  <div className="cal-allday-gutter">All-day</div>
+                  <div
+                    className="cal-allday-cols"
+                    style={{ gridTemplateColumns: `repeat(${visibleDays.length}, 1fr)` }}
+                  >
+                    {visibleDays.map((day) => {
+                      const allDayEvs = visibleEvents.filter(
+                        (ev) => ev.is_all_day && eventOccursOnLocalDay(ev, day),
+                      );
+                      return (
+                        <div key={formatLocalDateKey(day)} className="cal-allday-cell">
+                          {allDayEvs.map((ev) => {
+                            const cal = calendarById.get(ev.calendar_id);
+                            return (
+                              <button
+                                key={ev.id}
+                                type="button"
+                                className={`cal-allday-pill ${calendarColorClass(cal?.color_preset ?? "cobalt")}`}
+                                onClick={() => {
+                                  setSelectedEventId(ev.id);
+                                  setInspectorOpen(true);
+                                }}
+                              >
+                                {ev.title}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="cal-grid-scroll">
+                <div className="cal-grid-body">
+                  {/* Dual Timezone Gutter */}
+                  <div className="cal-time-gutter tabular">
+                    {activeSecondaryTzs.map((tz) => (
+                      <div key={tz.id} className="cal-tz-col is-secondary">
+                        {hours.slice(1).map((h) => (
+                          <span
+                            key={h}
+                            className="cal-hour-label"
+                            style={{ top: `${(h - GRID_START_HOUR) * hourHeightPx}px` }}
+                          >
+                            {formatHourShort(h + tz.offsetDeltaHours)}
+                          </span>
+                        ))}
+                      </div>
+                    ))}
+                    <div className="cal-tz-col">
+                      {hours.slice(1).map((h) => (
+                        <span
+                          key={h}
+                          className="cal-hour-label"
+                          style={{ top: `${(h - GRID_START_HOUR) * hourHeightPx}px` }}
+                        >
+                          {formatHourShort(h)}
+                        </span>
+                      ))}
+                      {showNowLine && visibleDays.some((d) => isSameLocalDay(d, today)) && (
+                        <span
+                          className="cal-now-time-pill tabular"
+                          style={{ top: `${nowTopPercent}%` }}
+                        >
+                          {`${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Day Columns */}
+                  <div
+                    className={`cal-day-columns ${shareMode ? "is-share-mode" : ""}`}
+                    style={{ gridTemplateColumns: `repeat(${visibleDays.length}, 1fr)` }}
+                  >
+                    {visibleDays.map((day) => {
+                      const isWeekend = day.getDay() === 0 || day.getDay() === 6;
+                      const isTodayCol = isSameLocalDay(day, today);
+                      const dayEvents = visibleEvents.filter(
+                        (ev) => !ev.is_all_day && isSameLocalDay(new Date(ev.start_at), day),
+                      );
+                      const positioned = layoutDayEvents(dayEvents);
+                      const dayShareSlots = shareSlots.filter((slot) =>
+                        isSameLocalDay(new Date(slot.startIso), day),
+                      );
+
+                      return (
+                        <div
+                          key={formatLocalDateKey(day)}
+                          className={`cal-day-col ${isWeekend ? "is-weekend" : ""}`}
+                        >
+                          {hours.map((h) => (
+                            <div
+                              key={h}
+                              className={`cal-hour-slot ${h < 9 || h >= 18 ? "is-offhours" : ""}`}
+                              onClick={() => handleGridSlotClick(day, h)}
+                            />
+                          ))}
+
+                          {positioned.map((item) => {
+                            const clampedStart = Math.max(
+                              GRID_START_HOUR,
+                              Math.min(GRID_END_HOUR - 0.5, item.startHour),
+                            );
+                            const clampedEnd = Math.max(
+                              clampedStart + 0.4,
+                              Math.min(GRID_END_HOUR, item.startHour + item.durationHours),
+                            );
+                            const cal = calendarById.get(item.event.calendar_id);
+                            const topPx = (clampedStart - GRID_START_HOUR) * hourHeightPx;
+                            const heightPx = Math.max(
+                              24,
+                              (clampedEnd - clampedStart) * hourHeightPx - 3,
+                            );
+                            const widthPct = 100 / item.colCount;
+                            const leftPct = item.colIndex * widthPct;
+                            const isSelected = item.event.id === selectedEventId;
+                            const stateClass = [
+                              "cal-event",
+                              calendarColorClass(cal?.color_preset ?? "cobalt"),
+                              isSelected ? "is-selected" : "",
+                              item.event.self_rsvp === "needs_action" ? "is-needs-rsvp" : "",
+                              item.event.self_rsvp === "tentative" || item.event.status === "tentative"
+                                ? "is-tentative"
+                                : "",
+                              item.event.self_rsvp === "declined" ? "is-declined" : "",
+                              item.event.is_timeblock ? "is-timeblock" : "",
+                            ].join(" ");
+
+                            return (
+                              <button
+                                key={item.event.id}
+                                type="button"
+                                className={stateClass}
+                                data-testid={`cal-event-${item.event.id}`}
+                                style={{
+                                  top: `${topPx}px`,
+                                  height: `${heightPx}px`,
+                                  left: `calc(${leftPct}% + 3px)`,
+                                  width: `calc(${widthPct}% - 6px)`,
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedEventId(item.event.id);
+                                  setInspectorOpen(true);
+                                }}
+                              >
+                                <div className="cal-ev-head">
+                                  <span className="cal-ev-title">{item.event.title}</span>
+                                  {item.event.self_rsvp === "needs_action" && (
+                                    <span className="cal-rsvp-dot" title="Needs RSVP" />
+                                  )}
+                                  {item.event.video_url && heightPx >= 36 && (
+                                    <Icon name="video" size={12} />
+                                  )}
+                                </div>
+                                {heightPx >= 34 && (
+                                  <div className="cal-ev-meta tabular">
+                                    {formatEventTimeRange(item.event.start_at, item.event.end_at)}
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })}
+
+                          {shareMode &&
+                            dayShareSlots.map((slot) => {
+                              const s = new Date(slot.startIso);
+                              const e = new Date(slot.endIso);
+                              const startHr = s.getHours() + s.getMinutes() / 60;
+                              const durHr = (e.getTime() - s.getTime()) / 3_600_000;
+                              return (
+                                <button
+                                  key={slot.id}
+                                  type="button"
+                                  className="cal-share-slot tabular"
+                                  style={{
+                                    top: `${(startHr - GRID_START_HOUR) * hourHeightPx}px`,
+                                    height: `${Math.max(26, durHr * hourHeightPx - 3)}px`,
+                                  }}
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setShareSlots((prev) => prev.filter((x) => x.id !== slot.id));
+                                  }}
+                                >
+                                  <span>
+                                    Open · {formatEventTimeRange(slot.startIso, slot.endIso)}
+                                  </span>
+                                  <Icon name="close" size={12} />
+                                </button>
+                              );
+                            })}
+
+                          {isTodayCol && showNowLine && (
+                            <div className="cal-now-line" style={{ top: `${nowTopPercent}%` }}>
+                              <span className="cal-now-dot" />
+                              <span className="cal-now-bar" />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* MONTH VIEW */}
+          {viewMode === "month" && (
+            <div className="cal-month-grid" data-testid="cal-month-view">
+              {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
+                <div key={d} className="cal-month-dow">
+                  {d}
+                </div>
+              ))}
+              {monthMatrix.map(({ date, inMonth }) => {
+                const key = formatLocalDateKey(date);
+                const dayEvs = visibleEvents.filter((ev) => eventOccursOnLocalDay(ev, date));
+                return (
+                  <div
+                    key={key}
+                    className={`cal-month-cell ${!inMonth ? "is-outside" : ""} ${isSameLocalDay(date, today) ? "is-today" : ""}`}
+                  >
+                    <span className="cal-month-day-num tabular">{date.getDate()}</span>
+                    {dayEvs.slice(0, 3).map((ev) => {
+                      const cal = calendarById.get(ev.calendar_id);
+                      return (
+                        <button
+                          key={ev.id}
+                          type="button"
+                          className={`cal-month-ev-chip ${calendarColorClass(cal?.color_preset ?? "cobalt")}`}
+                          onClick={() => {
+                            setSelectedEventId(ev.id);
+                            setInspectorOpen(true);
+                          }}
+                        >
+                          {ev.title}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* AGENDA VIEW */}
+          {viewMode === "agenda" && (
+            <div className="cal-agenda-list" data-testid="cal-agenda-view">
+              {visibleDays.map((day) => {
+                const dayEvs = visibleEvents
+                  .filter((ev) => eventOccursOnLocalDay(ev, day))
+                  .sort(
+                    (a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime(),
+                  );
+                if (dayEvs.length === 0) return null;
+                return (
+                  <div key={formatLocalDateKey(day)} className="cal-agenda-group">
+                    <div className="cal-agenda-day-title">
+                      {formatFullDateLabel(day)}
+                      {isSameLocalDay(day, today) ? " · Today" : ""}
+                    </div>
+                    {dayEvs.map((ev) => {
+                      const cal = calendarById.get(ev.calendar_id);
+                      return (
+                        <button
+                          key={ev.id}
+                          type="button"
+                          className={`cal-agenda-row ${calendarColorClass(cal?.color_preset ?? "cobalt")} ${ev.id === selectedEventId ? "is-selected" : ""}`}
+                          onClick={() => {
+                            setSelectedEventId(ev.id);
+                            setInspectorOpen(true);
+                          }}
+                        >
+                          <span className="cal-agenda-time tabular">
+                            {ev.is_all_day
+                              ? "All day"
+                              : formatEventTimeRange(ev.start_at, ev.end_at)}
+                          </span>
+                          <div>
+                            <div className="cal-ev-title">{ev.title}</div>
+                            <div className="cal-ev-meta">
+                              {cal?.name ?? "Calendar"}
+                              {ev.location ? ` · ${ev.location}` : ""}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* RIGHT EVENT INSPECTOR */}
+        {inspectorOpen && (
+          <aside className="cal-inspector" aria-label="Event details" data-testid="cal-inspector">
+            <div
+              className="cal-inspector-topbar"
+              data-tauri-drag-region
+              onMouseDown={startWindowDragOnMouseDown}
+              onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+            >
+              {selectedCal ? (
+                <span className="hearth-chip">
+                  <span
+                    className={`space-dot ${calendarColorClass(selectedCal.color_preset)}`}
+                  />
+                  <span>{selectedCal.name}</span>
+                </span>
+              ) : (
+                <span className="type-caps">Event Inspector</span>
+              )}
+              <div className="cal-topbar-group">
+                {selectedEvent && (
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    aria-label="Delete event"
+                    title="Delete event"
+                    onClick={() => void handleDeleteSelectedEvent()}
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label="Close inspector"
+                  title="Close Inspector (I)"
+                  onClick={() => setInspectorOpen(false)}
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+            </div>
+
+            {selectedEvent ? (
+              <>
+                <div className="cal-inspector-body">
+                  <input
+                    type="text"
+                    className="cal-insp-title-input"
+                    value={editingTitle}
+                    aria-label="Event title"
+                    onChange={(e) => setEditingTitle(e.target.value)}
+                    onBlur={() => void handleSaveTitle()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleSaveTitle();
+                    }}
+                  />
+
+                  <div className="cal-insp-card">
+                    <div className="cal-insp-row">
+                      <Icon name="clock" size={14} />
+                      <strong className="tabular">
+                        {formatFullDateLabel(new Date(selectedEvent.start_at))}
+                      </strong>
+                    </div>
+                    <div className="cal-insp-row tabular">
+                      <span>
+                        {selectedEvent.is_all_day
+                          ? "All-day event"
+                          : `${formatEventTimeRange(selectedEvent.start_at, selectedEvent.end_at)} · ${formatEventDuration(selectedEvent.start_at, selectedEvent.end_at)}`}
+                      </span>
+                    </div>
+                    {!selectedEvent.is_all_day && (
+                      <div className="cal-topbar-group">
+                        <button
+                          type="button"
+                          className="hearth-btn-ghost"
+                          onClick={() => void handleShiftSelectedEvent(-30)}
+                        >
+                          -30m
+                        </button>
+                        <button
+                          type="button"
+                          className="hearth-btn-ghost"
+                          onClick={() => void handleShiftSelectedEvent(30)}
+                        >
+                          +30m
+                        </button>
+                      </div>
+                    )}
+                    {selectedEvent.location && (
+                      <div className="cal-insp-row">
+                        <Icon name="mapPin" size={14} />
+                        <span>{selectedEvent.location}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {selectedEvent.video_url && (
+                    <button
+                      type="button"
+                      className="hearth-btn-primary"
+                      onClick={() => void api.openVideoUrl(selectedEvent.video_url!)}
+                    >
+                      <Icon name="video" size={14} />
+                      <span>Join Video Call</span>
+                      <KeyboardHint>{formatShortcut({ mod: true, key: "J" })}</KeyboardHint>
+                    </button>
+                  )}
+
+                  {selectedEvent.attendees.length > 0 && (
+                    <div>
+                      <div className="cal-insp-section-head">
+                        <span className="type-caps">
+                          Attendees ({selectedEvent.attendees.length})
+                        </span>
+                        {onEmailAttendees && (
+                          <button
+                            type="button"
+                            className="hearth-btn-ghost"
+                            onClick={() =>
+                              onEmailAttendees(
+                                selectedEvent.attendees.map((a) => a.email),
+                                selectedEvent.title,
+                              )
+                            }
+                          >
+                            <Icon name="mail" size={12} />
+                            <span>Email all</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="cal-insp-card">
+                        {selectedEvent.attendees.map((att) => (
+                          <div key={att.email} className="cal-attendee-row">
+                            <span className="truncate">{att.display_name || att.email}</span>
+                            <span className="cal-tz-offset">{att.rsvp_status}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedEvent.linked_thread_id && onOpenLinkedThread && (
+                    <div className="cal-insp-card">
+                      <div className="cal-insp-section-head">
+                        <span className="type-caps">Linked Email Thread</span>
+                        <button
+                          type="button"
+                          className="hearth-btn-ghost"
+                          onClick={() => onOpenLinkedThread(selectedEvent.linked_thread_id!)}
+                        >
+                          <span>Open thread</span>
+                          <Icon name="popout" size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedEvent.description && (
+                    <div>
+                      <div className="cal-insp-section-head">
+                        <span className="type-caps">Shared Description</span>
+                      </div>
+                      <div className="cal-insp-card">{selectedEvent.description}</div>
+                    </div>
+                  )}
+
+                  {/* Strictly Local-Only Private Notes */}
+                  <div>
+                    <div className="cal-insp-section-head">
+                      <span className="type-caps">Private Notes</span>
+                      <span className="cal-privacy-pill">
+                        <Icon name="lock" size={12} />
+                        <span>{devicePrivacyCopy}</span>
+                      </span>
+                    </div>
+                    <textarea
+                      className="cal-notes-textarea"
+                      aria-label="Private local-only notes"
+                      placeholder="Private notes never sync to attendees or external calendars..."
+                      value={privateNoteDraft}
+                      onChange={(e) => {
+                        setPrivateNoteDraft(e.target.value);
+                        setPrivateNoteSaved(false);
+                      }}
+                      onBlur={() => void handleSavePrivateNote()}
+                    />
+                    {privateNoteSaved && (
+                      <span className="cal-tz-offset">Saved locally in encrypted DB</span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Explicit Outbound RSVP Footer (Hard Rule #1) */}
+                <div className="cal-inspector-footer">
+                  {selectedEvent.attendees.length > 0 ? (
+                    <>
+                      <div className="cal-rsvp-group" role="group" aria-label="RSVP response">
+                        <button
+                          type="button"
+                          className={`cal-rsvp-btn ${(pendingRsvpConfirm ?? selectedEvent.self_rsvp) === "accepted" ? "is-accepted" : ""}`}
+                          onClick={() => setPendingRsvpConfirm("accepted")}
+                        >
+                          Yes
+                        </button>
+                        <button
+                          type="button"
+                          className={`cal-rsvp-btn ${(pendingRsvpConfirm ?? selectedEvent.self_rsvp) === "tentative" ? "is-tentative" : ""}`}
+                          onClick={() => setPendingRsvpConfirm("tentative")}
+                        >
+                          Maybe
+                        </button>
+                        <button
+                          type="button"
+                          className={`cal-rsvp-btn ${(pendingRsvpConfirm ?? selectedEvent.self_rsvp) === "declined" ? "is-declined" : ""}`}
+                          onClick={() => setPendingRsvpConfirm("declined")}
+                        >
+                          No
+                        </button>
+                      </div>
+                      {pendingRsvpConfirm && (
+                        <button
+                          type="button"
+                          className="cal-send-cta"
+                          data-testid="cal-confirm-rsvp-btn"
+                          onClick={() => void handleConfirmRsvp(pendingRsvpConfirm)}
+                        >
+                          <Icon name="check" size={14} />
+                          <span>
+                            Save RSVP (
+                            {pendingRsvpConfirm === "accepted"
+                              ? "Yes"
+                              : pendingRsvpConfirm === "tentative"
+                                ? "Maybe"
+                                : "No"}
+                            )
+                          </span>
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <div className="cal-insp-section-head">
+                      <span className="cal-tz-offset">Local-only event · Zero network</span>
+                      <span className="cal-privacy-pill">
+                        <Icon name="lock" size={12} />
+                        <span>Encrypted</span>
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="cal-inspector-body">
+                <span className="cal-tz-offset">
+                  Select an event on the calendar or press C to create one.
+                </span>
+              </div>
+            )}
+          </aside>
+        )}
+      </main>
+
+      {/* Up-Next Floating Pill */}
+      {upNext && upNext.event.id !== dismissedUpNextId && !shareMode && (
+        <div className="cal-upnext-pill" data-testid="cal-upnext-pill">
+          <span className="cal-live-dot" />
+          <span>
+            <strong>{upNext.event.title}</strong>{" "}
+            <span className="tabular">
+              {upNext.isLive ? "now" : `in ${upNext.minutesUntil}m`}
+            </span>
+          </span>
+          {upNext.event.video_url && (
+            <button
+              type="button"
+              className="hearth-btn-primary"
+              onClick={() => void api.openVideoUrl(upNext.event.video_url!)}
+            >
+              <span>Join</span>
+              <KeyboardHint>{formatShortcut({ mod: true, key: "J" })}</KeyboardHint>
+            </button>
+          )}
+          <button
+            type="button"
+            className="cal-mini-nav-btn"
+            aria-label="Dismiss up next reminder"
+            onClick={() => setDismissedUpNextId(upNext.event.id)}
+          >
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      )}
+
+      {/* Share Times Bottom Bar */}
+      {shareMode && (
+        <div className="cal-share-bar" data-testid="cal-share-bar">
+          <strong>Share Times</strong>
+          <span className="tabular">
+            {shareSlots.length} slot(s) selected ({localTzShort})
+          </span>
+          <label className="cal-topbar-group">
+            <input
+              type="checkbox"
+              checked={sharePlaceHolds}
+              onChange={(e) => setSharePlaceHolds(e.target.checked)}
+            />
+            <span>Tentative holds</span>
+          </label>
+          <button
+            type="button"
+            className="cal-send-cta"
+            disabled={shareSlots.length === 0}
+            onClick={() => void handleCopySharedTimes(false)}
+          >
+            <span>Copy slots</span>
+          </button>
+          {onInsertSharedTimesToCompose && (
+            <button
+              type="button"
+              className="hearth-btn-primary"
+              disabled={shareSlots.length === 0}
+              onClick={() => void handleCopySharedTimes(true)}
+            >
+              <span>Insert into Compose</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="hearth-btn-ghost"
+            onClick={() => {
+              setShareMode(false);
+              setShareSlots([]);
+            }}
+          >
+            <span>Done</span>
+            <KeyboardHint subtle>Esc</KeyboardHint>
+          </button>
+        </div>
+      )}
+
+      {/* Natural-Language Quick Add Sheet (100% Local Parser) */}
+      {quickAddOpen && (
+        <div
+          className="cal-quickadd-scrim"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quick add calendar event"
+          data-testid="cal-quickadd-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setQuickAddOpen(false);
+          }}
+        >
+          <div className="cal-quickadd-sheet">
+            <div className="cal-quickadd-input-row">
+              <Icon name="plus" size={16} />
+              <input
+                ref={quickAddInputRef}
+                type="text"
+                className="cal-quickadd-input"
+                placeholder='e.g. "Coffee with Sam tomorrow 10:30-11:15am @ Blue Bottle /personal"'
+                value={quickAddInput}
+                onChange={(e) => setQuickAddInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleCommitQuickAdd();
+                  }
+                  if (e.key === "Escape") setQuickAddOpen(false);
+                }}
+              />
+              <KeyboardHint subtle>Esc</KeyboardHint>
+            </div>
+            <div className="cal-quickadd-chips tabular">
+              <span className="hearth-chip">
+                <strong>{parsedQuickAdd.title}</strong>
+              </span>
+              <span className="hearth-chip">
+                {formatFullDateLabel(parsedQuickAdd.startAt)}
+              </span>
+              <span className="hearth-chip">
+                {formatEventTimeRange(
+                  parsedQuickAdd.startAt.toISOString(),
+                  parsedQuickAdd.endAt.toISOString(),
+                )}
+              </span>
+              {parsedQuickAdd.location && (
+                <span className="hearth-chip">
+                  <Icon name="mapPin" size={12} />
+                  <span>{parsedQuickAdd.location}</span>
+                </span>
+              )}
+              {parsedQuickAdd.hasConflict ? (
+                <span className="cal-conflict-pill">
+                  <Icon name="warning" size={12} />
+                  <span>Overlaps {parsedQuickAdd.conflictTitle}</span>
+                </span>
+              ) : (
+                <span className="cal-privacy-pill">
+                  <Icon name="check" size={12} />
+                  <span>Slot is free</span>
+                </span>
+              )}
+            </div>
+            <div className="cal-quickadd-footer">
+              <span className="cal-privacy-pill">
+                <Icon name="lock" size={12} />
+                <span>Parsed locally · {devicePrivacyCopy}</span>
+              </span>
+              <div className="cal-topbar-group">
+                <button
+                  type="button"
+                  className="hearth-btn-ghost"
+                  onClick={() => setQuickAddOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="hearth-btn-primary"
+                  data-testid="cal-quickadd-submit"
+                  onClick={() => void handleCommitQuickAdd()}
+                >
+                  <span>Add locally</span>
+                  <KeyboardHint>↵</KeyboardHint>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Undo Toast */}
+      {toast && (
+        <div className="cal-toast" role="status" aria-live="polite" data-testid="cal-toast">
+          <span>{toast.message}</span>
+          {toast.undoAction && (
+            <button
+              type="button"
+              className="hearth-btn-ghost"
+              onClick={() => void toast.undoAction!.undo().then(() => setToast(null))}
+            >
+              <span>Undo</span>
+              <KeyboardHint subtle>Z</KeyboardHint>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

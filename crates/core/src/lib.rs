@@ -1,4 +1,5 @@
 pub mod ai_http;
+pub mod calendar;
 pub mod config;
 pub mod contact_index;
 pub mod db;
@@ -6,6 +7,7 @@ pub mod db_crypto;
 pub mod draft_attachments;
 pub mod draft_sync;
 pub mod error;
+pub mod ics;
 pub mod mime_builder;
 pub mod outbox;
 pub mod privacy;
@@ -18,6 +20,13 @@ pub mod traits;
 pub mod types;
 pub mod unsubscribe;
 
+pub use calendar::{
+    sanitize_video_url, Calendar, CalendarAttendee, CalendarEvent, CalendarProviderKind,
+    CreateCalendarEventRequest, CreateCalendarRequest, EventStatus, ImportIcsRequest,
+    ImportIcsResult, ListCalendarEventsRequest, PrivateEventNote, RsvpStatus,
+    UpdateCalendarEventRequest, UpdateCalendarRequest, DEFAULT_LOCAL_CALENDAR_ID,
+};
+pub use ics::{export_events_to_ics, extract_video_url, parse_ics_events, ParsedIcsEvent};
 pub use config::{
     app_data_dir, classifier_profile_privacy_badge, default_config_path,
     draft_profile_privacy_badge, load_config, load_or_default_config,

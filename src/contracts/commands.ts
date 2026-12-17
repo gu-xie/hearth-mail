@@ -75,6 +75,16 @@ import type {
   SendMessageRequest,
   SendQueuedNowResult,
   SendResult,
+  Calendar,
+  CalendarEvent,
+  CreateCalendarEventRequest,
+  CreateCalendarRequest,
+  ImportIcsRequest,
+  ImportIcsResult,
+  ListCalendarEventsRequest,
+  PrivateEventNote,
+  UpdateCalendarEventRequest,
+  UpdateCalendarRequest,
   Space,
   StorageStatus,
   SwitchAccountToAppPasswordRequest,
@@ -105,6 +115,18 @@ export const HEARTH_COMMANDS = {
   ASSIGN_ACCOUNT_SPACE: "assign_account_space",
   GET_ACTIVE_SPACE: "get_active_space",
   SET_ACTIVE_SPACE: "set_active_space",
+  LIST_CALENDARS: "list_calendars",
+  CREATE_CALENDAR: "create_calendar",
+  UPDATE_CALENDAR: "update_calendar",
+  DELETE_CALENDAR: "delete_calendar",
+  LIST_CALENDAR_EVENTS: "list_calendar_events",
+  CREATE_CALENDAR_EVENT: "create_calendar_event",
+  UPDATE_CALENDAR_EVENT: "update_calendar_event",
+  DELETE_CALENDAR_EVENT: "delete_calendar_event",
+  GET_PRIVATE_EVENT_NOTE: "get_private_event_note",
+  SET_PRIVATE_EVENT_NOTE: "set_private_event_note",
+  IMPORT_ICS_EVENTS: "import_ics_events",
+  EXPORT_CALENDAR_ICS: "export_calendar_ics",
   START_OAUTH_LOGIN: "start_oauth_login",
   REMOVE_ACCOUNT: "remove_account",
   TRIGGER_SYNC: "trigger_sync",
@@ -953,6 +975,63 @@ export const hearthApi = {
   /** Persists the active Space ID (or clears it to All when null). */
   setActiveSpace: (spaceId: string | null): Promise<string | null> =>
     invoke(HEARTH_COMMANDS.SET_ACTIVE_SPACE, { spaceId }),
+
+  /** Lists all calendars stored in the encrypted local SQLCipher database. */
+  listCalendars: (): Promise<Calendar[]> =>
+    invoke(HEARTH_COMMANDS.LIST_CALENDARS),
+
+  /** Creates a new local calendar. */
+  createCalendar: (req: CreateCalendarRequest): Promise<Calendar> =>
+    invoke(HEARTH_COMMANDS.CREATE_CALENDAR, { req }),
+
+  /** Updates a calendar's name, color, Space assignment, or visibility. */
+  updateCalendar: (req: UpdateCalendarRequest): Promise<Calendar> =>
+    invoke(HEARTH_COMMANDS.UPDATE_CALENDAR, { req }),
+
+  /** Deletes a non-primary calendar and its events. */
+  deleteCalendar: (calendarId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.DELETE_CALENDAR, { calendarId }),
+
+  /** Lists local calendar events optionally scoped by date range, calendar IDs, or Space. */
+  listCalendarEvents: (
+    req?: ListCalendarEventsRequest,
+  ): Promise<CalendarEvent[]> =>
+    invoke(HEARTH_COMMANDS.LIST_CALENDAR_EVENTS, { req: req ?? null }),
+
+  /** Creates a local calendar event (never sends external invitations automatically). */
+  createCalendarEvent: (
+    req: CreateCalendarEventRequest,
+  ): Promise<CalendarEvent> =>
+    invoke(HEARTH_COMMANDS.CREATE_CALENDAR_EVENT, { req }),
+
+  /** Updates a local calendar event. */
+  updateCalendarEvent: (
+    req: UpdateCalendarEventRequest,
+  ): Promise<CalendarEvent> =>
+    invoke(HEARTH_COMMANDS.UPDATE_CALENDAR_EVENT, { req }),
+
+  /** Deletes a local calendar event. */
+  deleteCalendarEvent: (eventId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.DELETE_CALENDAR_EVENT, { eventId }),
+
+  /** Reads strictly local-only private notes for an event (never synced externally). */
+  getPrivateEventNote: (eventId: string): Promise<PrivateEventNote | null> =>
+    invoke(HEARTH_COMMANDS.GET_PRIVATE_EVENT_NOTE, { eventId }),
+
+  /** Saves strictly local-only private notes for an event in SQLCipher. */
+  setPrivateEventNote: (
+    eventId: string,
+    markdown: string,
+  ): Promise<PrivateEventNote> =>
+    invoke(HEARTH_COMMANDS.SET_PRIVATE_EVENT_NOTE, { eventId, markdown }),
+
+  /** Parses an RFC 5545 .ics string and imports/updates events locally. */
+  importIcsEvents: (req: ImportIcsRequest): Promise<ImportIcsResult> =>
+    invoke(HEARTH_COMMANDS.IMPORT_ICS_EVENTS, { req }),
+
+  /** Exports all events in a calendar as an RFC 5545 .ics string (private notes omitted). */
+  exportCalendarIcs: (calendarId: string): Promise<string> =>
+    invoke(HEARTH_COMMANDS.EXPORT_CALENDAR_ICS, { calendarId }),
 
   /** Executes a user-confirmed List-Unsubscribe action (RFC 8058 POST, browser link, or compose mailto). */
   unsubscribeThread: (

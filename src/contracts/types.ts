@@ -1513,3 +1513,146 @@ export interface TestClassifySampleResult {
   min_confidence: number;
   network_entries_logged: number;
 }
+
+// ---------------------------------------------------------------------------
+// Local-First Calendar Contracts (0016_calendar.sql)
+// ---------------------------------------------------------------------------
+
+export type CalendarProviderKind = "local" | "caldav" | "google";
+export type CalendarEventStatus = "confirmed" | "tentative" | "cancelled";
+export type CalendarRsvpStatus = "accepted" | "tentative" | "declined" | "needs_action";
+
+export interface Calendar {
+  id: string;
+  account_id?: string | null;
+  space_id?: string | null;
+  provider: CalendarProviderKind;
+  provider_calendar_id?: string | null;
+  name: string;
+  color_preset: SpaceColorPreset;
+  is_primary: boolean;
+  is_visible: boolean;
+  is_read_only: boolean;
+  is_local_only: boolean;
+  sync_token?: string | null;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateCalendarRequest {
+  name: string;
+  color_preset: SpaceColorPreset;
+  space_id?: string | null;
+  account_id?: string | null;
+  is_local_only?: boolean;
+}
+
+export interface UpdateCalendarRequest {
+  id: string;
+  name?: string;
+  color_preset?: SpaceColorPreset;
+  space_id?: string | null;
+  is_visible?: boolean;
+}
+
+export interface CalendarAttendee {
+  id?: string;
+  event_id?: string;
+  email: string;
+  display_name?: string | null;
+  rsvp_status: CalendarRsvpStatus;
+  is_optional?: boolean;
+  is_organizer?: boolean;
+}
+
+export interface CalendarEvent {
+  id: string;
+  calendar_id: string;
+  uid: string;
+  provider_event_id?: string | null;
+  title: string;
+  description: string;
+  location?: string | null;
+  video_url?: string | null;
+  start_at: string;
+  end_at: string;
+  timezone: string;
+  is_all_day: boolean;
+  rrule?: string | null;
+  status: CalendarEventStatus;
+  self_rsvp: CalendarRsvpStatus;
+  organizer_email?: string | null;
+  organizer_name?: string | null;
+  linked_thread_id?: string | null;
+  is_timeblock: boolean;
+  attendees: CalendarAttendee[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListCalendarEventsRequest {
+  range_start?: string | null;
+  range_end?: string | null;
+  calendar_ids?: string[] | null;
+  space_id?: string | null;
+  include_hidden?: boolean;
+}
+
+export interface CreateCalendarEventRequest {
+  calendar_id: string;
+  title: string;
+  description?: string;
+  location?: string | null;
+  video_url?: string | null;
+  start_at: string;
+  end_at: string;
+  timezone?: string;
+  is_all_day?: boolean;
+  rrule?: string | null;
+  status?: CalendarEventStatus;
+  self_rsvp?: CalendarRsvpStatus;
+  organizer_email?: string | null;
+  organizer_name?: string | null;
+  linked_thread_id?: string | null;
+  is_timeblock?: boolean;
+  attendees?: CalendarAttendee[];
+  uid?: string | null;
+}
+
+export interface UpdateCalendarEventRequest {
+  id: string;
+  calendar_id?: string;
+  title?: string;
+  description?: string;
+  location?: string | null;
+  video_url?: string | null;
+  start_at?: string;
+  end_at?: string;
+  timezone?: string;
+  is_all_day?: boolean;
+  rrule?: string | null;
+  status?: CalendarEventStatus;
+  self_rsvp?: CalendarRsvpStatus;
+  linked_thread_id?: string | null;
+  is_timeblock?: boolean;
+  attendees?: CalendarAttendee[];
+}
+
+export interface PrivateEventNote {
+  event_id: string;
+  markdown: string;
+  updated_at: string;
+}
+
+export interface ImportIcsRequest {
+  calendar_id: string;
+  ics_content: string;
+  linked_thread_id?: string | null;
+}
+
+export interface ImportIcsResult {
+  imported: CalendarEvent[];
+  updated_count: number;
+  skipped_count: number;
+}

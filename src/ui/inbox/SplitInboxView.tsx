@@ -199,6 +199,10 @@ export interface SplitInboxViewProps {
   api?: InboxApiAdapter;
   extraPaletteItems?: CommandPaletteActionExtra[];
   onOpenSettings?: (tab?: SettingsTabId) => void;
+  /** Optional handler to switch into the integrated Calendar workspace. */
+  onSwitchToCalendar?: () => void;
+  /** Optional short countdown label (e.g. "8m") shown on the Calendar switcher when a meeting starts soon. */
+  calendarUpNextLabel?: string | null;
   onCompose?: (accountId: string | null) => void;
   onReply?: (thread: Thread, mode?: ReplyMode) => void;
   onOpenThread?: (thread: Thread) => void;
@@ -445,6 +449,8 @@ export function SplitInboxView({
   api = defaultInboxApi,
   extraPaletteItems = [],
   onOpenSettings,
+  onSwitchToCalendar,
+  calendarUpNextLabel = null,
   onCompose,
   onReply,
   onOpenThread,
@@ -2786,6 +2792,7 @@ export function SplitInboxView({
     onSwitchAccount: handleSwitchAccount,
     onCycleSpace: handleCycleSpace,
     onGoInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
+    onGoCalendar: onSwitchToCalendar,
     onGoDrafts: () => handleSelectFolder("drafts"),
     onGoSnoozed: () => handleSelectFolder("snoozed"),
     onGoArchived: () => handleSelectFolder("archived"),
@@ -2884,6 +2891,16 @@ export function SplitInboxView({
       onResetZoom,
     });
     const windows: CommandPaletteActionExtra[] = [];
+    if (onSwitchToCalendar) {
+      windows.push({
+        id: "open-calendar",
+        label: "Open Calendar",
+        group: "Navigation",
+        hint: isWindows() ? "G C" : "⌘2",
+        keywords: "calendar schedule week day month events meetings",
+        run: () => onSwitchToCalendar(),
+      });
+    }
     if (nativeWindow && enableTauriEvents) {
       const accountId = defaultComposeAccountId ?? accounts[0]?.id;
       windows.push({
@@ -3348,6 +3365,39 @@ export function SplitInboxView({
             <span>Hearth Mail</span>
           </div>
         </div>
+
+        {onSwitchToCalendar && (
+          <div className="sidebar-mode-switch-wrap">
+            <div className="sidebar-mode-switch" role="tablist" aria-label="Workspace mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="true"
+                className="cal-mode-btn active"
+                data-testid="mode-switch-mail"
+                title={isWindows() ? "Mail (G I)" : "Mail (⌘1)"}
+              >
+                <Icon name="mail" size={14} />
+                <span>Mail</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                className="cal-mode-btn"
+                data-testid="mode-switch-calendar"
+                onClick={onSwitchToCalendar}
+                title={isWindows() ? "Calendar (G C)" : "Calendar (⌘2 · G C)"}
+              >
+                <Icon name="calendar" size={14} />
+                <span>Calendar</span>
+                {calendarUpNextLabel && (
+                  <span className="cal-mode-upnext-chip tabular">{calendarUpNextLabel}</span>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="sidebar-top-actions">
           <button

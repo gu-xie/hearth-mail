@@ -1793,4 +1793,74 @@
     opacity: 1;
     border-style: dashed !important;
   }
+
+  /* Calendar workspace High Contrast overrides */
+  :root .cal-event,
+  :root .cal-allday-pill,
+  :root .cal-month-ev-chip,
+  :root .cal-agenda-row,
+  :root .cal-share-slot {
+    background: Canvas !important;
+    background-image: none !important;
+    border: 1px solid CanvasText !important;
+    color: CanvasText !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .cal-event::before,
+  :root .cal-agenda-row::before {
+    background: Highlight !important;
+  }
+
+  :root .cal-event.is-selected,
+  :root .cal-agenda-row.is-selected,
+  :root .cal-mini-day.is-today,
+  :root .cal-day-head.is-today .cal-day-num {
+    background: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .cal-event.is-selected *,
+  :root .cal-agenda-row.is-selected * {
+    color: HighlightText !important;
+  }
+
+  :root .cal-now-dot,
+  :root .cal-now-bar,
+  :root .cal-now-time-pill {
+    background: Highlight !important;
+    color: HighlightText !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .cal-mode-btn.active,
+  :root .cal-seg-btn.active {
+    background: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .cal-upnext-pill,
+  :root .cal-share-bar,
+  :root .cal-quickadd-sheet,
+  :root .cal-toast {
+    background: Canvas !important;
+    border: 2px solid CanvasText !important;
+    color: CanvasText !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+  }
+
+  :root .cal-check-box.is-checked {
+    background: Highlight !important;
+    border-color: Highlight !important;
+    color: HighlightText !important;
+    forced-color-adjust: none;
+  }
 }
