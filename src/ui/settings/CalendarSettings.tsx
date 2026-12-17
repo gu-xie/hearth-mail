@@ -193,10 +193,9 @@ export function CalendarSettings({
         const cals = await resolvedIcsApi.listCalendars();
         const target =
           cals.find((c) => !c.is_read_only && c.is_primary) ??
-          cals.find((c) => !c.is_read_only) ??
-          cals[0];
+          cals.find((c) => !c.is_read_only);
         if (!target) {
-          setIcsError("No calendar available to import into.");
+          setIcsError("No writable calendar available to import into.");
           return;
         }
         const res = await resolvedIcsApi.importIcsEvents({
@@ -232,11 +231,14 @@ export function CalendarSettings({
       const ics = await resolvedIcsApi.exportCalendarIcs(primary.id);
       const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
       const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${primary.name.toLowerCase().replace(/\s+/g, "-")}.ics`;
-      a.click();
-      URL.revokeObjectURL(url);
+      try {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${primary.name.toLowerCase().replace(/\s+/g, "-")}.ics`;
+        a.click();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
       setIcsStatus(`Exported "${primary.name}" (.ics · private notes omitted).`);
     } catch (err) {
       setIcsError(

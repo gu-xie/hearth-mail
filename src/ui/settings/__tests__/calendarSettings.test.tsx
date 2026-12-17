@@ -550,9 +550,30 @@ describe("Settings → Calendar & Direct CalDAV", () => {
         exportBtn.click();
       });
       expect(icsApi.exportCalendarIcs).toHaveBeenCalledWith("cal-primary");
+      expect(revokeUrlSpy).toHaveBeenCalledWith("blob:test");
       expect(
         container.querySelector('[data-testid="calendar-ics-status"]')?.textContent,
       ).toContain("Exported");
+
+      // Exercise .ics file import and onCalendarsChanged callback
+      const fileInput = container.querySelector(
+        '[data-testid="calendar-ics-file-input"]',
+      ) as HTMLInputElement;
+      const sampleIcs = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n";
+      const file = new File([sampleIcs], "team.ics", { type: "text/calendar" });
+      Object.defineProperty(file, "text", { value: async () => sampleIcs });
+      Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+      await act(async () => {
+        fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(icsApi.importIcsEvents).toHaveBeenCalledWith({
+        calendar_id: "cal-primary",
+        ics_content: sampleIcs,
+      });
+      expect(onCalendarsChanged).toHaveBeenCalledTimes(1);
+      expect(
+        container.querySelector('[data-testid="calendar-ics-status"]')?.textContent,
+      ).toContain("Imported 2 events from team.ics");
     } finally {
       createUrlSpy.mockRestore();
       revokeUrlSpy.mockRestore();

@@ -484,11 +484,16 @@ function MainApp() {
     [],
   );
 
+  const configSaveSeqRef = useRef(0);
   const handleSaveConfig = useCallback(
     async (next: AppConfig): Promise<AppConfig> => {
+      const seq = ++configSaveSeqRef.current;
       if (tauri) {
         const saved = await hearthApi.saveConfig(next);
-        setConfig(saved);
+        if (seq === configSaveSeqRef.current) {
+          configRef.current = saved;
+          setConfig(saved);
+        }
         return saved;
       }
       try {
@@ -499,7 +504,10 @@ function MainApp() {
       } catch {
         // Keep the demo usable when browser storage is disabled.
       }
-      setConfig(next);
+      if (seq === configSaveSeqRef.current) {
+        configRef.current = next;
+        setConfig(next);
+      }
       return next;
     },
     [tauri],
@@ -1224,6 +1232,34 @@ function MainApp() {
     [handleSaveConfig],
   );
 
+  const handleCalendarSecondaryTimezonesChange = useCallback(
+    (nextIds: string[]) => {
+      const current = configRef.current;
+      const next: AppConfig = {
+        ...current,
+        calendar: {
+          default_view: "week",
+          week_starts_on: "monday",
+          work_day_start_hour: 9,
+          work_day_end_hour: 18,
+          caldav_accounts: [],
+          ...(current.calendar ?? {}),
+          secondary_timezones: nextIds,
+        },
+      };
+      configRef.current = next;
+      setConfig(next);
+      const expectedSeq = configSaveSeqRef.current + 1;
+      void handleSaveConfig(next).catch(() => {
+        if (configSaveSeqRef.current === expectedSeq) {
+          configRef.current = current;
+          setConfig(current);
+        }
+      });
+    },
+    [handleSaveConfig],
+  );
+
   const appearancePaletteItems = useMemo<CommandPaletteActionExtra[]>(() => {
     const items: CommandPaletteActionExtra[] = [
       {
@@ -1871,20 +1907,7 @@ function MainApp() {
         initialShareMode={calendarStartShareMode}
         onConsumeInitialFocus={() => setCalendarFocusEventId(null)}
         calendarConfig={config.calendar}
-        onSecondaryTimezonesChange={(nextIds) => {
-          void handleSaveConfig({
-            ...config,
-            calendar: {
-              default_view: "week",
-              week_starts_on: "monday",
-              work_day_start_hour: 9,
-              work_day_end_hour: 18,
-              caldav_accounts: [],
-              ...(config.calendar ?? {}),
-              secondary_timezones: nextIds,
-            },
-          });
-        }}
+        onSecondaryTimezonesChange={handleCalendarSecondaryTimezonesChange}
         localOnlyMode={config.privacy.local_only_mode}
         onSyncCaldav={handleSyncCaldav}
         syncingCaldav={caldavSyncing}

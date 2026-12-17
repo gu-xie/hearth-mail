@@ -184,7 +184,9 @@ export function CalendarWorkspace({
     calendarConfig?.secondary_timezones ? [...calendarConfig.secondary_timezones] : ["pt"],
   );
 
-  const configuredSecondaryTzKey = calendarConfig?.secondary_timezones?.join(",") ?? "";
+  const configuredSecondaryTzKey = calendarConfig?.secondary_timezones
+    ? calendarConfig.secondary_timezones.join(",")
+    : null;
   useEffect(() => {
     if (calendarConfig?.secondary_timezones) {
       setEnabledSecondaryTzIds([...calendarConfig.secondary_timezones]);
@@ -241,7 +243,10 @@ export function CalendarWorkspace({
   }, []);
   const now = useMemo(() => new Date(nowMs), [nowMs]);
   const todayKey = formatLocalDateKey(now);
-  const today = useMemo(() => startOfLocalDay(new Date(nowMs)), [todayKey]);
+  const today = useMemo(() => {
+    const [y, m, d] = todayKey.split("-").map(Number);
+    return new Date(y, m - 1, d);
+  }, [todayKey]);
   const pendingGChordRef = useRef<number | null>(null);
 
   const showToast = useCallback(
@@ -462,11 +467,15 @@ export function CalendarWorkspace({
         if (ev.status === "cancelled" || ev.self_rsvp === "declined") return false;
         if (ev.is_all_day) {
           const startKey = formatUtcDateKey(ev.start_at);
+          if (!startKey) return false;
           const endKey = formatUtcDateKey(ev.end_at);
           const isOngoingOrFuture = endKey > startKey ? endKey > todayKey : startKey >= todayKey;
           return isOngoingOrFuture && startKey <= horizonEndKey;
         }
-        return new Date(ev.end_at).getTime() > nowMs && new Date(ev.start_at).getTime() <= addDays(horizonEnd, 1).getTime();
+        return (
+          new Date(ev.end_at).getTime() > nowMs &&
+          new Date(ev.start_at).getTime() < addDays(horizonEnd, 1).getTime()
+        );
       })
       .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
 
@@ -1029,7 +1038,7 @@ export function CalendarWorkspace({
           setQuickAddOpen(false);
           return;
         }
-        if (newCalOpen) {
+        if (calendarsOpen && newCalOpen) {
           setNewCalOpen(false);
           return;
         }
@@ -1126,6 +1135,7 @@ export function CalendarWorkspace({
     selectedEvent,
     api,
     quickAddOpen,
+    calendarsOpen,
     newCalOpen,
     shareMode,
     inspectorOpen,
@@ -1290,7 +1300,7 @@ export function CalendarWorkspace({
               <span className="type-caps">Time Zones</span>
             </button>
             <span className="cal-section-count tabular">
-              {1 + enabledSecondaryTzIds.length}
+              {1 + activeSecondaryTzs.length}
             </span>
           </div>
           {timeZonesOpen && (
@@ -1337,7 +1347,14 @@ export function CalendarWorkspace({
               className="cal-section-toggle"
               aria-expanded={calendarsOpen}
               data-testid="cal-calendars-toggle"
-              onClick={() => setCalendarsOpen((o) => !o)}
+              onClick={() => {
+                if (calendarsOpen) {
+                  setCalendarsOpen(false);
+                  setNewCalOpen(false);
+                } else {
+                  setCalendarsOpen(true);
+                }
+              }}
             >
               <Icon name={calendarsOpen ? "chevronDown" : "chevronRight"} size={12} />
               <span className="type-caps">Calendars</span>
@@ -1350,8 +1367,12 @@ export function CalendarWorkspace({
                 aria-label="New calendar"
                 title="New local calendar"
                 onClick={() => {
-                  setCalendarsOpen(true);
-                  setNewCalOpen((o) => !o);
+                  if (!calendarsOpen) {
+                    setCalendarsOpen(true);
+                    setNewCalOpen(true);
+                  } else {
+                    setNewCalOpen((o) => !o);
+                  }
                 }}
               >
                 <Icon name="plus" size={12} />

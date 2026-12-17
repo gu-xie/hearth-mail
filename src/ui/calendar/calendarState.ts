@@ -134,6 +134,10 @@ function getZonedDateParts(date: Date, timeZone: string): ZonedDateParts | null 
       } catch {
         fmt = null;
       }
+      if (ZONED_FMT_CACHE.size >= 64) {
+        const firstKey = ZONED_FMT_CACHE.keys().next().value;
+        if (firstKey !== undefined) ZONED_FMT_CACHE.delete(firstKey);
+      }
       ZONED_FMT_CACHE.set(timeZone, fmt);
     }
     if (!fmt) return null;
@@ -400,7 +404,7 @@ export function expandEventsForRange(
       if (occStartMs + durationMs >= rangeStartMs) {
         const ymd = formatYmdCompact(year, month, day);
         if (!suppressedDates.has(ymd)) {
-          if (occStartMs === startMs) {
+          if (occStartMs === startSecMs) {
             result.push(ev);
           } else {
             result.push({
