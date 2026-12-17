@@ -336,9 +336,14 @@ fn lookup_local_thread_id(
         .db
         .with_connection(|conn| {
             conn.query_row(
-                "SELECT id
-                 FROM threads
-                 WHERE account_id = ?1 AND provider_thread_id = ?2
+                "SELECT t.id
+                 FROM threads t
+                 WHERE t.account_id = ?1
+                   AND t.provider_thread_id = ?2
+                   AND EXISTS (
+                       SELECT 1 FROM messages m
+                       WHERE m.thread_id = t.id AND m.is_draft = 0
+                   )
                  LIMIT 1",
                 params![account_id, tid],
                 |row| row.get::<_, String>(0),
@@ -2449,5 +2454,64 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lookup_local_thread_id_ignores_draft_only_threads_and_matches_real_threads() {
+        let (state, gmail_acc, _) = seed_test_state("http://127.0.0.1:1");
+        let now = Utc::now().to_rfc3339();
+        state
+            .db
+            .with_connection(|conn| {
+                // 1. Draft-only thread synced from Gmail after saving a standalone compose draft.
+                conn.execute(
+                    "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, is_archived, last_message_at, message_count, created_at, updated_at)
+                     VALUES (?1, ?2, 'thr-draft-only', 'Standalone draft', 'Draft text', '[]', 1, ?3, 1, ?3, ?3)",
+                    params![format!("{}:thr-draft-only", gmail_acc.id), gmail_acc.id, now],
+                )?;
+                conn.execute(
+                    "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, body_text, sent_at, is_draft, created_at)
+                     VALUES (?1, ?2, ?3, 'm-draft-only', '{\"email\":\"alex@example.com\"}', 'Standalone draft', 'Draft text', ?4, 1, ?4)",
+                    params![
+                        format!("{}:m-draft-only", gmail_acc.id),
+                        format!("{}:thr-draft-only", gmail_acc.id),
+                        gmail_acc.id,
+                        now,
+                    ],
+                )?;
+
+                // 2. Real conversation thread with a received message + a reply draft message.
+                conn.execute(
+                    "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, is_archived, last_message_at, message_count, created_at, updated_at)
+                     VALUES (?1, ?2, 'thr-real-convo', 'Real thread', 'Hi there', '[]', 0, ?3, 2, ?3, ?3)",
+                    params![format!("{}:thr-real-convo", gmail_acc.id), gmail_acc.id, now],
+                )?;
+                conn.execute(
+                    "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, body_text, sent_at, is_draft, created_at)
+                     VALUES
+                       (?1, ?2, ?3, 'm-real-1', '{\"email\":\"sam@example.com\"}', 'Real thread', 'Hi there', ?4, 0, ?4),
+                       (?5, ?2, ?3, 'm-draft-2', '{\"email\":\"alex@example.com\"}', 'Re: Real thread', 'Reply draft', ?4, 1, ?4)",
+                    params![
+                        format!("{}:m-real-1", gmail_acc.id),
+                        format!("{}:thr-real-convo", gmail_acc.id),
+                        gmail_acc.id,
+                        now,
+                        format!("{}:m-draft-2", gmail_acc.id),
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(
+            lookup_local_thread_id(&state, &gmail_acc.id, Some("thr-draft-only")),
+            None,
+            "draft-only Gmail thread must not be misclassified as a local reply thread"
+        );
+        assert_eq!(
+            lookup_local_thread_id(&state, &gmail_acc.id, Some("thr-real-convo")).as_deref(),
+            Some(format!("{}:thr-real-convo", gmail_acc.id).as_str()),
+            "real conversation thread with non-draft message must still match"
+        );
     }
 }

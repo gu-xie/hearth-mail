@@ -17,6 +17,7 @@ import {
 import { parseRecipientList } from "./helpers";
 import {
   computeNormalizedDraftContentHash,
+  deduplicateAccountGmailDrafts,
   listAccountLocalDraftRecords,
   patchLocalDraftSyncState,
   readLocalDraft,
@@ -135,6 +136,7 @@ interface DraftPushSlot {
   throttleTimer: ReturnType<typeof setTimeout> | null;
   lastPushStartedAtMs: number | null;
   inFlight: boolean;
+  inFlightPromise: Promise<void> | null;
   pendingAfterFlight: boolean;
 }
 
@@ -337,6 +339,7 @@ export interface DraftSyncManager {
   ) => Promise<boolean>;
   cancelPendingForDraft: (draftId: string) => void;
   cancelPendingForAccount: (accountId: string) => void;
+  waitForInFlightPush: (draftId: string, timeoutMs?: number) => Promise<void>;
   dispose: () => void;
 }
 
@@ -525,6 +528,7 @@ export function createDraftSyncManager(
         throttleTimer: null,
         lastPushStartedAtMs: null,
         inFlight: false,
+        inFlightPromise: null,
         pendingAfterFlight: false,
       };
       pushSlots.set(draftId, slot);
@@ -569,12 +573,47 @@ export function createDraftSyncManager(
     }, waitMs);
   }
 
-  async function attemptPush(draftId: string): Promise<void> {
-    if (disposed || demoMode) return;
+  async function waitForInFlightPush(
+    draftId: string,
+    timeoutMs = 5000,
+  ): Promise<void> {
+    const slot = pushSlots.get(draftId);
+    if (!slot?.inFlight || !slot.inFlightPromise) return;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    await Promise.race([
+      slot.inFlightPromise.catch(() => {}),
+      new Promise<void>((resolve) => {
+        timeoutId = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+    if (timeoutId !== null) clearTimeout(timeoutId);
+  }
+
+  async function waitForInFlightPushesForAccount(
+    accountId: string,
+  ): Promise<void> {
+    while (!disposed) {
+      const active: Promise<void>[] = [];
+      for (const [draftId, slot] of pushSlots.entries()) {
+        const slotAccount =
+          slot.accountId ??
+          parseDraftKeyAccountAndThread(draftId)?.accountId ??
+          null;
+        if (slotAccount === accountId && slot.inFlight && slot.inFlightPromise) {
+          active.push(slot.inFlightPromise);
+        }
+      }
+      if (active.length === 0) break;
+      await Promise.allSettled(active);
+    }
+  }
+
+  function attemptPush(draftId: string): Promise<void> {
+    if (disposed || demoMode) return Promise.resolve();
     const slot = getOrCreateSlot(draftId);
     if (slot.inFlight) {
       slot.pendingAfterFlight = true;
-      return;
+      return slot.inFlightPromise ?? Promise.resolve();
     }
     const nowMs = Date.now();
     if (
@@ -582,156 +621,170 @@ export function createDraftSyncManager(
       nowMs - slot.lastPushStartedAtMs < minPushIntervalMs
     ) {
       scheduleThrottledPush(draftId, slot);
-      return;
+      return Promise.resolve();
     }
 
-    const record = await readLocalDraft<ComposeLocalDraft | ReplyLocalDraft>(
-      draftId,
-    ).catch(() => undefined);
-    if (!record || disposed) return;
-
-    const keyParts = parseDraftKeyAccountAndThread(draftId);
-    if (keyParts && keyParts.scope === "demo") return;
-    const accountId =
-      keyParts?.accountId ||
-      (isComposeRecord(record) ? record.accountId : (record.accountId ?? ""));
-    slot.accountId = accountId || null;
-
-    // Strict gating: never push before disclosure, for IMAP, or when disabled (AC 84, 108, 113).
-    if (!accountId || !isAccountSyncEnabled(accountId)) return;
-
-    // Strict exclusions: pending AI replies (AC 82), unresolved conflicts (AC 77), empty shells.
-    if (!isComposeRecord(record) && record.pendingAiReply === true) return;
-    if (record.gmailConflict) return;
-    if (isDraftRecordEmpty(record)) return;
-
-    // Skip no-op push if draft is already synced & clean.
-    if (
-      record.gmailDraftId &&
-      record.localDirtySinceSync === false &&
-      record.syncStatus === "synced"
-    ) {
-      return;
-    }
-
-    // 25 MB limit check (AC 79): mark locally as too_large with 0 network pushes.
-    if (estimateDraftEncodedBytes(record) > MAX_ENCODED_MESSAGE_BYTES) {
-      await patchLocalDraftSyncState(draftId, {
-        syncStatus: "too_large",
-        syncError: TOO_LARGE_TO_SYNC_LABEL,
-      }).catch(() => {});
-      return;
-    }
-
-    // Offline local-first (AC 83): keep dirty, mark offline, 0 network calls.
-    if (!isOnline()) {
-      await patchLocalDraftSyncState(draftId, {
-        syncStatus: "offline",
-        syncError: null,
-        localDirtySinceSync: true,
-      }).catch(() => {});
-      return;
-    }
-
-    const pushedHash = computeNormalizedDraftContentHash(record);
-    const req = buildPushRequest(
-      draftId,
-      accountId,
-      keyParts?.threadId ?? null,
-      record,
-    );
-
+    // Acquire single-flight ownership synchronously before awaiting IndexedDB
+    // so concurrent push triggers for an unlinked draft never issue two creates.
     slot.inFlight = true;
     slot.pendingAfterFlight = false;
-    slot.lastPushStartedAtMs = Date.now();
 
-    try {
-      const result = await api.pushGmailDraft(req);
-      if (disposed) return;
-
-      if (result.ok && !result.skipped) {
-        if (authErrorsByAccount.delete(accountId)) {
-          emitSnapshot();
-        }
-        await patchLocalDraftSyncState(
-          draftId,
-          {
-            gmailDraftId: result.gmail_draft_id ?? record.gmailDraftId ?? null,
-            lastSyncedGmailMessageId: result.gmail_message_id ?? null,
-            lastSyncedAtMs: result.synced_at_ms ?? Date.now(),
-            lastSyncedContentHash: pushedHash,
-            localDirtySinceSync: false,
-            syncStatus: "synced",
-            syncError: null,
-          },
-          { expectedContentHash: pushedHash },
-        ).catch(() => {});
-
-        // If user edited while push was in flight, ensure a trailing push runs after the 3s cap.
-        const latest = await readLocalDraft<ComposeLocalDraft | ReplyLocalDraft>(
+    let runPromise: Promise<void> | null = null;
+    runPromise = (async () => {
+      try {
+        const record = await readLocalDraft<ComposeLocalDraft | ReplyLocalDraft>(
           draftId,
         ).catch(() => undefined);
-        if (latest && latest.localDirtySinceSync === true) {
-          slot.pendingAfterFlight = true;
+        if (!record || disposed) return;
+
+        const keyParts = parseDraftKeyAccountAndThread(draftId);
+        if (keyParts && keyParts.scope === "demo") return;
+        const accountId =
+          keyParts?.accountId ||
+          (isComposeRecord(record) ? record.accountId : (record.accountId ?? ""));
+        slot.accountId = accountId || null;
+
+        // Strict gating: never push before disclosure, for IMAP, or when disabled (AC 84, 108, 113).
+        if (!accountId || !isAccountSyncEnabled(accountId)) return;
+
+        // Strict exclusions: pending AI replies (AC 82), unresolved conflicts (AC 77), empty shells.
+        if (!isComposeRecord(record) && record.pendingAiReply === true) return;
+        if (record.gmailConflict) return;
+        if (isDraftRecordEmpty(record)) return;
+
+        // Skip no-op push if draft is already synced & clean.
+        if (
+          record.gmailDraftId &&
+          record.localDirtySinceSync === false &&
+          record.syncStatus === "synced"
+        ) {
+          return;
         }
-      } else if (!result.skipped) {
-        switch (result.error_code) {
-          case "too_large":
-            await patchLocalDraftSyncState(draftId, {
-              syncStatus: "too_large",
-              syncError: TOO_LARGE_TO_SYNC_LABEL,
-            }).catch(() => {});
-            break;
-          case "offline":
-            await patchLocalDraftSyncState(draftId, {
-              syncStatus: "offline",
-              syncError: null,
-              localDirtySinceSync: true,
-            }).catch(() => {});
-            break;
-          case "auth_error": {
-            const msg =
-              result.error_message?.trim() || "Sign in again to sync drafts.";
-            authErrorsByAccount.set(accountId, msg);
+
+        // 25 MB limit check (AC 79): mark locally as too_large with 0 network pushes.
+        if (estimateDraftEncodedBytes(record) > MAX_ENCODED_MESSAGE_BYTES) {
+          await patchLocalDraftSyncState(draftId, {
+            syncStatus: "too_large",
+            syncError: TOO_LARGE_TO_SYNC_LABEL,
+          }).catch(() => {});
+          return;
+        }
+
+        // Offline local-first (AC 83): keep dirty, mark offline, 0 network calls.
+        if (!isOnline()) {
+          await patchLocalDraftSyncState(draftId, {
+            syncStatus: "offline",
+            syncError: null,
+            localDirtySinceSync: true,
+          }).catch(() => {});
+          return;
+        }
+
+        const pushedHash = computeNormalizedDraftContentHash(record);
+        const req = buildPushRequest(
+          draftId,
+          accountId,
+          keyParts?.threadId ?? null,
+          record,
+        );
+
+        slot.lastPushStartedAtMs = Date.now();
+
+        const result = await api.pushGmailDraft(req);
+        if (disposed) return;
+
+        if (result.ok && !result.skipped) {
+          if (authErrorsByAccount.delete(accountId)) {
             emitSnapshot();
-            await patchLocalDraftSyncState(draftId, {
-              syncStatus: "auth_error",
-              syncError: msg,
-              localDirtySinceSync: true,
-            }).catch(() => {});
-            break;
           }
-          default:
-            await patchLocalDraftSyncState(draftId, {
-              syncStatus: "error",
-              syncError:
-                result.error_message?.trim() ||
-                "Couldn't sync draft to Gmail.",
-              localDirtySinceSync: true,
-            }).catch(() => {});
-            break;
+          await patchLocalDraftSyncState(
+            draftId,
+            {
+              gmailDraftId: result.gmail_draft_id ?? record.gmailDraftId ?? null,
+              lastSyncedGmailMessageId: result.gmail_message_id ?? null,
+              lastSyncedAtMs: result.synced_at_ms ?? Date.now(),
+              lastSyncedContentHash: pushedHash,
+              localDirtySinceSync: false,
+              syncStatus: "synced",
+              syncError: null,
+            },
+            { expectedContentHash: pushedHash },
+          ).catch(() => {});
+
+          // If user edited while push was in flight, ensure a trailing push runs after the 3s cap.
+          const latest = await readLocalDraft<ComposeLocalDraft | ReplyLocalDraft>(
+            draftId,
+          ).catch(() => undefined);
+          if (latest && latest.localDirtySinceSync === true) {
+            slot.pendingAfterFlight = true;
+          }
+        } else if (!result.skipped) {
+          switch (result.error_code) {
+            case "too_large":
+              await patchLocalDraftSyncState(draftId, {
+                syncStatus: "too_large",
+                syncError: TOO_LARGE_TO_SYNC_LABEL,
+              }).catch(() => {});
+              break;
+            case "offline":
+              await patchLocalDraftSyncState(draftId, {
+                syncStatus: "offline",
+                syncError: null,
+                localDirtySinceSync: true,
+              }).catch(() => {});
+              break;
+            case "auth_error": {
+              const msg =
+                result.error_message?.trim() || "Sign in again to sync drafts.";
+              authErrorsByAccount.set(accountId, msg);
+              emitSnapshot();
+              await patchLocalDraftSyncState(draftId, {
+                syncStatus: "auth_error",
+                syncError: msg,
+                localDirtySinceSync: true,
+              }).catch(() => {});
+              break;
+            }
+            default:
+              await patchLocalDraftSyncState(draftId, {
+                syncStatus: "error",
+                syncError:
+                  result.error_message?.trim() ||
+                  "Couldn't sync draft to Gmail.",
+                localDirtySinceSync: true,
+              }).catch(() => {});
+              break;
+          }
+        }
+      } catch (err) {
+        if (!disposed) {
+          const offline = !isOnline() || isLikelyOfflineError(err);
+          await patchLocalDraftSyncState(draftId, {
+            syncStatus: offline ? "offline" : "error",
+            syncError: offline
+              ? null
+              : err instanceof Error
+                ? err.message
+                : "Couldn't sync draft to Gmail.",
+            localDirtySinceSync: true,
+          }).catch(() => {});
+        }
+      } finally {
+        slot.inFlight = false;
+        if (slot.inFlightPromise === runPromise) {
+          slot.inFlightPromise = null;
+        }
+        if (!disposed && slot.pendingAfterFlight) {
+          slot.pendingAfterFlight = false;
+          scheduleThrottledPush(draftId, slot);
         }
       }
-    } catch (err) {
-      if (!disposed) {
-        const offline = !isOnline() || isLikelyOfflineError(err);
-        await patchLocalDraftSyncState(draftId, {
-          syncStatus: offline ? "offline" : "error",
-          syncError: offline
-            ? null
-            : err instanceof Error
-              ? err.message
-              : "Couldn't sync draft to Gmail.",
-          localDirtySinceSync: true,
-        }).catch(() => {});
-      }
-    } finally {
-      slot.inFlight = false;
-      if (!disposed && slot.pendingAfterFlight) {
-        slot.pendingAfterFlight = false;
-        scheduleThrottledPush(draftId, slot);
-      }
+    })();
+
+    if (slot.inFlight) {
+      slot.inFlightPromise = runPromise;
     }
+    return runPromise;
   }
 
   function schedulePush(
@@ -798,6 +851,26 @@ export function createDraftSyncManager(
       if (!isAccountSyncEnabled(keyParts.accountId)) return;
     }
     const slot = pushSlots.get(draftId);
+    // If this window already has a push in flight (e.g. creating a new Gmail draft),
+    // wait briefly for it to persist `gmailDraftId` before handing off to the main window
+    // so the main window never issues a duplicate `drafts.create`.
+    if (slot?.inFlight && slot.inFlightPromise) {
+      await waitForInFlightPush(draftId, 5000);
+      if (disposed) return;
+      const latest = await readLocalDraft<ComposeLocalDraft | ReplyLocalDraft>(
+        draftId,
+      ).catch(() => undefined);
+      if (disposed) return;
+      if (
+        latest &&
+        latest.gmailDraftId &&
+        latest.localDirtySinceSync === false &&
+        latest.syncStatus === "synced"
+      ) {
+        cancelPendingForDraft(draftId);
+        return;
+      }
+    }
     const remainingThrottleMs =
       slot?.lastPushStartedAtMs != null
         ? Math.max(0, slot.lastPushStartedAtMs + minPushIntervalMs - Date.now())
@@ -892,12 +965,31 @@ export function createDraftSyncManager(
       reuploadQueued: 0,
     };
 
+    // Wait for any in-flight pushes on this account to finish persisting `gmailDraftId`
+    // before snapshotting `knownDraftMessageIds` and pulling from Gmail.
+    await waitForInFlightPushesForAccount(accountId);
+    if (disposed) return null;
+
+    // Prune any pre-existing duplicate local rows that share the same `gmailDraftId`.
+    const prePrunedIds = await deduplicateAccountGmailDrafts(accountId, {
+      demo: demoMode,
+    }).catch(() => [] as string[]);
+    if (prePrunedIds.length > 0 && api.releaseDraftAttachments) {
+      for (const dupId of prePrunedIds) {
+        await api.releaseDraftAttachments(accountId, dupId).catch(() => 0);
+      }
+    }
+
     const initialRecords = await listAccountLocalDraftRecords(accountId, {
       demo: demoMode,
     }).catch(() => []);
 
     const knownDraftMessageIds: Record<string, string> = {};
+    const initialGmailIds = new Set<string>();
     for (const entry of initialRecords) {
+      if (entry.value.gmailDraftId) {
+        initialGmailIds.add(entry.value.gmailDraftId);
+      }
       if (entry.value.gmailDraftId && entry.value.lastSyncedGmailMessageId) {
         knownDraftMessageIds[entry.value.gmailDraftId] =
           entry.value.lastSyncedGmailMessageId;
@@ -967,6 +1059,11 @@ export function createDraftSyncManager(
       );
     }
 
+    // If any push started while `pullGmailDrafts` was over the network, wait for it
+    // to persist its `gmailDraftId` before reconciling pulled drafts.
+    await waitForInFlightPushesForAccount(accountId);
+    if (disposed) return null;
+
     // Reconcile each changed or new remote draft.
     for (const pulled of result.updated_drafts) {
       const outcome = await upsertPulledGmailDraft(accountId, pulled, {
@@ -981,6 +1078,16 @@ export function createDraftSyncManager(
         summary.resolvedSilently += 1;
       } else if (outcome.action === "linked_existing") {
         summary.linkedExisting += 1;
+      }
+
+      if (
+        outcome.removedDuplicateDraftIds &&
+        outcome.removedDuplicateDraftIds.length > 0 &&
+        api.releaseDraftAttachments
+      ) {
+        for (const dupId of outcome.removedDuplicateDraftIds) {
+          await api.releaseDraftAttachments(accountId, dupId).catch(() => 0);
+        }
       }
 
       if (outcome.adoptStorageDraftId) {
@@ -1009,6 +1116,10 @@ export function createDraftSyncManager(
     for (const entry of currentRecords) {
       const linkedGmailId = entry.value.gmailDraftId;
       if (!linkedGmailId || remoteIdSet.has(linkedGmailId)) continue;
+      // Ignore drafts whose `gmailDraftId` was not yet present when this pull's
+      // `remote_draft_ids` snapshot was taken (e.g. created/recreated while the
+      // pull was in flight, or in another window).
+      if (!initialGmailIds.has(linkedGmailId)) continue;
       // Do not treat a draft with an active push in flight as deleted remotely.
       if (pushSlots.get(entry.id)?.inFlight) continue;
 
@@ -1320,6 +1431,7 @@ export function createDraftSyncManager(
     restoreDeletedDraftAndSync,
     cancelPendingForDraft,
     cancelPendingForAccount,
+    waitForInFlightPush,
     dispose,
   };
 }

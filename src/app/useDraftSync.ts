@@ -3,6 +3,7 @@ import { hearthApi, type Account, type StorageStatus, type Thread } from "../con
 import { browserFallbackDraftAttachmentApi } from "../demoFallback";
 import { draftSyncManager, useDraftSyncState } from "../ui/compose/draftSyncManager";
 import {
+  convertReplyDraftToComposeDraft,
   listAllLiveDraftIds,
   listAllLocalDrafts,
   localDraftId,
@@ -240,9 +241,25 @@ export function useDraftSync({
       const stored = await readLocalDraft<ReplyLocalDraft>(entry.id, {
         timeoutMs: 800,
       }).catch(() => undefined);
-      const targetThread = entry.threadId
+      let targetThread = entry.threadId
         ? combinedShownThreads.find((t) => t.id === entry.threadId) ?? null
         : null;
+      if (
+        !targetThread &&
+        entry.threadId &&
+        tauri &&
+        !showDemoData &&
+        typeof hearthApi.getThread === "function"
+      ) {
+        const fetched = await hearthApi.getThread(entry.threadId).catch(() => null);
+        if (
+          fetched?.thread &&
+          Array.isArray(fetched.messages) &&
+          fetched.messages.some((m) => !m.is_draft)
+        ) {
+          targetThread = fetched.thread;
+        }
+      }
       if (targetThread) {
         const replyDraftKey = JSON.stringify([
           showDemoData,
@@ -287,27 +304,92 @@ export function useDraftSync({
         return;
       }
 
-      // Fallback when the referenced thread is not currently in memory.
+      // Fallback when the referenced thread is unavailable (or was a draft-only thread):
+      // convert the reply draft in place to a compose draft preserving `gmailDraftId`,
+      // sync metadata, and attachments so resuming never duplicates the draft locally or in Gmail.
+      draftSyncManager.cancelPendingForDraft(entry.id);
+      if (typeof draftSyncManager.waitForInFlightPush === "function") {
+        await draftSyncManager.waitForInFlightPush(entry.id).catch(() => {});
+      }
+      const targetComposeId = showDemoData
+        ? localDraftId(true, entry.accountId)
+        : newComposeId(entry.accountId);
+      const converted = await convertReplyDraftToComposeDraft(
+        entry.id,
+        targetComposeId,
+      ).catch(() => ({ converted: false as const }));
+      if ("blockedByLease" in converted && converted.blockedByLease) {
+        setSentNotice({ message: "This draft is open in another window." });
+        return;
+      }
+      if (!converted.converted) {
+        // Already converted/removed (e.g. rapid double-click or deleted in another window).
+        void refreshLocalDrafts();
+        return;
+      }
+      let nextAttachments = stored?.attachments ?? entry.attachments;
+      let nextBodyHtml = stored?.bodyHtml ?? entry.bodyHtml;
+      let nextQuotedForwardHtml = stored?.quotedForwardHtml;
+      if (converted.attachments && converted.attachments.length > 0) {
+        const cloned =
+          tauri && typeof hearthApi.cloneDraftAttachments === "function"
+            ? await hearthApi
+                .cloneDraftAttachments(entry.accountId, entry.id, targetComposeId)
+                .catch(() => [])
+            : await browserFallbackDraftAttachmentApi
+                .cloneDraftAttachments(entry.accountId, entry.id, targetComposeId)
+                .catch(() => []);
+        if (cloned.length > 0) {
+          await remapClonedDraftAttachments(
+            targetComposeId,
+            converted.attachments,
+            cloned,
+          ).catch(() => {});
+          const migrated = await readLocalDraft<ComposeLocalDraft>(
+            targetComposeId,
+          ).catch(() => undefined);
+          if (migrated?.attachments) {
+            nextAttachments = migrated.attachments;
+          }
+          if (migrated?.bodyHtml !== undefined) {
+            nextBodyHtml = migrated.bodyHtml;
+          }
+          if (migrated?.quotedForwardHtml !== undefined) {
+            nextQuotedForwardHtml = migrated.quotedForwardHtml;
+          }
+          releaseDraftAttachmentsSafe(entry.accountId, entry.id);
+        }
+      }
       setComposePrefill({
         to: stored?.to ?? entry.toRaw,
         cc: stored?.cc ?? entry.ccRaw,
         bcc: stored?.bcc ?? entry.bccRaw,
         subject: stored?.subject ?? (entry.subject === "(No subject)" ? "" : entry.subject),
         body: stored?.body ?? entry.bodyText,
-        bodyHtml: stored?.bodyHtml ?? entry.bodyHtml,
+        bodyHtml: nextBodyHtml,
+        quotedForward:
+          stored?.quotedForwardHeader && nextQuotedForwardHtml
+            ? {
+                headerText: stored.quotedForwardHeader,
+                bodyHtml: nextQuotedForwardHtml,
+              }
+            : null,
+        notice: stored?.sendFailureNotice ?? entry.sendFailureNotice,
+        attachments: nextAttachments,
       });
-      setComposeDraftId(
-        showDemoData ? localDraftId(true, entry.accountId) : newComposeId(entry.accountId),
-      );
+      setComposeDraftId(targetComposeId);
       setComposeMountSeq((seq) => seq + 1);
       setComposeAccountId(entry.accountId);
       setComposeOpen(true);
     },
     [
+      tauri,
       combinedShownThreads,
       showDemoData,
       collapsedReplies,
       notificationOpenSeq,
+      releaseDraftAttachmentsSafe,
+      refreshLocalDrafts,
       setOpenThreadRequest,
       setReplyTarget,
       setComposePrefill,
@@ -315,6 +397,7 @@ export function useDraftSync({
       setComposeMountSeq,
       setComposeAccountId,
       setComposeOpen,
+      setSentNotice,
     ],
   );
 

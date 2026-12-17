@@ -587,8 +587,7 @@ function normalizeInlineImgTag(fullTag: string): string {
   }
   const alt = attr("alt").replace(/\s+/g, " ");
   const width = attr("width");
-  const filename = attr("data-hearth-filename").toLowerCase();
-  return `<img cid="${cid}" alt="${alt}" width="${width}" fn="${filename}">`;
+  return `<img cid="${cid}" alt="${alt}" width="${width}">`;
 }
 
 function normalizeBodyForHash(
@@ -597,10 +596,12 @@ function normalizeBodyForHash(
   quotedForwardHtml?: string | null,
 ): string {
   const normalizedPlain = normalizePlainTextForHash(bodyText);
-  const combinedHtml = [bodyHtml ?? "", quotedForwardHtml ?? ""]
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .join("\n");
+  const trimmedHtml = (bodyHtml ?? "").trim();
+  const trimmedForward = (quotedForwardHtml ?? "").trim();
+  const combinedHtml =
+    trimmedHtml && trimmedForward
+      ? `${trimmedHtml}\n<div data-hearth-quoted-forward="true">${trimmedForward}</div>`
+      : trimmedHtml || trimmedForward;
 
   if (!combinedHtml) {
     return `txt:${normalizedPlain}`;
@@ -2914,6 +2915,267 @@ export interface UpsertPulledGmailDraftResult {
   replacedLocalAttachments?: boolean;
   /** Remote attachment metadata written to the local draft (for attachment ID remapping). */
   remoteAttachments?: DraftAttachmentMeta[];
+  /** Redundant local draft IDs sharing the same `gmailDraftId` that were pruned. */
+  removedDuplicateDraftIds?: string[];
+}
+
+function compareDuplicateGmailDraftPriority(
+  a: LocalDraftRecordEntry,
+  b: LocalDraftRecordEntry,
+  activeLeaseDraftIds: ReadonlySet<string>,
+): number {
+  const aLeased = activeLeaseDraftIds.has(a.id) ? 1 : 0;
+  const bLeased = activeLeaseDraftIds.has(b.id) ? 1 : 0;
+  if (aLeased !== bLeased) return bLeased - aLeased;
+
+  const aDirty =
+    isRecordDirtySinceSync(a.value) || Boolean(a.value.gmailConflict) ? 1 : 0;
+  const bDirty =
+    isRecordDirtySinceSync(b.value) || Boolean(b.value.gmailConflict) ? 1 : 0;
+  if (aDirty !== bDirty) return bDirty - aDirty;
+
+  const aUpdated =
+    typeof a.value.updatedAt === "number" && Number.isFinite(a.value.updatedAt)
+      ? a.value.updatedAt
+      : 0;
+  const bUpdated =
+    typeof b.value.updatedAt === "number" && Number.isFinite(b.value.updatedAt)
+      ? b.value.updatedAt
+      : 0;
+  if (aUpdated !== bUpdated) return bUpdated - aUpdated;
+
+  const aSynced = a.value.syncStatus === "synced" ? 1 : 0;
+  const bSynced = b.value.syncStatus === "synced" ? 1 : 0;
+  if (aSynced !== bSynced) return bSynced - aSynced;
+
+  return a.id.localeCompare(b.id);
+}
+
+/**
+ * Atomically removes duplicate local draft records for `accountId` that share the exact same
+ * `gmailDraftId` (e.g. left over from an earlier push/pull race), keeping the highest-priority
+ * canonical copy (active editor lease > local dirty edits > newest `updatedAt`).
+ */
+export async function deduplicateAccountGmailDrafts(
+  accountId: string,
+  options?: { demo?: boolean },
+): Promise<string[]> {
+  if (!globalThis.indexedDB || !accountId) return [];
+  const targetScope = options?.demo ? "demo" : "live";
+  const removedIds = await transaction<string[]>("readwrite", (store, done) => {
+    const now = Date.now();
+    const activeLeaseDraftIds = new Set<string>();
+    const byGmailId = new Map<string, LocalDraftRecordEntry[]>();
+    const cursor = store.openCursor();
+    cursor.onsuccess = () => {
+      const item = cursor.result;
+      if (item) {
+        if (typeof item.key === "string") {
+          if (item.key.startsWith("\u0000lease:")) {
+            const lease = item.value as Lease | undefined;
+            if (lease && lease.expires > now) {
+              activeLeaseDraftIds.add(item.key.slice("\u0000lease:".length));
+            }
+          } else {
+            const parts = parseDraftKeyParts(item.key);
+            if (
+              parts &&
+              parts[0] === targetScope &&
+              parts[1] === accountId &&
+              isPlainObject(item.value)
+            ) {
+              const value = item.value as unknown as
+                | ComposeLocalDraft
+                | ReplyLocalDraft;
+              const gmailId = value.gmailDraftId?.trim();
+              if (gmailId) {
+                const list = byGmailId.get(gmailId) ?? [];
+                list.push({
+                  id: item.key,
+                  accountId: parts[1],
+                  kind: parts[2],
+                  threadId: parts[2] === "reply" ? parts[3] : null,
+                  value,
+                });
+                byGmailId.set(gmailId, list);
+              }
+            }
+          }
+        }
+        item.continue();
+        return;
+      }
+
+      const removed: string[] = [];
+      for (const group of byGmailId.values()) {
+        if (group.length <= 1) continue;
+        group.sort((a, b) =>
+          compareDuplicateGmailDraftPriority(a, b, activeLeaseDraftIds),
+        );
+        for (let i = 1; i < group.length; i += 1) {
+          const dup = group[i];
+          store.delete(dup.id);
+          store.delete(leaseKey(dup.id));
+          store.delete(sendKey(dup.id));
+          removed.push(dup.id);
+        }
+      }
+      done(removed);
+    };
+  });
+  if (removedIds.length > 0) {
+    notifyLocalDraftsChanged();
+  }
+  return removedIds;
+}
+
+export interface ConvertReplyDraftToComposeResult {
+  converted: boolean;
+  draftId?: string;
+  attachments?: DraftAttachmentMeta[];
+  blockedByLease?: boolean;
+}
+
+/**
+ * Atomically converts a `reply` local draft to a `compose` draft ID while preserving all content,
+ * attachments, and Gmail sync linkage (`gmailDraftId`, `lastSyncedGmailMessageId`, etc.), and
+ * deletes the original `reply` key so resuming a draft whose thread is unavailable never creates
+ * a duplicate local or remote Gmail draft.
+ */
+export async function convertReplyDraftToComposeDraft(
+  replyDraftId: string,
+  targetComposeId: string,
+): Promise<ConvertReplyDraftToComposeResult> {
+  if (!globalThis.indexedDB || !replyDraftId || !targetComposeId) {
+    return { converted: false };
+  }
+  const res = await transaction<ConvertReplyDraftToComposeResult>(
+    "readwrite",
+    (store, done) => {
+      const now = Date.now();
+      const leaseReq = store.get(leaseKey(replyDraftId));
+      leaseReq.onsuccess = () => {
+        const lease = leaseReq.result as Lease | undefined;
+        if (lease && lease.expires > now) {
+          done({ converted: false, blockedByLease: true });
+          return;
+        }
+        const readReq = store.get(replyDraftId);
+        readReq.onsuccess = () => {
+          const existing = readReq.result as
+            | ComposeLocalDraft
+            | ReplyLocalDraft
+            | undefined;
+          if (!existing || !isPlainObject(existing)) {
+            done({ converted: false });
+            return;
+          }
+          const parts = parseDraftKeyParts(targetComposeId);
+          const accountId =
+            parts?.[1] ||
+            (typeof existing.accountId === "string" ? existing.accountId : "");
+          const sanitizedAttachments = Array.isArray(existing.attachments)
+            ? existing.attachments
+                .filter(isValidDraftAttachmentMeta)
+                .map(sanitizeDraftAttachmentMeta)
+            : [];
+
+          let composeValue: ComposeLocalDraft;
+          if (isComposeDraftRecord(existing)) {
+            composeValue = {
+              ...existing,
+              accountId: existing.accountId || accountId,
+            };
+          } else {
+            const syncMeta = extractSyncMetaFromRecord(existing);
+            composeValue = {
+              accountId: existing.accountId || accountId,
+              toRaw: existing.to,
+              ccRaw: existing.cc,
+              bccRaw: existing.bcc,
+              subject: existing.subject ?? "",
+              bodyText: existing.body,
+              ...(typeof existing.bodyHtml === "string" &&
+              existing.bodyHtml.trim().length > 0
+                ? { bodyHtml: existing.bodyHtml }
+                : {}),
+              ...(typeof existing.quotedForwardHeader === "string" &&
+              existing.quotedForwardHeader.trim().length > 0
+                ? { quotedForwardHeader: existing.quotedForwardHeader }
+                : {}),
+              ...(typeof existing.quotedForwardHtml === "string" &&
+              existing.quotedForwardHtml.trim().length > 0
+                ? { quotedForwardHtml: existing.quotedForwardHtml }
+                : {}),
+              tone: existing.tone ?? DEFAULT_DRAFT_TONE,
+              instruction: existing.instruction ?? "",
+              updatedAt:
+                typeof existing.updatedAt === "number" &&
+                Number.isFinite(existing.updatedAt)
+                  ? existing.updatedAt
+                  : now,
+              ...(existing.origin !== undefined
+                ? { origin: existing.origin }
+                : {}),
+              ...(existing.aiLabel !== undefined
+                ? { aiLabel: existing.aiLabel }
+                : {}),
+              ...(existing.sendFailureNotice !== undefined
+                ? { sendFailureNotice: existing.sendFailureNotice }
+                : {}),
+              ...(sanitizedAttachments.length > 0
+                ? { attachments: sanitizedAttachments }
+                : {}),
+              ...(syncMeta.gmailDraftId !== undefined
+                ? { gmailDraftId: syncMeta.gmailDraftId }
+                : {}),
+              ...(syncMeta.lastSyncedGmailMessageId !== undefined
+                ? {
+                    lastSyncedGmailMessageId:
+                      syncMeta.lastSyncedGmailMessageId,
+                  }
+                : {}),
+              ...(syncMeta.lastSyncedAtMs !== undefined
+                ? { lastSyncedAtMs: syncMeta.lastSyncedAtMs }
+                : {}),
+              ...(syncMeta.lastSyncedContentHash !== undefined
+                ? { lastSyncedContentHash: syncMeta.lastSyncedContentHash }
+                : {}),
+              ...(syncMeta.localDirtySinceSync !== undefined
+                ? { localDirtySinceSync: syncMeta.localDirtySinceSync }
+                : {}),
+              ...(existing.syncStatus !== undefined &&
+              isValidDraftSyncStatus(existing.syncStatus)
+                ? { syncStatus: existing.syncStatus }
+                : {}),
+              ...(syncMeta.syncError !== undefined
+                ? { syncError: syncMeta.syncError }
+                : {}),
+              ...(syncMeta.gmailConflict !== undefined
+                ? { gmailConflict: syncMeta.gmailConflict }
+                : {}),
+            };
+          }
+
+          store.put(composeValue, targetComposeId);
+          if (replyDraftId !== targetComposeId) {
+            store.delete(replyDraftId);
+            store.delete(leaseKey(replyDraftId));
+            store.delete(sendKey(replyDraftId));
+          }
+          done({
+            converted: true,
+            draftId: targetComposeId,
+            attachments: sanitizedAttachments,
+          });
+        };
+      };
+    },
+  );
+  if (res.converted) {
+    notifyLocalDraftsChanged();
+  }
+  return res;
 }
 
 /**
@@ -2974,36 +3236,63 @@ export async function upsertPulledGmailDraft(
   const result = await transaction<UpsertPulledGmailDraftResult>(
     "readwrite",
     (store, done) => {
+      const now = Date.now();
+      const activeLeaseDraftIds = new Set<string>();
       const accountDrafts: LocalDraftRecordEntry[] = [];
       const cursor = store.openCursor();
       cursor.onsuccess = () => {
         const item = cursor.result;
         if (item) {
           if (typeof item.key === "string") {
-            const parts = parseDraftKeyParts(item.key);
-            if (
-              parts &&
-              parts[0] === targetScope &&
-              parts[1] === accountId &&
-              isPlainObject(item.value)
-            ) {
-              accountDrafts.push({
-                id: item.key,
-                accountId: parts[1],
-                kind: parts[2],
-                threadId: parts[2] === "reply" ? parts[3] : null,
-                value: item.value as unknown as ComposeLocalDraft | ReplyLocalDraft,
-              });
+            if (item.key.startsWith("\u0000lease:")) {
+              const lease = item.value as Lease | undefined;
+              if (lease && lease.expires > now) {
+                activeLeaseDraftIds.add(item.key.slice("\u0000lease:".length));
+              }
+            } else {
+              const parts = parseDraftKeyParts(item.key);
+              if (
+                parts &&
+                parts[0] === targetScope &&
+                parts[1] === accountId &&
+                isPlainObject(item.value)
+              ) {
+                accountDrafts.push({
+                  id: item.key,
+                  accountId: parts[1],
+                  kind: parts[2],
+                  threadId: parts[2] === "reply" ? parts[3] : null,
+                  value: item.value as unknown as ComposeLocalDraft | ReplyLocalDraft,
+                });
+              }
             }
           }
           item.continue();
           return;
         }
 
-        // 1. Check for an existing linked local draft.
-        const linked = accountDrafts.find(
+        // 1. Check for an existing linked local draft (and prune any duplicate local rows sharing the same gmailDraftId).
+        const linkedMatches = accountDrafts.filter(
           (entry) => entry.value.gmailDraftId === pulled.gmail_draft_id,
         );
+        let removedDuplicateDraftIds: string[] | undefined;
+        let linked: LocalDraftRecordEntry | undefined;
+        if (linkedMatches.length > 0) {
+          if (linkedMatches.length > 1) {
+            linkedMatches.sort((a, b) =>
+              compareDuplicateGmailDraftPriority(a, b, activeLeaseDraftIds),
+            );
+            removedDuplicateDraftIds = [];
+            for (let i = 1; i < linkedMatches.length; i += 1) {
+              const dup = linkedMatches[i];
+              store.delete(dup.id);
+              store.delete(leaseKey(dup.id));
+              store.delete(sendKey(dup.id));
+              removedDuplicateDraftIds.push(dup.id);
+            }
+          }
+          linked = linkedMatches[0];
+        }
         if (linked) {
           if (
             linked.value.lastSyncedGmailMessageId === pulled.gmail_message_id &&
@@ -3014,6 +3303,9 @@ export async function upsertPulledGmailDraft(
               draftId: linked.id,
               ...(pulled.storage_draft_id
                 ? { releaseStorageDraftId: pulled.storage_draft_id }
+                : {}),
+              ...(removedDuplicateDraftIds && removedDuplicateDraftIds.length > 0
+                ? { removedDuplicateDraftIds }
                 : {}),
             });
             return;
@@ -3080,6 +3372,9 @@ export async function upsertPulledGmailDraft(
                 : {}),
               replacedLocalAttachments: true,
               ...(remoteAttachments.length > 0 ? { remoteAttachments } : {}),
+              ...(removedDuplicateDraftIds && removedDuplicateDraftIds.length > 0
+                ? { removedDuplicateDraftIds }
+                : {}),
             });
             return;
           }
@@ -3112,6 +3407,9 @@ export async function upsertPulledGmailDraft(
               draftId: linked.id,
               ...(pulled.storage_draft_id
                 ? { releaseStorageDraftId: pulled.storage_draft_id }
+                : {}),
+              ...(removedDuplicateDraftIds && removedDuplicateDraftIds.length > 0
+                ? { removedDuplicateDraftIds }
                 : {}),
             });
             return;
@@ -3153,6 +3451,9 @@ export async function upsertPulledGmailDraft(
             draftId: linked.id,
             ...(previousRemoteStorageId
               ? { releaseStorageDraftId: previousRemoteStorageId }
+              : {}),
+            ...(removedDuplicateDraftIds && removedDuplicateDraftIds.length > 0
+              ? { removedDuplicateDraftIds }
               : {}),
           });
           return;
@@ -3286,7 +3587,11 @@ export async function upsertPulledGmailDraft(
     },
   );
 
-  if (result.action !== "noop") {
+  if (
+    result.action !== "noop" ||
+    (result.removedDuplicateDraftIds &&
+      result.removedDuplicateDraftIds.length > 0)
+  ) {
     notifyLocalDraftsChanged();
   }
   return result;
