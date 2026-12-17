@@ -306,40 +306,48 @@ export function AppearanceStudio({
         </div>
 
         <p className="hearth-section-copy">
-          Set a quiet scene behind Hearth’s frosted glass panes. Hover any tile to
-          preview live. Nothing is ever fetched from the network.
+          Frame your sidebar with a crisp offline scene and matching key accents while
+          keeping your message list and reader sharp. Hover any tile to preview live.
         </p>
 
         {/* Live miniature workspace preview */}
         <div
-          className={`hearth-atmo-stage${previewAppearance.pane_style === "framed" ? " is-framed" : ""}`}
+          className={`hearth-atmo-stage${previewAppearance.pane_style === "framed" ? " is-framed" : ""}${miniRender.active ? " has-scene" : ""}`}
           data-frost={previewAppearance.frost}
           data-stage-theme={resolvedTheme}
           aria-hidden="true"
         >
-          <div
-            className="hearth-atmo-stage-bg"
-            style={{
-              backgroundImage: miniBgImage,
-              backgroundPosition: miniRender.position,
-              filter: miniRender.active
-                ? `blur(${Math.round((previewAppearance.blur / 100) * 6)}px) ${miniRender.solarFilter}`
-                : undefined,
-            }}
-          />
-          {miniRender.active && (
+          {previewAppearance.pane_style === "framed" && miniRender.active && (
             <div
-              className="hearth-atmo-stage-scrim"
+              className="hearth-atmo-stage-bg"
               style={{
-                background:
-                  resolvedTheme === "dark"
-                    ? `rgba(10, 12, 16, ${Math.min(0.75, 0.12 + (previewAppearance.scrim / 100) * 0.55).toFixed(2)})`
-                    : `rgba(244, 246, 250, ${Math.min(0.75, 0.12 + (previewAppearance.scrim / 100) * 0.55).toFixed(2)})`,
+                backgroundImage: miniBgImage,
+                backgroundPosition: miniRender.position,
+                filter: `blur(${Math.round((previewAppearance.blur / 100) * 3)}px) ${miniRender.solarFilter}`,
               }}
             />
           )}
           <div className="hearth-atmo-stage-shell">
-            <div className="hearth-atmo-stage-sidebar">
+            {miniRender.active && previewAppearance.pane_style !== "framed" && previewAppearance.accent !== "neutral" && (
+              <span
+                className="hearth-atmo-stage-accent-line"
+                style={{
+                  backgroundImage: `linear-gradient(90deg, ${miniAccentColor} 0%, transparent 100%)`,
+                }}
+              />
+            )}
+            <div
+              className={`hearth-atmo-stage-sidebar${miniRender.active ? " is-scenic" : ""}`}
+              style={
+                miniRender.active
+                  ? {
+                      backgroundImage: `linear-gradient(180deg, rgba(10,12,18,0.56) 0%, rgba(10,12,18,0.22) 50%, rgba(8,10,16,0.74) 100%), ${miniBgImage}`,
+                      backgroundPosition: `center, ${miniRender.position}`,
+                      backgroundSize: "cover, cover",
+                    }
+                  : undefined
+              }
+            >
               <span
                 className="hearth-atmo-stage-cta"
                 style={{ background: miniAccentColor }}

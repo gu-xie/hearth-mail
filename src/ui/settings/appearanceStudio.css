@@ -50,6 +50,16 @@
   height: 100%;
 }
 
+.hearth-atmo-stage-accent-line {
+  position: absolute;
+  top: 0;
+  left: 20%;
+  right: 0;
+  height: 2px;
+  z-index: 2;
+  pointer-events: none;
+}
+
 .hearth-atmo-stage.is-framed .hearth-atmo-stage-shell {
   padding: var(--space-1-5);
   gap: var(--space-1-5);
@@ -90,6 +100,11 @@
   flex: 1;
   padding: var(--space-2-5) var(--space-3);
   justify-content: center;
+}
+
+.hearth-atmo-stage-sidebar.is-scenic {
+  color: var(--atmo-on-photo-primary);
+  border-right-color: var(--atmo-sidebar-border);
 }
 
 .hearth-atmo-stage[data-stage-theme="dark"] .hearth-atmo-stage-sidebar {
@@ -148,6 +163,23 @@
 }
 .hearth-atmo-stage[data-frost="solid"][data-stage-theme="light"] .hearth-atmo-stage-reader {
   background: var(--atmo-reader-light-solid);
+}
+
+.hearth-atmo-stage.has-scene:not(.is-framed)[data-stage-theme="dark"] .hearth-atmo-stage-list,
+.hearth-atmo-stage.has-scene:not(.is-framed)[data-frost][data-stage-theme="dark"] .hearth-atmo-stage-list {
+  background: var(--atmo-list-dark-opaque);
+}
+.hearth-atmo-stage.has-scene:not(.is-framed)[data-stage-theme="dark"] .hearth-atmo-stage-reader,
+.hearth-atmo-stage.has-scene:not(.is-framed)[data-frost][data-stage-theme="dark"] .hearth-atmo-stage-reader {
+  background: var(--atmo-reader-dark-opaque);
+}
+.hearth-atmo-stage.has-scene:not(.is-framed)[data-stage-theme="light"] .hearth-atmo-stage-list,
+.hearth-atmo-stage.has-scene:not(.is-framed)[data-frost][data-stage-theme="light"] .hearth-atmo-stage-list {
+  background: var(--atmo-list-light-opaque);
+}
+.hearth-atmo-stage.has-scene:not(.is-framed)[data-stage-theme="light"] .hearth-atmo-stage-reader,
+.hearth-atmo-stage.has-scene:not(.is-framed)[data-frost][data-stage-theme="light"] .hearth-atmo-stage-reader {
+  background: var(--atmo-reader-light-opaque);
 }
 
 .hearth-atmo-stage-cta {
@@ -330,15 +362,6 @@
   background-position: center;
   overflow: hidden;
   border: var(--hairline) solid var(--border-hairline);
-}
-
-.hearth-atmo-thumb.is-topo-ink::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: 0.35;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='120' viewBox='0 0 200 120'%3E%3Cg fill='none' stroke='%239aa2b0' stroke-width='1'%3E%3Cpath d='M-10 30 Q 60 5, 110 35 T 210 25'/%3E%3Cpath d='M-10 55 Q 60 30, 110 60 T 210 50'/%3E%3Cpath d='M-10 80 Q 60 55, 110 85 T 210 75'/%3E%3Cellipse cx='65' cy='48' rx='26' ry='14'/%3E%3Cellipse cx='145' cy='76' rx='30' ry='16'/%3E%3C/g%3E%3C/svg%3E");
-  background-size: cover;
 }
 
 .hearth-atmo-thumb-custom {

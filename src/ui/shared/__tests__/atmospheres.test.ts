@@ -48,6 +48,11 @@ describe("atmospheres catalog and helpers", () => {
       if (preset.imageUrl) {
         expect(preset.imageUrl).not.toMatch(/^https?:\/\//i);
       }
+      // Every fallback is assigned to CSS `background-image`, which rejects bare trailing colors.
+      for (const fb of [preset.fallbackDark, preset.fallbackLight]) {
+        expect(fb).not.toMatch(/,\s*#[0-9a-f]{3,8}\s*$/i);
+        expect(fb).not.toMatch(/^\s*#[0-9a-f]{3,8}\s*$/i);
+      }
       expect(preset.hue).toBeGreaterThanOrEqual(0);
       expect(preset.hue).toBeLessThan(360);
     }
@@ -98,6 +103,16 @@ describe("atmospheres catalog and helpers", () => {
         expect(tokens.accent).toMatch(/^#[0-9a-f]{6}$/);
         expect(contrastRatio(tokens.accent, tokens.textOnAccent)).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(tokens.accentHover, tokens.textOnAccent)).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const preset of ATMOSPHERE_PRESETS) {
+        if (preset.id === "default") continue;
+        const autoTokens = resolveAccentTokens("auto", preset.id, theme);
+        expect(autoTokens).not.toBeNull();
+        if (!autoTokens) continue;
+        expect(
+          contrastRatio(autoTokens.accent, autoTokens.textOnAccent),
+          `${preset.id} (${theme}) accent contrast`,
+        ).toBeGreaterThanOrEqual(4.5);
       }
     }
 
@@ -182,6 +197,21 @@ describe("atmospheres catalog and helpers", () => {
     expect(root.getAttribute("data-focus-desk")).toBe("true");
     expect(root.style.getPropertyValue("--accent")).toMatch(/^#[0-9a-f]{6}$/);
     expect(root.style.getPropertyValue("--email-dark-canvas")).toMatch(/^#[0-9a-f]{6}$/);
+    expect(root.style.getPropertyValue("--atmo-scene-bg")).toContain("url(");
+    expect(root.style.getPropertyValue("--atmo-sidebar-scrim")).toContain("linear-gradient(");
+    expect(root.style.getPropertyValue("--atmo-accent-gradient")).toContain("linear-gradient(");
+    expect(root.style.getPropertyValue("--atmo-list-tint")).toMatch(/^#[0-9a-f]{6}$/);
+    expect(root.style.getPropertyValue("--atmo-reader-tint")).toMatch(/^#[0-9a-f]{6}$/);
+
+    // Neutral accent omits the colored top accent gradient hairline.
+    applyAppearanceToDocument(
+      { ...DEFAULT_APPEARANCE_CONFIG, preset: "alpine-dusk", accent: "neutral" },
+      "dark",
+      null,
+      new Date(2026, 5, 1, 19, 0),
+      root,
+    );
+    expect(root.style.getPropertyValue("--atmo-accent-gradient")).toBe("none");
 
     // Resetting to defaults removes every override.
     const reset = applyAppearanceToDocument(
@@ -199,6 +229,11 @@ describe("atmospheres catalog and helpers", () => {
     expect(root.hasAttribute("data-reading-font")).toBe(false);
     expect(root.style.getPropertyValue("--accent")).toBe("");
     expect(root.style.getPropertyValue("--email-dark-canvas")).toBe("");
+    expect(root.style.getPropertyValue("--atmo-scene-bg")).toBe("");
+    expect(root.style.getPropertyValue("--atmo-sidebar-scrim")).toBe("");
+    expect(root.style.getPropertyValue("--atmo-accent-gradient")).toBe("");
+    expect(root.style.getPropertyValue("--atmo-list-tint")).toBe("");
+    expect(root.style.getPropertyValue("--atmo-reader-tint")).toBe("");
   });
 
   it("normalizes and clamps untrusted appearance config inputs", () => {

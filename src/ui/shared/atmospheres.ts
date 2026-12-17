@@ -46,6 +46,8 @@ export interface AtmospherePreset {
   fallbackLight: string;
   /** Calm OKLCH hue (0..359) for `accent: "auto"` and `email_paper: "match"`. */
   hue: number;
+  /** Companion OKLCH hue (0..359) for the 2px top accent gradient hairline. */
+  secondaryHue?: number;
   /** Base tone of the artwork so scrims calibrate automatically for light/dark readability. */
   tone: "dark" | "light" | "neutral";
   /** Whether this preset supports procedural CSS styling (`ember-ash`, `pacific-gradient`, `topo-ink`). */
@@ -76,10 +78,11 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     category: "minimal",
     imageUrl: null,
     fallbackDark:
-      "radial-gradient(ellipse 85% 60% at 15% 0%, rgba(164, 176, 196, 0.16), transparent 62%), #0c0d0f",
+      "radial-gradient(ellipse 85% 60% at 15% 0%, rgba(164, 176, 196, 0.22), transparent 62%), linear-gradient(160deg, #171a20 0%, #0c0d0f 100%)",
     fallbackLight:
-      "radial-gradient(ellipse 85% 60% at 15% 0%, rgba(255, 255, 255, 0.9), transparent 62%), #e5e8ed",
+      "radial-gradient(ellipse 85% 60% at 15% 0%, rgba(255, 255, 255, 0.92), transparent 62%), linear-gradient(160deg, #dfe4ec 0%, #cfd6e1 100%)",
     hue: 250,
+    secondaryHue: 230,
     tone: "neutral",
     chroma: 0.015,
     rotatable: false,
@@ -90,10 +93,12 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     subtitle: "Twilight ridges with quiet alpenglow",
     category: "peaks",
     imageUrl: alpineDuskUrl,
-    position: "center 42%",
+    position: "36% 48%",
     fallbackDark: "linear-gradient(160deg, #1b2234 0%, #2d2a38 52%, #141720 100%)",
     fallbackLight: "linear-gradient(160deg, #9aa6be 0%, #c8b6b4 52%, #596070 100%)",
-    hue: 262,
+    hue: 24,
+    secondaryHue: 258,
+    chroma: 0.11,
     tone: "dark",
     rotatable: true,
   },
@@ -103,10 +108,12 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     subtitle: "Limestone peaks in soft morning fog",
     category: "peaks",
     imageUrl: mistyDolomitesUrl,
-    position: "center 48%",
+    position: "50% 48%",
     fallbackDark: "linear-gradient(160deg, #27303a 0%, #3a444f 50%, #1c2229 100%)",
     fallbackLight: "linear-gradient(160deg, #d7e0e8 0%, #e7ecf0 55%, #b8c3cd 100%)",
-    hue: 232,
+    hue: 234,
+    secondaryHue: 212,
+    chroma: 0.09,
     tone: "light",
     rotatable: true,
   },
@@ -116,10 +123,12 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     subtitle: "Still reflection at rose-gold sunrise",
     category: "peaks",
     imageUrl: fujiDawnUrl,
-    position: "center 46%",
+    position: "50% 46%",
     fallbackDark: "linear-gradient(160deg, #232838 0%, #44373c 55%, #191d28 100%)",
     fallbackLight: "linear-gradient(160deg, #cfd6e3 0%, #ead5cc 55%, #9ca7b8 100%)",
-    hue: 28,
+    hue: 20,
+    secondaryHue: 238,
+    chroma: 0.105,
     tone: "light",
     rotatable: true,
   },
@@ -129,10 +138,12 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     subtitle: "Coastal conifers fading into silver mist",
     category: "woodland",
     imageUrl: redwoodFogUrl,
-    position: "center 52%",
+    position: "50% 52%",
     fallbackDark: "linear-gradient(160deg, #202927 0%, #313f3a 55%, #141a18 100%)",
     fallbackLight: "linear-gradient(160deg, #d5dedb 0%, #b5c3bd 55%, #6d7d76 100%)",
-    hue: 158,
+    hue: 162,
+    secondaryHue: 184,
+    chroma: 0.105,
     tone: "neutral",
     rotatable: true,
   },
@@ -142,10 +153,12 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     subtitle: "Overcast Pacific cedar hillside",
     category: "woodland",
     imageUrl: mossFernUrl,
-    position: "center 58%",
+    position: "48% 58%",
     fallbackDark: "linear-gradient(160deg, #21281d 0%, #38422d 55%, #161a13 100%)",
     fallbackLight: "linear-gradient(160deg, #d4dbd0 0%, #9ca688 55%, #5b634b 100%)",
-    hue: 122,
+    hue: 128,
+    secondaryHue: 156,
+    chroma: 0.095,
     tone: "neutral",
     rotatable: true,
   },
@@ -155,10 +168,12 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     subtitle: "Mirror-calm Nordic water at dawn",
     category: "water",
     imageUrl: stillFjordUrl,
-    position: "center 55%",
+    position: "50% 54%",
     fallbackDark: "linear-gradient(160deg, #1b2530 0%, #2c3c4c 55%, #111820 100%)",
     fallbackLight: "linear-gradient(160deg, #cfd8e2 0%, #9cb0c4 55%, #4d6276 100%)",
-    hue: 222,
+    hue: 228,
+    secondaryHue: 198,
+    chroma: 0.105,
     tone: "neutral",
     rotatable: true,
   },
@@ -168,10 +183,12 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     subtitle: "Quiet northern night over snowy hills",
     category: "water",
     imageUrl: auroraDriftUrl,
-    position: "center 40%",
+    position: "56% 42%",
     fallbackDark: "linear-gradient(160deg, #0b141e 0%, #163338 55%, #0c121b 100%)",
     fallbackLight: "linear-gradient(160deg, #3f5866 0%, #5c8a86 55%, #2f4150 100%)",
     hue: 174,
+    secondaryHue: 232,
+    chroma: 0.105,
     tone: "dark",
     rotatable: true,
   },
@@ -181,10 +198,12 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     subtitle: "Sweeping desert sand at golden hour",
     category: "hearth",
     imageUrl: warmDuneUrl,
-    position: "center 56%",
+    position: "52% 56%",
     fallbackDark: "linear-gradient(160deg, #2b211a 0%, #523b2c 55%, #1c1510 100%)",
     fallbackLight: "linear-gradient(160deg, #e7d6c5 0%, #c7a284 55%, #7c5c43 100%)",
-    hue: 48,
+    hue: 44,
+    secondaryHue: 68,
+    chroma: 0.105,
     tone: "neutral",
     rotatable: true,
   },
@@ -195,11 +214,13 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     category: "hearth",
     imageUrl: null,
     fallbackDark:
-      "radial-gradient(ellipse 75% 55% at 18% 82%, rgba(214, 128, 68, 0.24), transparent 62%), radial-gradient(ellipse 65% 55% at 86% 14%, rgba(162, 118, 96, 0.14), transparent 60%), #120f0d",
+      "radial-gradient(ellipse 90% 65% at 22% 84%, rgba(224, 118, 56, 0.52), transparent 64%), radial-gradient(ellipse 75% 60% at 86% 18%, rgba(186, 112, 74, 0.28), transparent 60%), linear-gradient(165deg, #231a15 0%, #16110e 52%, #0e0b09 100%)",
     fallbackLight:
-      "radial-gradient(ellipse 75% 55% at 18% 82%, rgba(224, 168, 122, 0.36), transparent 62%), radial-gradient(ellipse 65% 55% at 86% 14%, rgba(255, 246, 236, 0.85), transparent 60%), #f0e8df",
-    hue: 42,
-    tone: "neutral",
+      "radial-gradient(ellipse 90% 65% at 22% 84%, rgba(220, 128, 68, 0.62), transparent 64%), radial-gradient(ellipse 75% 60% at 86% 18%, rgba(178, 124, 92, 0.36), transparent 60%), linear-gradient(165deg, #3c2b21 0%, #6d4b37 52%, #2a1e18 100%)",
+    hue: 38,
+    secondaryHue: 18,
+    chroma: 0.115,
+    tone: "dark",
     procedural: true,
     rotatable: true,
   },
@@ -210,11 +231,13 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     category: "water",
     imageUrl: null,
     fallbackDark:
-      "radial-gradient(ellipse 80% 60% at 22% 18%, rgba(112, 152, 186, 0.24), transparent 64%), radial-gradient(ellipse 70% 55% at 82% 86%, rgba(88, 128, 146, 0.20), transparent 62%), #0e141b",
+      "radial-gradient(ellipse 90% 65% at 24% 20%, rgba(114, 162, 202, 0.48), transparent 66%), radial-gradient(ellipse 80% 60% at 82% 86%, rgba(84, 140, 158, 0.42), transparent 64%), linear-gradient(165deg, #1b2836 0%, #131d27 52%, #0d141c 100%)",
     fallbackLight:
-      "radial-gradient(ellipse 80% 60% at 22% 18%, rgba(178, 206, 228, 0.55), transparent 64%), radial-gradient(ellipse 70% 55% at 82% 86%, rgba(196, 218, 224, 0.45), transparent 62%), #e4ebf1",
+      "radial-gradient(ellipse 90% 65% at 24% 20%, rgba(132, 178, 212, 0.68), transparent 66%), radial-gradient(ellipse 80% 60% at 82% 86%, rgba(88, 142, 162, 0.52), transparent 64%), linear-gradient(165deg, #2d4254 0%, #4e6b82 52%, #223342 100%)",
     hue: 218,
-    tone: "neutral",
+    secondaryHue: 194,
+    chroma: 0.095,
+    tone: "dark",
     procedural: true,
     rotatable: true,
   },
@@ -224,10 +247,14 @@ export const ATMOSPHERE_PRESETS: readonly AtmospherePreset[] = [
     subtitle: "Minimal elevation contours",
     category: "minimal",
     imageUrl: null,
-    fallbackDark: "linear-gradient(155deg, #13161b 0%, #1a1f26 55%, #0f1216 100%)",
-    fallbackLight: "linear-gradient(155deg, #eef1f5 0%, #e4e8ee 55%, #d9dfe7 100%)",
-    hue: 240,
-    tone: "neutral",
+    fallbackDark:
+      "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' viewBox='0 0 640 640'%3E%3Cg fill='none' stroke='rgba(255,255,255,0.16)' stroke-width='1.2'%3E%3Cpath d='M-40 120 C 120 40, 260 220, 440 140 S 600 40, 700 130'/%3E%3Cpath d='M-40 180 C 130 95, 250 275, 450 190 S 610 95, 700 185'/%3E%3Cpath d='M-40 245 C 140 160, 260 330, 460 245 S 620 155, 700 245'/%3E%3Cpath d='M-40 320 C 110 250, 290 405, 470 315 S 620 230, 700 320'/%3E%3Cpath d='M-40 405 C 120 340, 280 490, 480 395 S 620 315, 700 405'/%3E%3Cpath d='M-40 495 C 140 435, 290 565, 490 480 S 625 405, 700 495'/%3E%3Cellipse cx='190' cy='180' rx='95' ry='52'/%3E%3Cellipse cx='190' cy='180' rx='54' ry='28'/%3E%3Cellipse cx='490' cy='430' rx='112' ry='62'/%3E%3Cellipse cx='490' cy='430' rx='66' ry='34'/%3E%3C/g%3E%3C/svg%3E\"), linear-gradient(155deg, #1a1f27 0%, #232a35 55%, #12161c 100%)",
+    fallbackLight:
+      "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' viewBox='0 0 640 640'%3E%3Cg fill='none' stroke='rgba(255,255,255,0.18)' stroke-width='1.2'%3E%3Cpath d='M-40 120 C 120 40, 260 220, 440 140 S 600 40, 700 130'/%3E%3Cpath d='M-40 180 C 130 95, 250 275, 450 190 S 610 95, 700 185'/%3E%3Cpath d='M-40 245 C 140 160, 260 330, 460 245 S 620 155, 700 245'/%3E%3Cpath d='M-40 320 C 110 250, 290 405, 470 315 S 620 230, 700 320'/%3E%3Cpath d='M-40 405 C 120 340, 280 490, 480 395 S 620 315, 700 405'/%3E%3Cpath d='M-40 495 C 140 435, 290 565, 490 480 S 625 405, 700 495'/%3E%3Cellipse cx='190' cy='180' rx='95' ry='52'/%3E%3Cellipse cx='190' cy='180' rx='54' ry='28'/%3E%3Cellipse cx='490' cy='430' rx='112' ry='62'/%3E%3Cellipse cx='490' cy='430' rx='66' ry='34'/%3E%3C/g%3E%3C/svg%3E\"), linear-gradient(155deg, #323946 0%, #485263 55%, #232933 100%)",
+    hue: 242,
+    secondaryHue: 218,
+    chroma: 0.07,
+    tone: "dark",
     procedural: true,
     rotatable: true,
   },
@@ -819,7 +846,10 @@ export function resolveBackdropRender(
       presetId: CUSTOM_PRESET_ID,
       imageUrl: customDataUrl,
       position: "center",
-      fallback: theme === "dark" ? "#0e1014" : "#e7ebf0",
+      fallback:
+        theme === "dark"
+          ? "linear-gradient(160deg, #171a20 0%, #0e1014 100%)"
+          : "linear-gradient(160deg, #e7ebf0 0%, #d4dbe4 100%)",
       procedural: false,
       solarFilter: solar.filter,
       solarOverlay: solar.overlay,
@@ -907,32 +937,98 @@ export function applyAppearanceToDocument(
 
   if (render.active) {
     const preset = getAtmospherePreset(render.presetId);
-    // Map blur 0..100 -> 0..18px subtle background softening (glass panes also apply backdrop-filter).
-    const bgBlurPx = Math.round((appearance.blur / 100) * 18 * 10) / 10;
-    // Calibrate scrim opacity with a WCAG contrast floor based on theme vs. artwork tone.
+    // Keep full-window backdrop sharp for Framed gutters and Inbox Zero reveals (0..8px max).
+    const bgBlurPx = Math.round((appearance.blur / 100) * 8 * 10) / 10;
     const baseToneBoost =
       theme === "dark" && preset.tone === "light"
-        ? 0.24
+        ? 0.16
         : theme === "light" && preset.tone === "dark"
-          ? 0.22
+          ? 0.12
           : 0;
     const scrimOpacity = Math.min(
-      0.86,
-      Math.max(0.12 + baseToneBoost, (appearance.scrim / 100) * 0.68 + baseToneBoost),
+      0.64,
+      Math.max(0.08 + baseToneBoost, (appearance.scrim / 100) * 0.42 + baseToneBoost),
     );
     const scrimColor =
       theme === "dark"
         ? `rgba(10, 12, 16, ${scrimOpacity.toFixed(3)})`
         : `rgba(244, 246, 250, ${scrimOpacity.toFixed(3)})`;
+
+    // Scenic Sidebar layers: sharp photo + subtle top/bottom vertical dark scrim so white
+    // nav labels stay crisp across every photo in both dark and light modes.
+    const frostDelta =
+      appearance.frost === "crystal" ? -0.10 : appearance.frost === "solid" ? 0.18 : 0;
+    const userDelta = ((appearance.scrim - 45) / 100) * 0.28;
+    const lightPhotoBoost = preset.tone === "light" ? 0.12 : 0;
+    const clampAlpha = (base: number, min: number, max: number) =>
+      Math.min(max, Math.max(min, base + frostDelta + userDelta + lightPhotoBoost)).toFixed(3);
+    const sidebarScrim = `linear-gradient(180deg, rgba(10, 12, 18, ${clampAlpha(0.58, 0.34, 0.88)}) 0%, rgba(10, 12, 18, ${clampAlpha(0.24, 0.10, 0.72)}) 48%, rgba(8, 10, 16, ${clampAlpha(0.76, 0.48, 0.94)}) 100%)`;
+
+    const sceneBg = render.imageUrl
+      ? `url("${render.imageUrl}"), ${render.fallback}`
+      : render.fallback;
+
+    // Subtle hue-matched calm tint for list & reader panes so they harmonize without losing clarity.
+    const sceneHue =
+      render.presetId === CUSTOM_PRESET_ID
+        ? appearance.custom_accent_hue ?? 245
+        : preset.hue;
+    const listTint =
+      theme === "dark"
+        ? oklchToHex(0.195, 0.008, sceneHue)
+        : oklchToHex(0.985, 0.004, sceneHue);
+    const readerTint =
+      theme === "dark"
+        ? oklchToHex(0.215, 0.007, sceneHue)
+        : oklchToHex(0.996, 0.003, sceneHue);
+
+    // 2px signature top gradient hairline pairing chosen accent & companion scene hues.
+    const chosenHc = resolveAccentHue(
+      appearance.accent,
+      render.presetId,
+      appearance.custom_accent_hue,
+    );
+    const accentGradient = chosenHc
+      ? `linear-gradient(90deg, ${oklchToHex(
+          theme === "dark" ? 0.68 : 0.56,
+          Math.min(chosenHc.chroma * 1.15, 0.13),
+          chosenHc.hue,
+        )} 0%, ${oklchToHex(
+          theme === "dark" ? 0.62 : 0.52,
+          Math.min(chosenHc.chroma * 0.9, 0.11),
+          appearance.accent === "auto"
+            ? preset.secondaryHue ?? (chosenHc.hue + 36) % 360
+            : (chosenHc.hue + 32) % 360,
+        )} 58%, transparent 100%)`
+      : "none";
+
     setOrRemoveProp(style, "--atmo-bg-blur", `${bgBlurPx}px`);
     setOrRemoveProp(style, "--atmo-scrim", scrimColor);
     setOrRemoveProp(style, "--atmo-solar-filter", render.solarFilter);
     setOrRemoveProp(style, "--atmo-solar-overlay", render.solarOverlay);
+    setOrRemoveProp(
+      style,
+      "--atmo-solar-overlay-layer",
+      render.solarOverlay === "transparent" ? "none" : render.solarOverlay,
+    );
+    setOrRemoveProp(style, "--atmo-scene-bg", sceneBg);
+    setOrRemoveProp(style, "--atmo-scene-pos", render.position);
+    setOrRemoveProp(style, "--atmo-sidebar-scrim", sidebarScrim);
+    setOrRemoveProp(style, "--atmo-list-tint", listTint);
+    setOrRemoveProp(style, "--atmo-reader-tint", readerTint);
+    setOrRemoveProp(style, "--atmo-accent-gradient", accentGradient);
   } else {
     setOrRemoveProp(style, "--atmo-bg-blur", null);
     setOrRemoveProp(style, "--atmo-scrim", null);
     setOrRemoveProp(style, "--atmo-solar-filter", null);
     setOrRemoveProp(style, "--atmo-solar-overlay", null);
+    setOrRemoveProp(style, "--atmo-solar-overlay-layer", null);
+    setOrRemoveProp(style, "--atmo-scene-bg", null);
+    setOrRemoveProp(style, "--atmo-scene-pos", null);
+    setOrRemoveProp(style, "--atmo-sidebar-scrim", null);
+    setOrRemoveProp(style, "--atmo-list-tint", null);
+    setOrRemoveProp(style, "--atmo-reader-tint", null);
+    setOrRemoveProp(style, "--atmo-accent-gradient", null);
   }
 
   // Accent harmony overrides
