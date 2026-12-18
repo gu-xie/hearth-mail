@@ -1741,7 +1741,6 @@ export function VirtualizedThreadList({
                 data-thread-id={thread.id}
                 data-bundle-child={item.inBundleId || undefined}
                 data-multi-selected={isMultiSelected || undefined}
-                title={acctEmail}
                 onAnimationEnd={(event) => {
                   if (event.animationName === "mail-arrival-glow") {
                     event.currentTarget.classList.remove("mail-arrival");
