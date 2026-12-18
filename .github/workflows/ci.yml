@@ -266,6 +266,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path $nsisCache | Out-Null
           "TAURI_NSIS_CACHE_DIR=$nsisCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Exclude build paths from Windows Defender and resolve NSIS cache path
+        shell: pwsh
+        run: |
+          try {
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:CARGO_HOME) | Where-Object { $_ }
+            if ($paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
+            }
+          } catch {}
+          $nsisCache = Join-Path $env:LOCALAPPDATA "tauri\NSIS"
+          New-Item -ItemType Directory -Force -Path $nsisCache | Out-Null
+          "TAURI_NSIS_CACHE_DIR=$nsisCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -309,6 +322,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:CARGO_HOME) | Where-Object { $_ }
+            if ($paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
+            }
+          } catch {}
+
       - name: Exclude build paths from Windows Defender
         shell: pwsh
         run: |
