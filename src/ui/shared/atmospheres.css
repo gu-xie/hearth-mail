@@ -296,8 +296,24 @@
   border-color: color-mix(in srgb, var(--border-strong) 72%, transparent);
 }
 
+/* Propagate custom/Atmosphere accent tokens past descendant [data-theme] scopes
+   (e.g. .app-shell, .cal-workspace, .hearth-settings-root) which re-declare
+   neutral --accent values in tokens.css so Compose and primary controls match. */
+:root[data-accent-custom="true"] [data-theme="dark"],
+:root[data-accent-custom="true"] [data-theme="light"] {
+  --accent: var(--atmo-accent);
+  --accent-hover: var(--atmo-accent-hover);
+  --accent-text: var(--atmo-accent-text);
+  --accent-soft: var(--atmo-accent-soft);
+  --text-on-accent: var(--atmo-text-on-accent);
+  --focus-color: var(--atmo-accent);
+  accent-color: var(--atmo-accent);
+  --accent-outline: color-mix(in srgb, var(--atmo-accent) 42%, transparent);
+}
+
 /* Keep solid-feeling focus/accent outline synced when custom accent is active */
-:root[data-atmosphere] {
+:root[data-atmosphere],
+:root[data-accent-custom="true"] {
   --focus-color: var(--accent);
   accent-color: var(--accent);
   --accent-outline: color-mix(in srgb, var(--accent) 42%, transparent);

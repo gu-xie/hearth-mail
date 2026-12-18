@@ -196,7 +196,11 @@ describe("atmospheres catalog and helpers", () => {
     expect(root.getAttribute("data-reading-font")).toBe("serif");
     expect(root.getAttribute("data-paper-grain")).toBe("true");
     expect(root.getAttribute("data-focus-desk")).toBe("true");
+    expect(root.getAttribute("data-accent-custom")).toBe("true");
     expect(root.style.getPropertyValue("--accent")).toMatch(/^#[0-9a-f]{6}$/);
+    expect(root.style.getPropertyValue("--atmo-accent")).toBe(
+      root.style.getPropertyValue("--accent"),
+    );
     expect(root.style.getPropertyValue("--email-dark-canvas")).toMatch(/^#[0-9a-f]{6}$/);
     expect(root.style.getPropertyValue("--atmo-scene-bg")).toContain("url(");
     expect(root.style.getPropertyValue("--atmo-sidebar-scrim")).toContain("linear-gradient(");
@@ -228,7 +232,9 @@ describe("atmospheres catalog and helpers", () => {
     expect(root.hasAttribute("data-pane-style")).toBe(false);
     expect(root.hasAttribute("data-email-paper")).toBe(false);
     expect(root.hasAttribute("data-reading-font")).toBe(false);
+    expect(root.hasAttribute("data-accent-custom")).toBe(false);
     expect(root.style.getPropertyValue("--accent")).toBe("");
+    expect(root.style.getPropertyValue("--atmo-accent")).toBe("");
     expect(root.style.getPropertyValue("--email-dark-canvas")).toBe("");
     expect(root.style.getPropertyValue("--atmo-scene-bg")).toBe("");
     expect(root.style.getPropertyValue("--atmo-sidebar-scrim")).toBe("");
