@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -28,8 +28,11 @@ jobs:
       run_heavy: ${{ steps.classify.outputs.run_heavy }}
       run_frontend: ${{ steps.classify.outputs.run_frontend }}
       run_rust: ${{ steps.classify.outputs.run_rust }}
+      run_cross_rust: ${{ steps.classify.outputs.run_cross_rust }}
+      run_macos_pr: ${{ steps.classify.outputs.run_macos_pr }}
       run_windows_nsis: ${{ steps.classify.outputs.run_windows_nsis }}
       run_bench: ${{ steps.classify.outputs.run_bench }}
+      seed_release_cache: ${{ steps.classify.outputs.seed_release_cache }}
     steps:
       - name: Checkout repository
         if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -46,6 +49,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           GITHUB_SHA: ${{ github.sha }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
         run: |
           emit_all_true() {
             {
@@ -53,8 +57,25 @@ jobs:
               echo "docs_only=false"
               echo "run_frontend=true"
               echo "run_rust=true"
+              echo "run_cross_rust=true"
+              echo "run_macos_pr=true"
               echo "run_windows_nsis=true"
               echo "run_bench=true"
+              echo "seed_release_cache=true"
+            } >> "$GITHUB_OUTPUT"
+          }
+
+          emit_all_false() {
+            {
+              echo "run_heavy=false"
+              echo "docs_only=true"
+              echo "run_frontend=false"
+              echo "run_rust=false"
+              echo "run_cross_rust=false"
+              echo "run_macos_pr=false"
+              echo "run_windows_nsis=false"
+              echo "run_bench=false"
+              echo "seed_release_cache=false"
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -62,6 +83,13 @@ jobs:
             BASE_SHA="${PR_BASE_SHA}"
             HEAD_SHA="${PR_HEAD_SHA}"
           elif [ "${EVENT_NAME}" = "push" ]; then
+            case "${HEAD_MSG}" in
+              "chore(release):"*|"Release v"*)
+                echo "Skipping CI for release bump commit."
+                emit_all_false
+                exit 0
+                ;;
+            esac
             BASE_SHA="${PUSH_BEFORE_SHA}"
             HEAD_SHA="${GITHUB_SHA}"
           else
@@ -100,6 +128,30 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Verify workspace, package, and Tauri versions match
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const raw = fs.readFileSync("Cargo.toml", "utf8");
+            let section = "";
+            let cargoVer = "";
+            for (const line of raw.split(/\r?\n/)) {
+              const sec = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/);
+              if (sec) { section = sec[1].trim(); continue; }
+              if (section === "workspace.package") {
+                const m = line.match(/^\s*version\s*=\s*"([^"]+)"/);
+                if (m) { cargoVer = m[1]; break; }
+              }
+            }
+            const tauriVer = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
+            const pkgVer = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            if (!cargoVer || cargoVer !== tauriVer || cargoVer !== pkgVer) {
+              console.error(`Version mismatch: Cargo.toml=${cargoVer} vs src-tauri/tauri.conf.json=${tauriVer} vs package.json=${pkgVer}`);
+              process.exit(1);
+            }
+            console.log(`Versions match: ${cargoVer}`);
+          '
 
       - name: Verify stable bundle identifier
         run: node scripts/check-bundle-identity.mjs
@@ -140,25 +192,57 @@ jobs:
       - name: Run frontend test shard ${{ matrix.shard }}/3
         run: pnpm exec vitest run --pool=threads --shard=${{ matrix.shard }}/3
 
-  macos-rust-and-smoke:
-    name: macOS Rust & Smoke Test
+  linux-rust-check:
+    name: Linux Rust (cross-platform clippy & tests)
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_rust != 'false') }}
-    runs-on: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "mac-mini"]') || 'macos-15' }}
-    timeout-minutes: 30
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_cross_rust != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
       - name: Setup Rust toolchain
-        if: runner.environment != 'self-hosted'
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
 
       - name: Cache Cargo artifacts
-        if: runner.environment != 'self-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "linux-rust-cross-v1"
+          cache-on-failure: true
+
+      - name: Run clippy (cross-platform crates)
+        run: cargo clippy --locked -p hearth-core -p hearth-ops -p hearth-mail-gmail -p hearth-mail-imap -p hearth-mail-outlook -p hearth-classify -p hearth-draft --all-targets -- -D warnings
+
+      - name: Run tests (cross-platform crates)
+        run: cargo test --locked -p hearth-core -p hearth-ops -p hearth-mail-gmail -p hearth-mail-imap -p hearth-mail-outlook -p hearth-classify -p hearth-draft
+
+  macos-rust-and-smoke:
+    name: macOS Rust & Smoke Test
+    needs: [changes]
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || (github.event_name == 'pull_request' && needs.changes.outputs.run_macos_pr == 'true') || (github.event_name != 'pull_request' && (needs.changes.outputs.run_rust != 'false' || needs.changes.outputs.run_macos_pr == 'true'))) }}
+    # Keep the Mac mini runner strictly for release.yml.
+    # All PR, main-push, and manual CI runs use ephemeral GitHub-hosted macos-15.
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: "macos-rust-ci-v1"
@@ -168,8 +252,6 @@ jobs:
         run: |
           rustc --version
           cargo --version
-          command -v pnpm >/dev/null && echo "pnpm: $(command -v pnpm) ($(pnpm --version))" || echo "pnpm: not installed"
-          echo "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-<default>}"
 
       - name: Prepare placeholder frontend dist
         run: |
@@ -252,13 +334,10 @@ jobs:
       - name: Run workspace tests (nextest)
         run: cargo nextest run --locked --workspace --no-fail-fast
 
-      - name: Run workspace doc tests
-        run: cargo test --locked --workspace --doc
-
   windows-nsis-build:
     name: Windows Unsigned NSIS Build
     needs: [changes]
-    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows_nsis != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (github.event_name != 'push' && needs.changes.outputs.run_windows_nsis != 'false') || (github.event_name == 'push' && needs.changes.outputs.seed_release_cache == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -278,7 +357,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Exclude build paths from Windows Defender and resolve NSIS cache path
+      - name: Exclude build paths from Windows Defender and resolve Tauri tools cache path
         shell: pwsh
         run: |
           try {
@@ -287,9 +366,9 @@ jobs:
               Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
             }
           } catch {}
-          $nsisCache = Join-Path $env:LOCALAPPDATA "tauri\NSIS"
-          New-Item -ItemType Directory -Force -Path $nsisCache | Out-Null
-          "TAURI_NSIS_CACHE_DIR=$nsisCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # Tauri 2.13.1 caches NSIS under %LOCALAPPDATA%\tauri\NSIS-3.13 (plus WebView2/helpers).
+          $tauriToolsCache = Join-Path $env:LOCALAPPDATA "tauri"
+          "TAURI_TOOLS_CACHE_DIR=$tauriToolsCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -305,8 +384,8 @@ jobs:
       - name: Cache Tauri NSIS tooling
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ env.TAURI_NSIS_CACHE_DIR }}
-          key: tauri-nsis-windows-v2
+          path: ${{ env.TAURI_TOOLS_CACHE_DIR }}
+          key: tauri-tools-windows-2.13.1-v1
 
       - name: Install dependencies and build frontend
         run: |

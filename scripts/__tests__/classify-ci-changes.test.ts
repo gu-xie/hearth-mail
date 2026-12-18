@@ -272,6 +272,57 @@ describe("classify-ci-changes", () => {
       expect(result.runBench).toBe(false);
     });
 
+    it("gates cross-platform Linux Rust and PR macOS runs appropriately", () => {
+      const crateOnly = classifyChangedFiles(["crates/core/src/db.rs"]);
+      expect(crateOnly.runCrossRust).toBe(true);
+      expect(crateOnly.runMacosPr).toBe(false);
+
+      const tauriOnly = classifyChangedFiles(["src-tauri/src/lib.rs"]);
+      expect(tauriOnly.runCrossRust).toBe(false);
+      expect(tauriOnly.runMacosPr).toBe(true);
+
+      const releaseWorkflow = classifyChangedFiles([".github/workflows/release.yml"]);
+      expect(releaseWorkflow.runCrossRust).toBe(false);
+      expect(releaseWorkflow.runMacosPr).toBe(true);
+
+      for (const file of [
+        "Cargo.toml",
+        "Cargo.lock",
+        ".github/workflows/ci.yml",
+        "scripts/classify-ci-changes.mjs",
+      ]) {
+        const res = classifyChangedFiles([file]);
+        expect(res.runCrossRust, file).toBe(true);
+        expect(res.runMacosPr, file).toBe(true);
+      }
+
+      const frontendOnly = classifyChangedFiles(["src/App.tsx"]);
+      expect(frontendOnly.runCrossRust).toBe(false);
+      expect(frontendOnly.runMacosPr).toBe(false);
+    });
+
+    it("seeds the Windows release cache only when Cargo manifests, lockfile, or CI workflow/classifier change", () => {
+      for (const file of [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/core/Cargo.toml",
+        "src-tauri/Cargo.toml",
+        ".github/workflows/ci.yml",
+        "scripts/classify-ci-changes.mjs",
+      ]) {
+        expect(classifyChangedFiles([file]).seedReleaseCache, file).toBe(true);
+      }
+      for (const file of [
+        "README.md",
+        "src/App.tsx",
+        "crates/core/src/db.rs",
+        "src-tauri/src/lib.rs",
+        ".github/workflows/release.yml",
+      ]) {
+        expect(classifyChangedFiles([file]).seedReleaseCache, file).toBe(false);
+      }
+    });
+
     it("runs every job when workspace Cargo manifests, classifier, or ci.yml change", () => {
       for (const file of [
         "Cargo.toml",
@@ -399,7 +450,7 @@ describe("classify-ci-changes", () => {
       expect(rsResult.triggeringFiles).toEqual(["crates/core/src/helper.rs"]);
     });
 
-    it("writes all six classification outputs via CLI --github-output and handles all-zero base SHAs", () => {
+    it("writes all classification outputs via CLI --github-output and handles all-zero base SHAs", () => {
       const dir = createTempRepo();
       const base = writeAndCommit(dir, { "README.md": "v1\n" }, "initial");
       execFileSync("git", ["checkout", "-b", "docs-cli"], { cwd: dir });
@@ -421,8 +472,11 @@ describe("classify-ci-changes", () => {
           "docs_only=true",
           "run_frontend=false",
           "run_rust=false",
+          "run_cross_rust=false",
+          "run_macos_pr=false",
           "run_windows_nsis=false",
           "run_bench=false",
+          "seed_release_cache=false",
         ].join("\n") + "\n"
       );
 
@@ -449,8 +503,11 @@ describe("classify-ci-changes", () => {
           "docs_only=false",
           "run_frontend=true",
           "run_rust=true",
+          "run_cross_rust=true",
+          "run_macos_pr=true",
           "run_windows_nsis=true",
           "run_bench=true",
+          "seed_release_cache=true",
         ].join("\n") + "\n"
       );
     });

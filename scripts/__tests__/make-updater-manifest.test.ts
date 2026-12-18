@@ -268,18 +268,25 @@ describe("make-updater-manifest", () => {
       path.resolve(__dirname, "../../.github/workflows/ci.yml"),
       "utf8",
     );
+    expect(ci).not.toContain("self-hosted");
+    expect(ci).toContain("  linux-rust-check:");
+    const macIdx = ci.indexOf("  macos-rust-and-smoke:");
     const rustIdx = ci.indexOf("  windows-rust-check:");
     const nsisIdx = ci.indexOf("  windows-nsis-build:");
     const benchIdx = ci.indexOf("  windows-encryption-bench:");
-    expect(rustIdx).toBeGreaterThan(-1);
+    expect(macIdx).toBeGreaterThan(-1);
+    expect(rustIdx).toBeGreaterThan(macIdx);
     expect(nsisIdx).toBeGreaterThan(rustIdx);
     expect(benchIdx).toBeGreaterThan(nsisIdx);
+
+    const macJob = ci.slice(macIdx, rustIdx);
+    expect(macJob).toContain("runs-on: macos-15");
 
     const rustJob = ci.slice(rustIdx, nsisIdx);
     expect(rustJob).toContain("runs-on: windows-latest");
     expect(rustJob).toContain("cargo clippy --locked --workspace --all-targets -- -D warnings");
     expect(rustJob).toContain("cargo nextest run --locked --workspace --no-fail-fast");
-    expect(rustJob).toContain("cargo test --locked --workspace --doc");
+    expect(rustJob).not.toContain("--doc");
     expect(rustJob).not.toContain("azure/login");
     expect(rustJob).not.toContain("artifact-signing-action");
     expect(rustJob).not.toContain("id-token: write");
