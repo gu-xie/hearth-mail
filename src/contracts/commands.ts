@@ -36,6 +36,8 @@ import type {
   DraftSyncState,
   EnqueueOpRequest,
   ExportedSettingsProfile,
+  FetchAiProviderModelsRequest,
+  FetchAiProviderModelsResult,
   FetchedThread,
   ForgottenContact,
   GmailOAuthClientStatus,
@@ -220,6 +222,7 @@ export const HEARTH_COMMANDS = {
   OPEN_EMAIL_LINK: "open_email_link",
   UNSUBSCRIBE_THREAD: "unsubscribe_thread",
   DISCOVER_AI_SERVERS: "discover_ai_servers",
+  FETCH_AI_PROVIDER_MODELS: "fetch_ai_provider_models",
   GET_CONNECTIONS_HEALTH: "get_connections_health",
   LIST_SENDER_RULES: "list_sender_rules",
   UPSERT_SENDER_RULE: "upsert_sender_rule",
@@ -596,6 +599,15 @@ export const hearthApi = {
    */
   discoverAiServers: (host?: string | null): Promise<AiDiscoveryResult> =>
     invoke(HEARTH_COMMANDS.DISCOVER_AI_SERVERS, { host: host?.trim() || null }),
+
+  /**
+   * Validates an AI provider connection (using an inline or stored API key) and fetches its
+   * available model list. Respects local-only mode and logs the request without storing the key.
+   */
+  fetchAiProviderModels: (
+    req: FetchAiProviderModelsRequest,
+  ): Promise<FetchAiProviderModelsResult> =>
+    invoke(HEARTH_COMMANDS.FETCH_AI_PROVIDER_MODELS, { req }),
 
   /** Offline snapshot of account tokens, sync freshness, the OAuth client and AI endpoints. */
   getConnectionsHealth: (): Promise<ConnectionsHealth> =>

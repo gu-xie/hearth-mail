@@ -10,7 +10,7 @@ use reqwest::Client;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::http::{execute_logged_request, join_endpoint_url};
+use crate::http::{execute_logged_request_with_headers, join_endpoint_url};
 use crate::network_log::NetworkLogSink;
 
 #[derive(Debug, Serialize)]
@@ -125,14 +125,36 @@ pub(crate) async fn check_remote_health(
     health_path: &str,
     bearer_token: Option<&str>,
 ) -> Result<ProviderHealth> {
+    check_remote_health_with_headers(
+        client,
+        sink,
+        provider_id,
+        base_url,
+        health_path,
+        bearer_token,
+        &[],
+    )
+    .await
+}
+
+pub(crate) async fn check_remote_health_with_headers(
+    client: &Client,
+    sink: &Arc<dyn NetworkLogSink>,
+    provider_id: &str,
+    base_url: &str,
+    health_path: &str,
+    bearer_token: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> Result<ProviderHealth> {
     let url = join_endpoint_url(base_url, health_path)?;
-    match execute_logged_request(
+    match execute_logged_request_with_headers(
         client,
         sink,
         provider_id,
         reqwest::Method::GET,
         &url,
         bearer_token,
+        extra_headers,
         None,
     )
     .await

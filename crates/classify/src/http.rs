@@ -62,6 +62,8 @@ pub(crate) fn join_endpoint_url(base_url: &str, target_path: &str) -> Result<Url
         format!("{root}{normalized_target}")
     } else if base_path.ends_with("/v1") && normalized_target.starts_with("/v1/") {
         format!("{base_path}{}", &normalized_target[3..])
+    } else if base_path.ends_with("/v1beta") && normalized_target.starts_with("/v1beta/") {
+        format!("{base_path}{}", &normalized_target[7..])
     } else {
         format!("{base_path}{normalized_target}")
     };
@@ -73,6 +75,8 @@ pub(crate) fn join_endpoint_url(base_url: &str, target_path: &str) -> Result<Url
 fn is_decide_endpoint_path(path: &str) -> bool {
     path.ends_with("/v1/decide")
         || path.ends_with("/v1/systemone")
+        || path.ends_with("/v1/decisions")
+        || path.ends_with("/v1beta/decisions")
         || path.ends_with("/v1/chat/completions")
         || path.ends_with("/v1/completions")
         || path.ends_with("/api/chat")
@@ -83,6 +87,8 @@ fn strip_known_inference_suffix(path: &str) -> &str {
     for suffix in [
         "/v1/decide",
         "/v1/systemone",
+        "/v1/decisions",
+        "/v1beta/decisions",
         "/v1/chat/completions",
         "/v1/completions",
         "/api/chat",
@@ -222,6 +228,30 @@ pub(crate) async fn execute_logged_request(
     bearer_token: Option<&str>,
     json_body: Option<Vec<u8>>,
 ) -> Result<HttpResponse> {
+    execute_logged_request_with_headers(
+        client,
+        sink,
+        provider_id,
+        method,
+        url,
+        bearer_token,
+        &[],
+        json_body,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_logged_request_with_headers(
+    client: &Client,
+    sink: &Arc<dyn NetworkLogSink>,
+    provider_id: &str,
+    method: reqwest::Method,
+    url: &Url,
+    bearer_token: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    json_body: Option<Vec<u8>>,
+) -> Result<HttpResponse> {
     let ctx = current_call_context();
     let bytes_sent = json_body.as_ref().map(|b| b.len() as u64).unwrap_or(0);
     let mut pending = PendingNetworkLog::new(
@@ -239,6 +269,9 @@ pub(crate) async fn execute_logged_request(
     }
     if let Some(token) = bearer_token {
         req = req.bearer_auth(token);
+    }
+    for (name, value) in extra_headers {
+        req = req.header(*name, *value);
     }
     if let Some(body) = json_body {
         req = req

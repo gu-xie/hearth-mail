@@ -258,12 +258,15 @@ impl OpenAiCompatibleDraftProvider {
         builder: reqwest::ClientBuilder,
     ) -> Result<Self> {
         let provider_id = provider_id.into();
-        if profile.kind != DraftProfileKind::OpenaiCompatible {
+        if !matches!(
+            profile.kind,
+            DraftProfileKind::OpenaiCompatible | DraftProfileKind::Openai | DraftProfileKind::Gemini
+        ) {
             return Err(HearthError::Config(format!(
-                "drafting profile '{provider_id}' is not openai_compatible"
+                "drafting profile '{provider_id}' is not an OpenAI-compatible provider"
             )));
         }
-        let base_url = profile.base_url.as_deref().ok_or_else(|| {
+        let base_url = hearth_core::draft_profile_effective_url(profile)?.ok_or_else(|| {
             HearthError::Config(format!(
                 "drafting profile '{provider_id}' requires base_url"
             ))
@@ -1224,7 +1227,7 @@ fn trim_thread_context(raw: &str, max_chars: usize) -> String {
     format!("{clean_slice}…")
 }
 
-fn normalize_base_url(raw: &str) -> Result<String> {
+pub(crate) fn normalize_base_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_end_matches('/');
     let parsed = Url::parse(trimmed)
         .map_err(|e| HearthError::InvalidUrl(format!("invalid endpoint URL '{raw}': {e}")))?;
@@ -1481,7 +1484,7 @@ fn response_exhausted_reasoning_budget(parsed: &ChatCompletionsResponse) -> bool
     has_reasoning_field || has_unclosed_think || truncated_by_length
 }
 
-fn extract_safe_openai_error_detail(resp_bytes: &[u8]) -> Option<String> {
+pub(crate) fn extract_safe_openai_error_detail(resp_bytes: &[u8]) -> Option<String> {
     let parsed: OpenAiErrorEnvelope = serde_json::from_slice(resp_bytes).ok()?;
     let raw = parsed.error?.message?;
     let collapsed = raw
@@ -1521,18 +1524,12 @@ fn truncate_continuation_at_paragraph_break(text: &str, typed_prefix: &str) -> S
     candidate.trim_end().to_string()
 }
 
-fn extract_draft_text(
-    parsed: &ChatCompletionsResponse,
+pub(crate) fn clean_raw_draft_text(
+    raw: &str,
     kind: DraftSuggestionKind,
     typed_prefix: &str,
     truncate_at_paragraph_break: bool,
 ) -> Option<String> {
-    let choice = parsed.choices.first()?;
-    let raw = choice
-        .message
-        .as_ref()
-        .and_then(|m| m.content.as_deref())
-        .or(choice.text.as_deref())?;
     let without_think = strip_leading_think_blocks(raw)?;
     let mut cleaned = match kind {
         DraftSuggestionKind::ContinuationGhost => {
@@ -1552,7 +1549,22 @@ fn extract_draft_text(
     }
 }
 
-fn summarize_reqwest_error(err: &reqwest::Error) -> String {
+fn extract_draft_text(
+    parsed: &ChatCompletionsResponse,
+    kind: DraftSuggestionKind,
+    typed_prefix: &str,
+    truncate_at_paragraph_break: bool,
+) -> Option<String> {
+    let choice = parsed.choices.first()?;
+    let raw = choice
+        .message
+        .as_ref()
+        .and_then(|m| m.content.as_deref())
+        .or(choice.text.as_deref())?;
+    clean_raw_draft_text(raw, kind, typed_prefix, truncate_at_paragraph_break)
+}
+
+pub(crate) fn summarize_reqwest_error(err: &reqwest::Error) -> String {
     if err.is_timeout() {
         "request timed out".to_string()
     } else if err.is_connect() {

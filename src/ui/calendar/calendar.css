@@ -2048,3 +2048,60 @@
   flex-direction: column;
   gap: var(--space-1);
 }
+
+/* Editable event location & description with AI ghost autocomplete */
+.cal-insp-location-input {
+  flex: 1;
+  min-width: 0;
+  border: var(--hairline) solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  padding: var(--space-0-5) var(--space-1);
+  border-radius: var(--radius-sm);
+}
+
+.cal-insp-location-input:hover:not(:disabled) {
+  background: var(--bg-surface);
+}
+
+.cal-insp-location-input:focus {
+  outline: none;
+  background: var(--bg-input);
+  border-color: var(--border-strong);
+}
+
+.cal-desc-wrap {
+  position: relative;
+}
+
+.cal-insp-desc-textarea {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+  line-height: var(--leading-normal);
+}
+
+.cal-desc-ghost-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  padding: var(--space-2);
+  border: var(--hairline) solid transparent;
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--text-muted);
+}
+
+.cal-desc-ghost-prefix {
+  visibility: hidden;
+}
+
+.cal-desc-ghost-suffix {
+  opacity: 0.55;
+}

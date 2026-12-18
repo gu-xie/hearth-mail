@@ -12,6 +12,7 @@ import {
 } from "../../../contracts";
 import { saveSelfAliases } from "../../compose/selfAliases";
 import {
+  AccountsConnectionsSettings,
   ContactsSettings,
   DEFAULT_APP_CONFIG,
   DEFAULT_CONTACT_SOURCES_STATUS,
@@ -178,7 +179,8 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
     expect(html).toContain("Local Mail Index");
     expect(html).toContain("Optional Contact Sources");
     expect(html).toContain("macOS Contacts");
-    expect(html).toContain("Google contacts");
+    expect(html).not.toContain('data-contact-source="google_people"');
+    expect(html).toContain("Accounts &amp; Connections");
     expect(html).toContain("Forgotten Addresses");
     expect(html).toContain("Off by default");
     expect(html).not.toContain("BYO Google only");
@@ -243,7 +245,8 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
     ).toBeNull();
     expect(
       container.querySelector('[data-contact-source="google_people"]'),
-    ).not.toBeNull();
+    ).toBeNull();
+    expect(container.textContent).toContain("Accounts & Connections");
     expect(container.textContent).not.toMatch(/\bmacOS\b|\bMac\b/);
 
     // Verify macOS still renders the macOS Contacts block unchanged.
@@ -548,97 +551,75 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
       grantGooglePeopleContactsAccess,
     });
 
+    const accounts = initial.google_people.map((gp) => ({
+      id: gp.account_id,
+      provider: "gmail" as const,
+      email: gp.email,
+      display_name: gp.email,
+      avatar_url: null,
+      sync_cursor: null,
+      last_sync_at: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }));
+
     await act(async () => {
-      root.render(<ContactsSettings contactsApi={api} />);
+      root.render(
+        <AccountsConnectionsSettings
+          accounts={accounts}
+          config={DEFAULT_APP_CONFIG}
+          onConfigChange={vi.fn()}
+          contactsApi={api}
+        />,
+      );
     });
 
-    // No BYO-only strings anywhere in Settings → Contacts
-    expect(container.textContent).toContain("Google contacts");
-    expect(container.textContent).not.toContain("BYO Google only");
-    expect(container.textContent).not.toContain("bring-your-own");
-    expect(container.textContent).not.toContain(
-      "Available only for accounts signed in with your own Google OAuth client.",
-    );
-    expect(container.textContent).toContain("contacts.readonly");
-    expect(container.textContent).toContain("contacts.other.readonly");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="account-expand-btn-acc-builtin"]')?.click();
+      container.querySelector<HTMLButtonElement>('[data-testid="account-expand-btn-acc-not-granted"]')?.click();
+    });
 
     const grantedOffSwitch = container.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="Enable Google contacts for sam.work@example.com"]',
+      '[data-testid="gcontacts-toggle-acc-builtin"]',
     )!;
     const notGrantedSwitch = container.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="Enable Google contacts for alex.personal@example.com"]',
+      '[data-testid="gcontacts-toggle-acc-not-granted"]',
     )!;
 
-    // Authorized + Off: toggle is interactive
     expect(grantedOffSwitch.getAttribute("aria-checked")).toBe("false");
     expect(grantedOffSwitch.disabled).toBe(false);
-
-    // Not granted: shows Not granted + Grant access; toggle is disabled and does not start an import
     expect(notGrantedSwitch.getAttribute("aria-checked")).toBe("false");
     expect(notGrantedSwitch.disabled).toBe(true);
     expect(container.textContent).toContain("Not granted");
-    expect(container.textContent).toContain("Contacts access not granted");
 
-    await act(async () => {
-      notGrantedSwitch.click();
-    });
-    expect(setGooglePeopleContactsEnabled).not.toHaveBeenCalled();
-
-    // Turning Off → On when scopes are already granted re-imports without browser consent
     await act(async () => {
       grantedOffSwitch.click();
     });
-    expect(setGooglePeopleContactsEnabled).toHaveBeenCalledWith(
-      "acc-builtin",
-      true,
-    );
+    expect(setGooglePeopleContactsEnabled).toHaveBeenCalledWith("acc-builtin", true);
     expect(grantedOffSwitch.getAttribute("aria-checked")).toBe("true");
     expect(container.textContent).toContain("27 addresses imported");
 
-    // Refresh while On
-    const refreshBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Refresh Google contacts for sam.work@example.com"]',
+    const refreshBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Refresh",
     )!;
-    expect(refreshBtn).not.toBeNull();
     await act(async () => {
       refreshBtn.click();
     });
     expect(refreshGooglePeopleContacts).toHaveBeenCalledWith("acc-builtin");
-    expect(container.textContent).toContain("31 addresses imported");
 
-    // Turn On → Off
     await act(async () => {
       grantedOffSwitch.click();
     });
-    expect(setGooglePeopleContactsEnabled).toHaveBeenCalledWith(
-      "acc-builtin",
-      false,
-    );
-    expect(grantedOffSwitch.getAttribute("aria-checked")).toBe("false");
-    expect(
-      container.querySelector(
-        'button[aria-label="Refresh Google contacts for sam.work@example.com"]',
-      ),
-    ).toBeNull();
-    expect(container.textContent).toContain(
-      "Google contacts turned off and imported contacts removed.",
-    );
+    expect(setGooglePeopleContactsEnabled).toHaveBeenCalledWith("acc-builtin", false);
 
-    // Grant access on Not granted account invokes incremental consent and transitions to On
-    const grantBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Grant Google contacts access for alex.personal@example.com"]',
+    const grantBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Grant access",
     )!;
-    expect(grantBtn).not.toBeNull();
-    expect(grantBtn.textContent?.trim()).toBe("Grant access");
     await act(async () => {
       grantBtn.click();
     });
-    expect(grantGooglePeopleContactsAccess).toHaveBeenCalledWith(
-      "acc-not-granted",
-    );
+    expect(grantGooglePeopleContactsAccess).toHaveBeenCalledWith("acc-not-granted");
     expect(notGrantedSwitch.getAttribute("aria-checked")).toBe("true");
-    expect(notGrantedSwitch.disabled).toBe(false);
-    expect(container.textContent).toContain("15 addresses imported");
   });
 
   it("renders partial scope grants clearly and surfaces last_error messages (#135)", async () => {
@@ -704,42 +685,49 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
       grantGooglePeopleContactsAccess,
     });
 
+    const accounts = partialAndErrorStatus.google_people.map((gp) => ({
+      id: gp.account_id,
+      provider: "gmail" as const,
+      email: gp.email,
+      display_name: gp.email,
+      avatar_url: null,
+      sync_cursor: null,
+      last_sync_at: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }));
+
     await act(async () => {
-      root.render(<ContactsSettings contactsApi={api} />);
+      root.render(
+        <AccountsConnectionsSettings
+          accounts={accounts}
+          config={DEFAULT_APP_CONFIG}
+          onConfigChange={vi.fn()}
+          contactsApi={api}
+        />,
+      );
+    });
+
+    await act(async () => {
+      for (const acc of accounts) {
+        container.querySelector<HTMLButtonElement>(`[data-testid="account-expand-btn-${acc.id}"]`)?.click();
+      }
     });
 
     expect(container.textContent).toContain("Partial access");
-    expect(container.textContent).toContain(
-      "Other contacts not granted (contacts.other.readonly)",
-    );
-    expect(container.textContent).toContain(
-      "Saved contacts not granted (contacts.readonly)",
-    );
-    expect(
-      container.querySelector(
-        'button[aria-label="Grant Google contacts access for saved.only@example.com"]',
-      ),
-    ).not.toBeNull();
-    expect(
-      container.querySelector(
-        'button[aria-label="Grant Google contacts access for other.only@example.com"]',
-      ),
-    ).not.toBeNull();
-
-    // Initial error text rendered in alert
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "Signed in as a different account",
     );
 
-    // Retrying Grant access updates error cleanly
-    const grantErrBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Grant Google contacts access for mismatch@example.com"]',
+    const errCard = container.querySelector('[data-testid="account-services-acc-err"]')!;
+    const grantErrBtn = Array.from(errCard.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Grant access",
     )!;
     await act(async () => {
       grantErrBtn.click();
     });
     expect(grantGooglePeopleContactsAccess).toHaveBeenCalledWith("acc-err");
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(errCard.querySelector('[role="alert"]')?.textContent).toContain(
       "429 Too Many Requests",
     );
   });

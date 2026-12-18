@@ -312,12 +312,15 @@ impl ClassifierRouter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
-                .or_else(|| {
-                    if profile.kind == ClassifierProfileKind::Jev {
-                        Some(DEFAULT_JEV_KEYCHAIN_ITEM.to_string())
-                    } else {
-                        None
+                .or_else(|| match profile.kind {
+                    ClassifierProfileKind::Jev => Some(DEFAULT_JEV_KEYCHAIN_ITEM.to_string()),
+                    ClassifierProfileKind::GeminiDecision => {
+                        Some(crate::providers::DEFAULT_GEMINI_KEYCHAIN_ITEM.to_string())
                     }
+                    ClassifierProfileKind::OpenaiDecision => {
+                        Some(crate::providers::DEFAULT_OPENAI_KEYCHAIN_ITEM.to_string())
+                    }
+                    _ => None,
                 });
             profiles.insert(
                 profile_id.clone(),
@@ -1332,7 +1335,10 @@ impl ClassifierRouter {
                     sample_response: None,
                 });
             }
-            ClassifierProfileKind::Jev | ClassifierProfileKind::JevCompatible => {}
+            ClassifierProfileKind::Jev
+            | ClassifierProfileKind::JevCompatible
+            | ClassifierProfileKind::GeminiDecision
+            | ClassifierProfileKind::OpenaiDecision => {}
         }
 
         let timeout = Duration::from_millis(self.config.classifier.timeout_ms.max(1));

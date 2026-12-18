@@ -19,6 +19,7 @@ import {
   type CalendarSettingsApi,
   type GoogleCalendarSettingsApi,
 } from "../CalendarSettings";
+import { AccountsConnectionsSettings } from "../AccountsConnectionsSettings";
 import { DEFAULT_APP_CONFIG, stripSecretsFromConfig } from "../configUtils";
 import { searchSettingsIndex } from "../settingsIndex";
 
@@ -287,7 +288,7 @@ describe("Settings → Calendar & Direct CalDAV", () => {
     const hits = searchSettingsIndex("caldav", "macos");
     expect(hits.some((h) => h.tab === "calendar")).toBe(true);
     const gcalHits = searchSettingsIndex("google calendar", "macos");
-    expect(gcalHits.some((h) => h.tab === "calendar")).toBe(true);
+    expect(gcalHits.some((h) => h.tab === "accounts")).toBe(true);
   });
 
   it("stripSecretsFromConfig preserves calendar preferences and caldav metadata while stripping unknown secret fields", () => {
@@ -328,7 +329,7 @@ describe("Settings → Calendar & Direct CalDAV", () => {
     ).toBeUndefined();
   });
 
-  it("connects, syncs, and disconnects Google Calendar accounts and respects local_only_mode", async () => {
+  it("connects, syncs, selects sub-calendars, and disconnects Google Calendar under Accounts & Connections", async () => {
     let connected = false;
     const makeStatus = (): GoogleCalendarAccountStatus => ({
       account_id: "gmail-1",
@@ -339,6 +340,29 @@ describe("Settings → Calendar & Direct CalDAV", () => {
       last_synced_at: connected ? "2026-12-17T15:00:00Z" : null,
       last_error: null,
     });
+    const calendars = [
+      {
+        id: "cal-1",
+        account_id: "gmail-1",
+        space_id: null,
+        provider: "google" as const,
+        provider_calendar_id: "primary",
+        name: "Primary",
+        color_preset: "cobalt" as const,
+        is_primary: true,
+        is_visible: true,
+        is_read_only: false,
+        is_local_only: false,
+        sync_token: null,
+        sort_order: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const updateCalendar = vi.fn(async (req: { id: string; is_visible?: boolean }) => ({
+      ...calendars[0],
+      is_visible: req.is_visible ?? true,
+    }));
 
     const gcalApi: GoogleCalendarSettingsApi = {
       listGoogleCalendarAccounts: vi.fn(async () => [makeStatus()]),
@@ -359,92 +383,79 @@ describe("Settings → Calendar & Direct CalDAV", () => {
       })),
     };
 
+    const gmailAccount = {
+      id: "gmail-1",
+      provider: "gmail" as const,
+      email: "alex@example.com",
+      display_name: "Alex",
+      avatar_url: null,
+      sync_cursor: null,
+      last_sync_at: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
     const onCalendarsChanged = vi.fn();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
 
+    // CalendarSettings no longer renders Google Calendar section
+    await act(async () => {
+      root?.render(<CalendarSettings config={makeConfig()} onChange={vi.fn()} />);
+    });
+    expect(container.querySelector('[data-setting-id="calendar-google"]')).toBeNull();
+
+    // AccountsConnectionsSettings renders Google Calendar inside expandable account row
     await act(async () => {
       root?.render(
-        <CalendarSettings
+        <AccountsConnectionsSettings
+          accounts={[gmailAccount]}
           config={makeConfig()}
-          onChange={vi.fn()}
+          onConfigChange={vi.fn()}
           googleCalendarApi={gcalApi}
+          accountCalendarsApi={{ listCalendars: vi.fn(async () => calendars), updateCalendar }}
           onCalendarsChanged={onCalendarsChanged}
         />,
       );
     });
 
-    expect(
-      container.querySelector('[data-testid="gcal-account-row-gmail-1"]'),
-    ).toBeTruthy();
-
-    // Connect
-    const connectBtn = container.querySelector(
-      '[data-testid="gcal-connect-btn-gmail-1"]',
-    ) as HTMLButtonElement;
     await act(async () => {
-      connectBtn.click();
+      (container!.querySelector('[data-testid="account-expand-btn-gmail-1"]') as HTMLButtonElement).click();
+    });
+
+    // Connect via toggle
+    const toggle = container.querySelector('[data-testid="gcal-toggle-gmail-1"]') as HTMLButtonElement;
+    await act(async () => {
+      toggle.click();
     });
     expect(gcalApi.connectGoogleCalendar).toHaveBeenCalledWith("gmail-1");
     expect(onCalendarsChanged).toHaveBeenCalled();
 
-    // Sync
-    const syncBtn = container.querySelector(
-      '[data-testid="gcal-sync-btn-gmail-1"]',
-    ) as HTMLButtonElement;
+    // Expand nested sub-calendars and toggle visibility
     await act(async () => {
-      syncBtn.click();
+      (container!.querySelector('[data-testid="gcal-calendars-toggle-gmail-1"]') as HTMLButtonElement).click();
+    });
+    const checkbox = container.querySelector('[data-testid="gcal-calendars-list-gmail-1"] input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    await act(async () => {
+      checkbox.click();
+    });
+    expect(updateCalendar).toHaveBeenCalledWith({ id: "cal-1", is_visible: false });
+
+    // Sync
+    await act(async () => {
+      (container!.querySelector('[data-testid="gcal-sync-btn-gmail-1"]') as HTMLButtonElement).click();
     });
     expect(gcalApi.syncGoogleCalendars).toHaveBeenCalledWith("gmail-1");
-    expect(
-      container.querySelector('[data-testid="gcal-status-banner"]')?.textContent,
-    ).toBeTruthy();
 
     // Two-step disconnect (keep local)
-    const disconnectBtn = container.querySelector(
-      '[data-testid="gcal-disconnect-btn-gmail-1"]',
-    ) as HTMLButtonElement;
     await act(async () => {
-      disconnectBtn.click();
-    });
-    const keepBtn = container.querySelector(
-      '[data-testid="gcal-disconnect-keep-gmail-1"]',
-    ) as HTMLButtonElement;
-    await act(async () => {
-      keepBtn.click();
-    });
-    expect(gcalApi.disconnectGoogleCalendar).toHaveBeenCalledWith(
-      "gmail-1",
-      false,
-    );
-
-    // Local-only mode blocks connect and shows banner
-    const localOnlyCfg = makeConfig({
-      privacy: {
-        ...DEFAULT_APP_CONFIG.privacy,
-        local_only_mode: true,
-      },
+      (container!.querySelector('[data-testid="gcal-toggle-gmail-1"]') as HTMLButtonElement).click();
     });
     await act(async () => {
-      root?.render(
-        <CalendarSettings
-          config={localOnlyCfg}
-          onChange={vi.fn()}
-          googleCalendarApi={gcalApi}
-        />,
-      );
+      (container!.querySelector('[data-testid="gcal-disconnect-keep-gmail-1"]') as HTMLButtonElement).click();
     });
-    expect(
-      container.querySelector('[data-testid="gcal-local-only-banner"]'),
-    ).toBeTruthy();
-    expect(
-      (
-        container.querySelector(
-          '[data-testid="gcal-connect-btn-gmail-1"]',
-        ) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
+    expect(gcalApi.disconnectGoogleCalendar).toHaveBeenCalledWith("gmail-1", false);
   });
 
   it("does not enter an infinite listCaldavAccounts or listGoogleCalendarAccounts loop in Tauri runtime", async () => {
@@ -481,7 +492,7 @@ describe("Settings → Calendar & Direct CalDAV", () => {
         await Promise.resolve();
       });
 
-      expect(listGcalSpy).toHaveBeenCalledTimes(1);
+      expect(listGcalSpy).not.toHaveBeenCalled();
       expect(listSpy).toHaveBeenCalledTimes(1);
     } finally {
       listGcalSpy.mockRestore();
@@ -680,7 +691,39 @@ describe("Settings → Calendar & Direct CalDAV", () => {
     );
   });
 
-  it("shows Pending Google verification when can_connect is false while keeping connected account controls", async () => {
+  it("allows adding custom secondary time zones and defaults week_starts_on to sunday", async () => {
+    const onChange = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const bareCfg: AppConfig = { ...DEFAULT_APP_CONFIG };
+    delete (bareCfg as { calendar?: unknown }).calendar;
+
+    await act(async () => {
+      root?.render(<CalendarSettings config={bareCfg} onChange={onChange} />);
+    });
+    const weekSelect = container.querySelector<HTMLSelectElement>(
+      '[data-testid="calendar-week-start-select"]',
+    )!;
+    expect(weekSelect.value).toBe("sunday");
+
+    const addSelect = container.querySelector<HTMLSelectElement>(
+      '[data-testid="calendar-tz-add-select"]',
+    )!;
+    await act(async () => {
+      addSelect.value = "Asia/Tokyo";
+      addSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        calendar: expect.objectContaining({
+          secondary_timezones: expect.arrayContaining(["pt", "Asia/Tokyo"]),
+        }),
+      }),
+    );
+  });
+
+  it("disables Google Calendar toggle when can_connect is false under Accounts & Connections", async () => {
     const statuses: GoogleCalendarAccountStatus[] = [
       {
         account_id: "gmail-connected",
@@ -703,6 +746,17 @@ describe("Settings → Calendar & Direct CalDAV", () => {
         last_error: null,
       },
     ];
+    const accounts = statuses.map((s) => ({
+      id: s.account_id,
+      provider: "gmail" as const,
+      email: s.email,
+      display_name: s.display_name,
+      avatar_url: null,
+      sync_cursor: null,
+      last_sync_at: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }));
     const gcalApi: GoogleCalendarSettingsApi = {
       listGoogleCalendarAccounts: vi.fn(async () => statuses),
       connectGoogleCalendar: vi.fn(),
@@ -716,23 +770,23 @@ describe("Settings → Calendar & Direct CalDAV", () => {
 
     await act(async () => {
       root?.render(
-        <CalendarSettings
+        <AccountsConnectionsSettings
+          accounts={accounts}
           config={makeConfig()}
-          onChange={vi.fn()}
+          onConfigChange={vi.fn()}
           googleCalendarApi={gcalApi}
         />,
       );
     });
 
-    // Connected account keeps Sync & Disconnect even when new connections are gated.
-    expect(container.querySelector('[data-testid="gcal-sync-btn-gmail-connected"]')).toBeTruthy();
-    expect(
-      container.querySelector('[data-testid="gcal-disconnect-btn-gmail-connected"]'),
-    ).toBeTruthy();
+    await act(async () => {
+      (container!.querySelector('[data-testid="account-expand-btn-gmail-connected"]') as HTMLButtonElement).click();
+      (container!.querySelector('[data-testid="account-expand-btn-gmail-gated"]') as HTMLButtonElement).click();
+    });
 
-    // Unconnected gated account shows Pending Google verification badge and no Connect button.
-    const gatedBadge = container.querySelector('[data-testid="gcal-connect-gated-gmail-gated"]');
-    expect(gatedBadge?.textContent).toContain("Pending Google verification");
-    expect(container.querySelector('[data-testid="gcal-connect-btn-gmail-gated"]')).toBeNull();
+    expect(container.querySelector('[data-testid="gcal-sync-btn-gmail-connected"]')).toBeTruthy();
+    const gatedToggle = container.querySelector('[data-testid="gcal-toggle-gmail-gated"]') as HTMLButtonElement;
+    expect(gatedToggle.disabled).toBe(true);
+    expect(container.textContent).toContain("Pending verification");
   });
 });

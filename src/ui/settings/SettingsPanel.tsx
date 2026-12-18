@@ -262,9 +262,6 @@ export function SettingsPanel({
   contactsApi,
   backgroundHelperApi,
   onBackgroundHelperStatusChange,
-  draftSyncApi,
-  draftSyncState,
-  onDraftSyncStateChange,
   caldavApi,
   onCalendarsChanged,
 }: SettingsPanelProps) {
@@ -1214,9 +1211,8 @@ export function SettingsPanel({
                 onRerunSetup={onRerunSetup}
                 initialReconnectAccountId={initialReconnectAccountId}
                 aliasesSection={<SelfAliasesSettings />}
-                draftSyncApi={draftSyncApi}
-                initialDraftSyncState={draftSyncState ?? null}
-                onDraftSyncStateChange={onDraftSyncStateChange}
+                contactsApi={contactsApi}
+                onCalendarsChanged={onCalendarsChanged}
               />
             )}
 

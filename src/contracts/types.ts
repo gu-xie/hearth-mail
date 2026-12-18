@@ -565,6 +565,8 @@ export interface PrivacyBadge {
 export type ClassifierProfileKind =
   | "jev"
   | "jev_compatible"
+  | "gemini_decision"
+  | "openai_decision"
   | "logprob"
   | "off";
 
@@ -591,7 +593,27 @@ export interface ClassifierConfig {
   profiles: Record<string, ClassifierProfile>;
 }
 
-export type DraftProfileKind = "openai_compatible" | "off";
+export type DraftProfileKind =
+  | "openai_compatible"
+  | "openai"
+  | "gemini"
+  | "anthropic"
+  | "off";
+
+export interface FetchAiProviderModelsRequest {
+  role: "classifier" | "drafting";
+  kind: string;
+  base_url?: string | null;
+  keychain_item?: string | null;
+  api_key?: string | null;
+}
+
+export interface FetchAiProviderModelsResult {
+  ok: boolean;
+  models: string[];
+  latency_ms: number | null;
+  message: string;
+}
 
 export interface DraftProfile {
   kind: DraftProfileKind;

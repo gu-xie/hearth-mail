@@ -889,4 +889,53 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
     expect(text).not.toContain("Newsletters");
     expect(text).not.toContain("Important");
   });
+
+  it("supports Gemini/OpenAI decision sorters and OpenAI/Gemini/Claude BYOK drafting with model validation", async () => {
+    const fetchSpy = vi.spyOn(hearthApi, "fetchAiProviderModels").mockResolvedValue({
+      ok: true,
+      models: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219"],
+      latency_ms: 42,
+      message: "Connected (42 ms) · 2 models available.",
+    });
+    const setSecretSpy = vi.spyOn(hearthApi, "setProviderSecret").mockResolvedValue();
+    try {
+      await act(async () => {
+        root.render(
+          <SettingsPanel
+            config={DEFAULT_APP_CONFIG}
+            initialTab="drafting"
+            autoSave={false}
+          />,
+        );
+      });
+      const addBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.includes("+ Add Profile"),
+      )!;
+      await act(async () => {
+        addBtn.click();
+      });
+
+      const kindSelect = container.querySelector<HTMLSelectElement>("#draft-edit-kind")!;
+      await act(async () => {
+        kindSelect.value = "anthropic";
+        kindSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(container.querySelector<HTMLInputElement>("#draft-edit-id")?.value).toBe("claude");
+      expect(container.textContent).toContain("Sends email text");
+
+      const validateBtn = container.querySelector<HTMLButtonElement>('[data-testid="draft-edit-validate-btn"]')!;
+      await act(async () => {
+        validateBtn.click();
+      });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ role: "drafting", kind: "anthropic" }),
+      );
+      const modelSelect = container.querySelector<HTMLSelectElement>('[data-testid="draft-edit-model-select"]')!;
+      expect(modelSelect).not.toBeNull();
+      expect(Array.from(modelSelect.options).map((o) => o.value)).toContain("claude-sonnet-4-20250514");
+    } finally {
+      fetchSpy.mockRestore();
+      setSecretSpy.mockRestore();
+    }
+  });
 });

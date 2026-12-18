@@ -17,6 +17,8 @@ import type {
   CalendarRsvpStatus,
   CreateCalendarEventRequest,
   CreateCalendarRequest,
+  DraftRequest,
+  DraftResponse,
   PrivateEventNote,
   Space,
   UpdateCalendarEventRequest,
@@ -53,6 +55,7 @@ import {
   formatLocalDateKey,
   formatMonthHeading,
   formatMonthHeadingShort,
+  resolveSecondaryTimezone,
   formatSharedSlotsText,
   formatUtcDateKey,
   getIsoWeekNumber,
@@ -117,6 +120,13 @@ export interface CalendarWorkspaceProps {
   onCalendarsChanged?: () => void;
   onEventsChanged?: () => void;
   showWindowControls?: boolean;
+  /** Enables manual AI description suggest/complete when a drafting profile is active. */
+  draftingEnabled?: boolean;
+  /** Enables automatic debounced inline ghost autocomplete while typing a description. */
+  autoDraftOnReply?: boolean;
+  onGenerateDraft?: (req: DraftRequest) => Promise<DraftResponse>;
+  onCancelDraftRequest?: (requestId: string) => Promise<void>;
+  defaultAccountId?: string;
 }
 
 const DRAFT_EVENT_ID = "__hearth_draft_event__";
@@ -210,6 +220,11 @@ export function CalendarWorkspace({
   onCalendarsChanged,
   onEventsChanged,
   showWindowControls = true,
+  draftingEnabled = false,
+  autoDraftOnReply = false,
+  onGenerateDraft,
+  onCancelDraftRequest,
+  defaultAccountId = "",
 }: CalendarWorkspaceProps) {
   const { layout, setLayout, sidebar, narrow } = usePaneLayout();
   const toggleSidebar = useCallback(
@@ -229,7 +244,7 @@ export function CalendarWorkspace({
   const [miniMonthAnchor, setMiniMonthAnchor] = useState<Date>(() =>
     startOfLocalDay(new Date()),
   );
-  const weekStartsOn = calendarConfig?.week_starts_on ?? "monday";
+  const weekStartsOn = calendarConfig?.week_starts_on ?? "sunday";
   const workStartHour = calendarConfig?.work_day_start_hour ?? 9;
   const workEndHour = calendarConfig?.work_day_end_hour ?? 18;
   const hasRemoteCalendars =
@@ -275,6 +290,12 @@ export function CalendarWorkspace({
   const [privateNoteDraft, setPrivateNoteDraft] = useState("");
   const [privateNoteSaved, setPrivateNoteSaved] = useState(false);
   const [editingTitle, setEditingTitle] = useState("");
+  const [editingLocation, setEditingLocation] = useState("");
+  const [editingDescription, setEditingDescription] = useState("");
+  const [descGhostText, setDescGhostText] = useState<string | null>(null);
+  const [descGhostLoading, setDescGhostLoading] = useState(false);
+  const descGhostTimerRef = useRef<number | null>(null);
+  const descGhostReqIdRef = useRef<string | null>(null);
   const inspectorTitleInputRef = useRef<HTMLInputElement | null>(null);
   const pendingFocusEventIdRef = useRef<string | null>(null);
   const slotCreateInFlightRef = useRef(false);
@@ -511,6 +532,9 @@ export function CalendarWorkspace({
     if (viewMode === "month" || viewMode === "agenda" || shareMode) {
       setDraftEvent(null);
       setEditingTitle("");
+      setEditingLocation("");
+      setEditingDescription("");
+      setDescGhostText(null);
       setPrivateNoteDraft("");
       setSelectedEventId((prev) => (prev === DRAFT_EVENT_ID ? null : prev));
       setInspectorOpen(false);
@@ -571,7 +595,20 @@ export function CalendarWorkspace({
     if (selectedEvent?.id === DRAFT_EVENT_ID) {
       return;
     }
+    if (descGhostTimerRef.current !== null) {
+      window.clearTimeout(descGhostTimerRef.current);
+      descGhostTimerRef.current = null;
+    }
+    if (descGhostReqIdRef.current) {
+      const prevId = descGhostReqIdRef.current;
+      descGhostReqIdRef.current = null;
+      void onCancelDraftRequest?.(prevId)?.catch(() => {});
+    }
+    setDescGhostLoading(false);
     setEditingTitle(selectedEvent?.title ?? "");
+    setEditingLocation(selectedEvent?.location ?? "");
+    setEditingDescription(selectedEvent?.description ?? "");
+    setDescGhostText(null);
     setPendingRsvpConfirm(null);
     setPrivateNoteSaved(false);
     if (!selectedEvent) {
@@ -757,22 +794,32 @@ export function CalendarWorkspace({
 
   const activeSecondaryTzs = useMemo(
     () =>
-      DEFAULT_SECONDARY_TIMEZONES.filter((tz) => enabledSecondaryTzIds.includes(tz.id)).map(
-        (tz) => ({
+      enabledSecondaryTzIds
+        .map((id) => resolveSecondaryTimezone(id, anchorDate))
+        .filter((tz): tz is NonNullable<typeof tz> => tz !== null)
+        .map((tz) => ({
           ...tz,
           offsetDeltaHours: getTimezoneDeltaHours(tz.iana, anchorDate),
-        }),
-      ),
+        })),
     [enabledSecondaryTzIds, anchorDate],
   );
-  const allSecondaryTzsWithDelta = useMemo(
-    () =>
-      DEFAULT_SECONDARY_TIMEZONES.map((tz) => ({
-        ...tz,
-        offsetDeltaHours: getTimezoneDeltaHours(tz.iana, anchorDate),
-      })),
-    [anchorDate],
-  );
+  const allSecondaryTzsWithDelta = useMemo(() => {
+    const seen = new Set<string>();
+    const combined = [...DEFAULT_SECONDARY_TIMEZONES];
+    for (const tz of combined) seen.add(tz.id);
+    for (const id of enabledSecondaryTzIds) {
+      if (seen.has(id)) continue;
+      const resolved = resolveSecondaryTimezone(id, anchorDate);
+      if (resolved && !seen.has(resolved.id)) {
+        seen.add(resolved.id);
+        combined.push(resolved);
+      }
+    }
+    return combined.map((tz) => ({
+      ...tz,
+      offsetDeltaHours: getTimezoneDeltaHours(tz.iana, anchorDate),
+    }));
+  }, [enabledSecondaryTzIds, anchorDate]);
 
   const defaultHourHeightPx = dense ? 42 : 54;
   const hourHeightPx = customHourHeightPx ?? defaultHourHeightPx;
@@ -945,6 +992,9 @@ export function CalendarWorkspace({
   const handleDiscardDraft = useCallback((closeInspector = true) => {
     setDraftEvent(null);
     setEditingTitle("");
+    setEditingLocation("");
+    setEditingDescription("");
+    setDescGhostText(null);
     setPrivateNoteDraft("");
     setPrivateNoteSaved(false);
     setSelectedEventId((prev) => (prev === DRAFT_EVENT_ID ? null : prev));
@@ -984,12 +1034,16 @@ export function CalendarWorkspace({
   const handleCommitDraft = useCallback(async () => {
     if (!draftEvent || slotCreateInFlightRef.current) return;
     const title = editingTitle.trim() || "New Event";
+    const locationToSave = editingLocation.trim() || null;
+    const descriptionToSave = editingDescription;
     const noteToSave = privateNoteDraft;
     slotCreateInFlightRef.current = true;
     try {
       const created = await api.createEvent({
         calendar_id: draftEvent.calendar_id,
         title,
+        description: descriptionToSave,
+        location: locationToSave,
         start_at: draftEvent.start_at,
         end_at: draftEvent.end_at,
         timezone: draftEvent.timezone,
@@ -1005,6 +1059,9 @@ export function CalendarWorkspace({
       setDraftEvent(null);
       setPendingCreatedEvents((prev) => [...prev.filter((e) => e.id !== created.id), created]);
       setEditingTitle(created.title);
+      setEditingLocation(created.location ?? "");
+      setEditingDescription(created.description ?? "");
+      setDescGhostText(null);
       setSelectedEventId(created.id);
       setInspectorOpen(true);
       onEventsChanged?.();
@@ -1029,7 +1086,7 @@ export function CalendarWorkspace({
     } finally {
       slotCreateInFlightRef.current = false;
     }
-  }, [draftEvent, editingTitle, privateNoteDraft, api, onEventsChanged, showToast, formatErrorMessage]);
+  }, [draftEvent, editingTitle, editingLocation, editingDescription, privateNoteDraft, api, onEventsChanged, showToast, formatErrorMessage]);
 
   const handleSaveTitle = useCallback(async () => {
     if (!selectedEvent || selectedEvent.id === DRAFT_EVENT_ID) return;
@@ -1064,6 +1121,153 @@ export function CalendarWorkspace({
       showToast(formatErrorMessage(err, "Could not rename event."));
     }
   }, [selectedEvent, editingTitle, api, onEventsChanged, showToast, formatErrorMessage]);
+
+  const cancelDescriptionGhost = useCallback(() => {
+    if (descGhostTimerRef.current !== null) {
+      window.clearTimeout(descGhostTimerRef.current);
+      descGhostTimerRef.current = null;
+    }
+    if (descGhostReqIdRef.current) {
+      const prevId = descGhostReqIdRef.current;
+      descGhostReqIdRef.current = null;
+      void onCancelDraftRequest?.(prevId)?.catch(() => {});
+    }
+    setDescGhostLoading(false);
+  }, [onCancelDraftRequest]);
+
+  useEffect(() => () => cancelDescriptionGhost(), [cancelDescriptionGhost]);
+
+  const requestDescriptionGhost = useCallback(
+    async (currentText: string, mode: "continuation" | "manual") => {
+      if (!selectedEvent || !draftingEnabled || !onGenerateDraft) return;
+      if (selectedEvent && calendarById.get(selectedEvent.calendar_id)?.is_read_only) return;
+      cancelDescriptionGhost();
+      const requestId = `cal-desc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      descGhostReqIdRef.current = requestId;
+      setDescGhostLoading(true);
+      const title = editingTitle.trim() || selectedEvent.title || "Calendar event";
+      const location = editingLocation.trim() || selectedEvent.location || "";
+      const attendees = selectedEvent.attendees
+        .map((a) => a.display_name || a.email)
+        .filter(Boolean)
+        .join(", ");
+      const contextLines = [
+        `Event title: ${title}`,
+        `Date: ${formatFullDateLabel(eventStartLocalDay(selectedEvent.start_at, selectedEvent.is_all_day))}`,
+        selectedEvent.is_all_day
+          ? "Time: All day"
+          : `Time: ${formatEventTimeRange(selectedEvent.start_at, selectedEvent.end_at)}`,
+      ];
+      if (location) contextLines.push(`Location: ${location}`);
+      if (attendees) contextLines.push(`Attendees: ${attendees}`);
+      const isCont = mode === "continuation" && currentText.trim().length > 0;
+      try {
+        const resp = await onGenerateDraft({
+          request_id: requestId,
+          account_id: defaultAccountId,
+          subject: title,
+          reply_mode: "compose",
+          suggestion_kind: isCont ? "continuation_ghost" : "manual",
+          typed_prefix: isCont ? currentText : undefined,
+          thread_context: contextLines.join("\n"),
+          tone: "concise",
+          prompt: isCont
+            ? "Continue this calendar event description concisely (1 short sentence or a brief agenda line) directly from the cursor. Do not repeat text already written, and do not include email greetings, sign-offs, or subjects."
+            : "Write a concise, helpful 1–3 line calendar event description or brief agenda for this event. Output only the description text with no email greeting or sign-off.",
+        });
+        if (descGhostReqIdRef.current !== requestId) return;
+        const suggestion = resp.body_text ?? "";
+        if (suggestion.trim()) {
+          if (mode === "manual" && !currentText.trim()) {
+            setEditingDescription(suggestion.trim());
+            setDescGhostText(null);
+          } else {
+            const needsSpace =
+              isCont &&
+              currentText.length > 0 &&
+              !/\s$/.test(currentText) &&
+              !/^[\s.,!?;:)]/.test(suggestion);
+            setDescGhostText(needsSpace ? ` ${suggestion.trimStart()}` : suggestion);
+          }
+        }
+      } catch {
+        // Ignore cancelled or transient ghost errors silently.
+      } finally {
+        if (descGhostReqIdRef.current === requestId) {
+          descGhostReqIdRef.current = null;
+          setDescGhostLoading(false);
+        }
+      }
+    },
+    [
+      selectedEvent,
+      calendarById,
+      draftingEnabled,
+      onGenerateDraft,
+      cancelDescriptionGhost,
+      editingTitle,
+      editingLocation,
+      defaultAccountId,
+    ],
+  );
+
+  const handleDescriptionChange = useCallback(
+    (nextValue: string, caretAtEnd: boolean) => {
+      setEditingDescription(nextValue);
+      setDescGhostText(null);
+      cancelDescriptionGhost();
+      if (
+        caretAtEnd &&
+        draftingEnabled &&
+        autoDraftOnReply &&
+        onGenerateDraft &&
+        !(selectedEvent && calendarById.get(selectedEvent.calendar_id)?.is_read_only) &&
+        nextValue.trim().length >= 3
+      ) {
+        descGhostTimerRef.current = window.setTimeout(() => {
+          void requestDescriptionGhost(nextValue, "continuation");
+        }, 650);
+      }
+    },
+    [draftingEnabled, autoDraftOnReply, onGenerateDraft, selectedEvent, calendarById, cancelDescriptionGhost, requestDescriptionGhost],
+  );
+
+  const handleSaveLocation = useCallback(async () => {
+    if (!selectedEvent || selectedEvent.id === DRAFT_EVENT_ID || calendarById.get(selectedEvent.calendar_id)?.is_read_only) return;
+    const trimmed = editingLocation.trim();
+    const nextLocation = trimmed || null;
+    const prevLocation = selectedEvent.location ?? null;
+    if (nextLocation === prevLocation) return;
+    try {
+      await api.updateEvent({ id: selectedEvent.id, location: nextLocation });
+      setPendingCreatedEvents((prev) =>
+        prev.some((e) => e.id === selectedEvent.id)
+          ? prev.map((e) => (e.id === selectedEvent.id ? { ...e, location: nextLocation } : e))
+          : prev,
+      );
+      onEventsChanged?.();
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not update location."));
+    }
+  }, [selectedEvent, calendarById, editingLocation, api, onEventsChanged, showToast, formatErrorMessage]);
+
+  const handleSaveDescription = useCallback(async () => {
+    if (!selectedEvent || selectedEvent.id === DRAFT_EVENT_ID || calendarById.get(selectedEvent.calendar_id)?.is_read_only) return;
+    if (editingDescription === (selectedEvent.description ?? "")) return;
+    try {
+      await api.updateEvent({ id: selectedEvent.id, description: editingDescription });
+      setPendingCreatedEvents((prev) =>
+        prev.some((e) => e.id === selectedEvent.id)
+          ? prev.map((e) =>
+              e.id === selectedEvent.id ? { ...e, description: editingDescription } : e,
+            )
+          : prev,
+      );
+      onEventsChanged?.();
+    } catch (err) {
+      showToast(formatErrorMessage(err, "Could not update description."));
+    }
+  }, [selectedEvent, calendarById, editingDescription, api, onEventsChanged, showToast, formatErrorMessage]);
 
   const handleShiftSelectedEvent = useCallback(
     async (deltaMinutes: number) => {
@@ -1334,6 +1538,9 @@ export function CalendarWorkspace({
       pendingFocusEventIdRef.current = DRAFT_EVENT_ID;
       setDraftEvent(draft);
       setEditingTitle("");
+      setEditingLocation("");
+      setEditingDescription("");
+      setDescGhostText(null);
       setPrivateNoteDraft("");
       setPrivateNoteSaved(false);
       openInspectorForEvent(DRAFT_EVENT_ID, anchorEl);
@@ -3799,12 +4006,30 @@ export function CalendarWorkspace({
                         </button>
                       </div>
                     )}
-                    {selectedEvent.location && (
-                      <div className="cal-insp-row">
-                        <Icon name="mapPin" size={14} />
-                        <span>{selectedEvent.location}</span>
-                      </div>
-                    )}
+                    <div className="cal-insp-row">
+                      <Icon name="mapPin" size={14} />
+                      <input
+                        type="text"
+                        className="cal-insp-location-input"
+                        aria-label="Event location"
+                        data-testid="cal-event-location-input"
+                        placeholder={selectedCal?.is_read_only ? "No location" : "Add location"}
+                        value={editingLocation}
+                        disabled={Boolean(selectedCal?.is_read_only)}
+                        onChange={(e) => setEditingLocation(e.target.value)}
+                        onBlur={() => void handleSaveLocation()}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            if (isDraftSelected) {
+                              void handleCommitDraft();
+                            } else {
+                              void handleSaveLocation();
+                            }
+                          }
+                        }}
+                      />
+                    </div>
                   </div>
 
                   {selectedEvent.video_url && (
@@ -3907,12 +4132,83 @@ export function CalendarWorkspace({
                       </div>
                     )}
 
-                  {selectedEvent.description && (
+                  {(!selectedCal?.is_read_only || Boolean(editingDescription)) && (
                     <div>
                       <div className="cal-insp-section-head">
-                        <span className="type-caps">Shared Description</span>
+                        <span className="type-caps">Description</span>
+                        {!selectedCal?.is_read_only && draftingEnabled && onGenerateDraft && (
+                          <button
+                            type="button"
+                            className="hearth-btn-ghost"
+                            disabled={descGhostLoading}
+                            data-testid="cal-desc-ai-suggest-btn"
+                            onClick={() => void requestDescriptionGhost(editingDescription, "manual")}
+                          >
+                            <Icon name="sparkle" size={12} />
+                            <span>
+                              {descGhostLoading
+                                ? "Suggesting…"
+                                : editingDescription.trim()
+                                  ? "Complete"
+                                  : "Suggest"}
+                            </span>
+                          </button>
+                        )}
                       </div>
-                      <div className="cal-insp-card">{selectedEvent.description}</div>
+                      <div className="cal-desc-wrap">
+                        <textarea
+                          className="cal-notes-textarea cal-insp-desc-textarea"
+                          aria-label="Event description"
+                          data-testid="cal-event-description-input"
+                          placeholder={
+                            selectedCal?.is_read_only
+                              ? "No description"
+                              : draftingEnabled && autoDraftOnReply && onGenerateDraft
+                                ? "Add description… (AI autocomplete enabled, Tab to accept)"
+                                : "Add description…"
+                          }
+                          value={editingDescription}
+                          disabled={Boolean(selectedCal?.is_read_only)}
+                          onChange={(e) => {
+                            const caretAtEnd =
+                              e.target.selectionStart === e.target.value.length &&
+                              e.target.selectionEnd === e.target.value.length;
+                            handleDescriptionChange(e.target.value, caretAtEnd);
+                          }}
+                          onBlur={() => {
+                            setDescGhostText(null);
+                            cancelDescriptionGhost();
+                            void handleSaveDescription();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Tab" && descGhostText) {
+                              e.preventDefault();
+                              const next = editingDescription + descGhostText;
+                              setEditingDescription(next);
+                              setDescGhostText(null);
+                              cancelDescriptionGhost();
+                            } else if (e.key === "Escape" && descGhostText) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setDescGhostText(null);
+                              cancelDescriptionGhost();
+                            }
+                          }}
+                        />
+                        {descGhostText && (
+                          <div
+                            className="cal-desc-ghost-overlay"
+                            aria-hidden="true"
+                            data-testid="cal-desc-ghost-overlay"
+                          >
+                            <span className="cal-desc-ghost-prefix">{editingDescription}</span>
+                            <span className="cal-desc-ghost-suffix">{descGhostText}</span>
+                          </div>
+                        )}
+                      </div>
+                      {descGhostText && (
+                        <span className="cal-tz-offset">Press Tab to accept · Esc to dismiss</span>
+                      )}
                     </div>
                   )}
 

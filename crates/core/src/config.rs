@@ -10,6 +10,13 @@ use crate::secrets::caldav_password_secret_key;
 use crate::types::PrivacyBadge;
 
 pub const DEFAULT_JEV_BASE_URL: &str = "https://api.typesafe.ai";
+pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
+pub const DEFAULT_GEMINI_OPENAI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
+pub const DEFAULT_GEMINI_DECISION_MODEL: &str = "gemini-decision-2";
+pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com";
+pub const DEFAULT_OPENAI_API_V1_BASE_URL: &str = "https://api.openai.com/v1";
+pub const DEFAULT_OPENAI_DECISION_MODEL: &str = "gpt-6-luna";
+pub const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 const LEGACY_JEV_HOSTS: &[&str] = &["api.jev.ai"];
 /// TypeSafe's native model alias (tracks the newest official Jev build).
 pub const DEFAULT_JEV_MODEL: &str = "jev-latest";
@@ -108,6 +115,8 @@ pub struct ClassifierCompareConfig {
 pub enum ClassifierProfileKind {
     Jev,
     JevCompatible,
+    GeminiDecision,
+    OpenaiDecision,
     Logprob,
     Off,
 }
@@ -147,6 +156,9 @@ pub struct DraftingConfig {
 #[serde(rename_all = "snake_case")]
 pub enum DraftProfileKind {
     OpenaiCompatible,
+    Openai,
+    Gemini,
+    Anthropic,
     Off,
 }
 
@@ -678,8 +690,8 @@ pub enum CalendarDefaultView {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CalendarWeekStart {
-    #[default]
     Monday,
+    #[default]
     Sunday,
 }
 
@@ -758,7 +770,7 @@ impl Default for CalendarConfig {
     fn default() -> Self {
         Self {
             default_view: CalendarDefaultView::Week,
-            week_starts_on: CalendarWeekStart::Monday,
+            week_starts_on: CalendarWeekStart::Sunday,
             work_day_start_hour: default_work_day_start_hour(),
             work_day_end_hour: default_work_day_end_hour(),
             secondary_timezones: default_secondary_timezones(),
@@ -1239,31 +1251,67 @@ pub fn validate_caldav_server_url(raw: &str) -> Result<url::Url> {
     }
 }
 
-pub fn classifier_profile_privacy_badge(profile: &ClassifierProfile) -> Result<PrivacyBadge> {
+pub fn classifier_profile_effective_url(profile: &ClassifierProfile) -> Result<Option<String>> {
+    let trimmed = profile
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     match profile.kind {
-        ClassifierProfileKind::Off => Ok(offline_privacy_badge()),
-        ClassifierProfileKind::Jev => {
-            let url = resolve_jev_base_url(profile.base_url.as_deref());
-            classify_endpoint_privacy(url)
+        ClassifierProfileKind::Off => Ok(None),
+        ClassifierProfileKind::Jev => Ok(Some(resolve_jev_base_url(trimmed).to_string())),
+        ClassifierProfileKind::GeminiDecision => {
+            Ok(Some(trimmed.unwrap_or(DEFAULT_GEMINI_BASE_URL).to_string()))
+        }
+        ClassifierProfileKind::OpenaiDecision => {
+            Ok(Some(trimmed.unwrap_or(DEFAULT_OPENAI_BASE_URL).to_string()))
         }
         ClassifierProfileKind::JevCompatible | ClassifierProfileKind::Logprob => {
-            let url = profile.base_url.as_deref().ok_or_else(|| {
+            let url = trimmed.ok_or_else(|| {
                 HearthError::Config("classifier profile missing base_url".to_string())
             })?;
-            classify_endpoint_privacy(url)
+            Ok(Some(url.to_string()))
         }
     }
 }
 
-pub fn draft_profile_privacy_badge(profile: &DraftProfile) -> Result<PrivacyBadge> {
+pub fn draft_profile_effective_url(profile: &DraftProfile) -> Result<Option<String>> {
+    let trimmed = profile
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     match profile.kind {
-        DraftProfileKind::Off => Ok(offline_privacy_badge()),
+        DraftProfileKind::Off => Ok(None),
+        DraftProfileKind::Openai => {
+            Ok(Some(trimmed.unwrap_or(DEFAULT_OPENAI_API_V1_BASE_URL).to_string()))
+        }
+        DraftProfileKind::Gemini => {
+            Ok(Some(trimmed.unwrap_or(DEFAULT_GEMINI_OPENAI_BASE_URL).to_string()))
+        }
+        DraftProfileKind::Anthropic => {
+            Ok(Some(trimmed.unwrap_or(DEFAULT_ANTHROPIC_BASE_URL).to_string()))
+        }
         DraftProfileKind::OpenaiCompatible => {
-            let url = profile.base_url.as_deref().ok_or_else(|| {
+            let url = trimmed.ok_or_else(|| {
                 HearthError::Config("drafting profile missing base_url".to_string())
             })?;
-            classify_endpoint_privacy(url)
+            Ok(Some(url.to_string()))
         }
+    }
+}
+
+pub fn classifier_profile_privacy_badge(profile: &ClassifierProfile) -> Result<PrivacyBadge> {
+    match classifier_profile_effective_url(profile)? {
+        None => Ok(offline_privacy_badge()),
+        Some(url) => classify_endpoint_privacy(&url),
+    }
+}
+
+pub fn draft_profile_privacy_badge(profile: &DraftProfile) -> Result<PrivacyBadge> {
+    match draft_profile_effective_url(profile)? {
+        None => Ok(offline_privacy_badge()),
+        Some(url) => classify_endpoint_privacy(&url),
     }
 }
 

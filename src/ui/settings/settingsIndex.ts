@@ -56,15 +56,6 @@ export function getSettingsSearchItems(
       keywords: "gmail imap smtp oauth app password add account sync reconnect",
     },
     {
-      id: "accounts-draft-sync",
-      title: "Gmail draft sync",
-      description:
-        "Control two-way draft sync with Gmail Drafts per connected account.",
-      tab: "accounts",
-      sectionLabel: "Accounts & Connections",
-      keywords: "drafts gmail sync two-way conflict offline",
-    },
-    {
       id: "accounts-aliases",
       title: "Your other email addresses",
       description:
@@ -86,9 +77,9 @@ export function getSettingsSearchItems(
     {
       id: "calendar-google",
       title: "Google Calendar sync (two-way)",
-      description: `Optional two-way Google Calendar sync included in Sign in with Google, with tokens stored in ${p.store}.`,
-      tab: "calendar",
-      sectionLabel: "Calendar",
+      description: `Optional two-way Google Calendar sync managed under each Google account, with tokens stored in ${p.store}.`,
+      tab: "accounts",
+      sectionLabel: "Accounts & Connections",
       keywords: "google calendar sync oauth two-way meet events rsvp gmail",
     },
     {
@@ -156,9 +147,9 @@ export function getSettingsSearchItems(
     {
       id: "contacts-google",
       title: "Google Contacts",
-      description: "Search your Google Contacts when composing or replying.",
-      tab: "contacts",
-      sectionLabel: "Contacts",
+      description: "Manage Google Contacts sync under each Google account in Accounts & Connections.",
+      tab: "accounts",
+      sectionLabel: "Accounts & Connections",
       keywords: "google people directory contacts sync",
     },
     {

@@ -1,4 +1,5 @@
 pub mod ai_discovery;
+pub mod ai_models;
 pub mod attachment_validation;
 pub mod attachments;
 pub mod background_send;
@@ -184,6 +185,7 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "open_email_link",
     "unsubscribe_thread",
     "discover_ai_servers",
+    "fetch_ai_provider_models",
     "get_connections_health",
     "search_contacts",
     "forget_contact",
@@ -1186,6 +1188,7 @@ pub fn run() {
             onboarding::open_email_link,
             unsubscribe::unsubscribe_thread,
             ai_discovery::discover_ai_servers,
+            ai_models::fetch_ai_provider_models,
             connections_health::get_connections_health,
             commands::search_contacts,
             commands::forget_contact,
