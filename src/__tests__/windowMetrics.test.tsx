@@ -28,7 +28,9 @@ it("keeps physical titlebar clearance and hairlines stable and removes fullscree
     metrics.isFullscreen.mockResolvedValue(true);
     await act(async () => { window.dispatchEvent(new Event("resize")); });
     expect(style.getPropertyValue("--titlebar-inset")).toBe("0px");
+    expect(document.documentElement.dataset.fullscreen).toBe("true");
   } finally {
+    delete document.documentElement.dataset.fullscreen;
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }

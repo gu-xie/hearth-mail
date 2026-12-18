@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+// @ts-expect-error Vitest executes in Node; tsconfig omits @types/node.
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -150,4 +152,12 @@ it("renders sidebar inbox categories always expanded without a disclosure chevro
 
   key(document, "0");
   expect(document.querySelector(".list-title")?.textContent).toBe("Inbox");
+});
+
+it("keeps collapsed rail width wide enough for macOS traffic lights and hides the emblem behind them", () => {
+  const responsiveLayoutCss = readFileSync("src/ui/inbox/responsiveLayout.css", "utf8");
+  expect(responsiveLayoutCss).toContain("--rail-width: max(52px, calc(var(--titlebar-inset) - 4px))");
+  expect(responsiveLayoutCss).toContain(
+    ':root:not([data-platform="windows"]):not([data-fullscreen="true"]) .app-shell[data-sidebar="rail"] .titlebar .brand-tag',
+  );
 });

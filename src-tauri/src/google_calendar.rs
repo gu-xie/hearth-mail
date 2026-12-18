@@ -594,7 +594,7 @@ where
 }
 
 pub fn cleanup_account_google_calendar(state: &AppState, account_id: &str) {
-    let _ = disconnect_google_calendar_with_state(state, account_id.to_string(), false);
+    let _ = disconnect_google_calendar_with_state(state, account_id.to_string(), true);
 }
 
 pub fn disconnect_google_calendar_with_state(
@@ -612,12 +612,27 @@ pub fn disconnect_google_calendar_with_state(
     save_meta_map(state, &map);
 
     if delete_local_calendars {
+        let mut deleted_ids = Vec::new();
         if let Ok(calendars) = state.db.list_calendars() {
             for cal in calendars {
                 if cal.provider == CalendarProviderKind::Google
                     && cal.account_id.as_deref() == Some(trimmed)
+                    && state.db.delete_calendar(&cal.id).is_ok()
                 {
-                    let _ = state.db.delete_calendar(&cal.id);
+                    deleted_ids.push(cal.id);
+                }
+            }
+        }
+        if !deleted_ids.is_empty() {
+            if let Ok(mut cfg) = state.read_config() {
+                if cfg
+                    .calendar
+                    .default_calendar_id
+                    .as_deref()
+                    .is_some_and(|id| deleted_ids.iter().any(|deleted| deleted == id))
+                {
+                    cfg.calendar.default_calendar_id = None;
+                    let _ = state.update_config(cfg);
                 }
             }
         }
@@ -1777,9 +1792,113 @@ mod tests {
         );
 
         assert!(state.gmail_provider.has_calendar_authorization(&account_id));
+        let owned_cal = state
+            .db
+            .upsert_google_calendar(
+                &account_id,
+                "primary",
+                "Primary",
+                SpaceColorPreset::Cobalt,
+                false,
+                None,
+            )
+            .unwrap();
+        let mut cfg = state.read_config().unwrap();
+        cfg.calendar.default_calendar_id = Some(owned_cal.id.clone());
+        state.update_config(cfg).unwrap();
+
+        let caldav_cal = state
+            .db
+            .create_caldav_calendar(
+                "CalDAV Team",
+                SpaceColorPreset::Emerald,
+                "caldav:cd-1:https://cal.example.com/team/",
+                None,
+            )
+            .unwrap();
+
         cleanup_account_google_calendar(&state, &account_id);
         assert!(!state.gmail_provider.has_calendar_authorization(&account_id));
         assert!(!load_meta_map(&state).contains_key(&account_id));
+        let remaining: Vec<String> = state
+            .db
+            .list_calendars()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert!(!remaining.contains(&owned_cal.id));
+        assert!(remaining.contains(&caldav_cal.id));
+        assert_eq!(state.read_config().unwrap().calendar.default_calendar_id, None);
+    }
+
+    #[test]
+    fn delete_account_removes_owned_calendars_instead_of_orphaning_them() {
+        let (state, _dir, account_id) = make_test_state_with_gmail();
+        let owned_cal = state
+            .db
+            .upsert_google_calendar(
+                &account_id,
+                "primary",
+                "Primary",
+                SpaceColorPreset::Cobalt,
+                false,
+                None,
+            )
+            .unwrap();
+        let start = Utc.with_ymd_and_hms(2026, 12, 20, 10, 0, 0).unwrap();
+        let end = Utc.with_ymd_and_hms(2026, 12, 20, 11, 0, 0).unwrap();
+        state
+            .db
+            .upsert_remote_calendar_event(
+                &owned_cal.id,
+                "ev-owned-1",
+                "ev-owned-1@google.com",
+                "Owned Event",
+                "",
+                None,
+                None,
+                start,
+                end,
+                "UTC",
+                false,
+                None,
+                EventStatus::Confirmed,
+                RsvpStatus::Accepted,
+                None,
+                None,
+                &[],
+            )
+            .unwrap();
+        let caldav_cal = state
+            .db
+            .create_caldav_calendar(
+                "CalDAV Team",
+                SpaceColorPreset::Emerald,
+                "caldav:cd-1:https://cal.example.com/team/",
+                None,
+            )
+            .unwrap();
+
+        // Call storage::delete_account directly (bypassing cleanup_account_google_calendar).
+        crate::storage::delete_account(&state.db, &account_id).unwrap();
+
+        let remaining: Vec<String> = state
+            .db
+            .list_calendars()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(remaining, vec![caldav_cal.id]);
+        let event_count: i64 = state
+            .db
+            .with_connection(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM calendar_events", [], |r| r.get(0))
+                    .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(event_count, 0);
     }
 
     #[tokio::test]

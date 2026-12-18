@@ -1487,4 +1487,90 @@ SUMMARY:Initial Title\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         assert_eq!(cleared.location, Some(None));
         assert_eq!(cleared.video_url, Some(None));
     }
+
+    #[test]
+    fn migration_0020_removes_orphaned_google_calendars_and_preserves_valid_and_caldav() {
+        let db = Database::open_in_memory().expect("in-memory db opens");
+        let now = Utc::now().to_rfc3339();
+        let start = (Utc::now() + Duration::hours(1)).to_rfc3339();
+        let end = (Utc::now() + Duration::hours(2)).to_rfc3339();
+
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, display_name, created_at, updated_at)
+                 VALUES ('acc-live', 'gmail', 'alex@example.com', 'Alex', ?1, ?1)",
+                params![now],
+            )?;
+            // Valid Google calendar (existing account) -> keep.
+            conn.execute(
+                "INSERT INTO calendars (id, account_id, provider, provider_calendar_id, name, color_preset, is_primary, is_visible, is_read_only, is_local_only, sort_order, created_at, updated_at)
+                 VALUES ('cal-google-live', 'acc-live', 'google', 'primary', 'Work', 'cobalt', 1, 1, 0, 0, 0, ?1, ?1)",
+                params![now],
+            )?;
+            // Orphaned Google calendar (account_id = NULL from prior ON DELETE SET NULL) -> remove.
+            conn.execute(
+                "INSERT INTO calendars (id, account_id, provider, provider_calendar_id, name, color_preset, is_primary, is_visible, is_read_only, is_local_only, sort_order, created_at, updated_at)
+                 VALUES ('cal-google-orphan-null', NULL, 'google', 'old-primary', 'Old Work', 'amber', 0, 1, 0, 0, 1, ?1, ?1)",
+                params![now],
+            )?;
+            // Orphaned Google calendar (dangling account_id with FKs temporarily off) -> remove.
+            conn.pragma_update(None, "foreign_keys", "OFF")?;
+            conn.execute(
+                "INSERT INTO calendars (id, account_id, provider, provider_calendar_id, name, color_preset, is_primary, is_visible, is_read_only, is_local_only, sort_order, created_at, updated_at)
+                 VALUES ('cal-google-orphan-missing', 'acc-deleted', 'google', 'gone-primary', 'Gone', 'rose', 0, 1, 0, 0, 2, ?1, ?1)",
+                params![now],
+            )?;
+            // Valid CalDAV calendar (account_id is intentionally NULL) -> keep.
+            conn.execute(
+                "INSERT INTO calendars (id, account_id, provider, provider_calendar_id, name, color_preset, is_primary, is_visible, is_read_only, is_local_only, sort_order, created_at, updated_at)
+                 VALUES ('cal-caldav-live', NULL, 'caldav', 'caldav:cd-1:https://cal.example.com/team/', 'Team', 'emerald', 0, 1, 0, 0, 3, ?1, ?1)",
+                params![now],
+            )?;
+            // Seed events + attendees + private notes on both orphaned and live calendars.
+            for (ev_id, cal_id) in [
+                ("ev-live", "cal-google-live"),
+                ("ev-orphan-null", "cal-google-orphan-null"),
+                ("ev-orphan-missing", "cal-google-orphan-missing"),
+                ("ev-caldav", "cal-caldav-live"),
+            ] {
+                conn.execute(
+                    "INSERT INTO calendar_events (id, calendar_id, uid, title, start_at, end_at, created_at, updated_at)
+                     VALUES (?1, ?2, ?1, 'Event', ?3, ?4, ?5, ?5)",
+                    params![ev_id, cal_id, start, end, now],
+                )?;
+                conn.execute(
+                    "INSERT INTO calendar_event_attendees (id, event_id, email)
+                     VALUES (?1, ?2, 'guest@example.com')",
+                    params![format!("att-{ev_id}"), ev_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO private_event_notes (event_id, markdown, updated_at)
+                     VALUES (?1, 'note', ?2)",
+                    params![ev_id, now],
+                )?;
+            }
+            conn.pragma_update(None, "foreign_keys", "ON")?;
+            conn.execute_batch(include_str!("../migrations/0020_remove_orphaned_calendars.sql"))?;
+            Ok(())
+        })
+        .unwrap();
+
+        let remaining: Vec<String> = db.list_calendars().unwrap().into_iter().map(|c| c.id).collect();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.contains(&"cal-google-live".to_string()));
+        assert!(remaining.contains(&"cal-caldav-live".to_string()));
+
+        let remaining_events: i64 = db
+            .with_connection(|conn| conn.query_row("SELECT COUNT(*) FROM calendar_events", [], |r| r.get(0)).map_err(Into::into))
+            .unwrap();
+        let remaining_attendees: i64 = db
+            .with_connection(|conn| conn.query_row("SELECT COUNT(*) FROM calendar_event_attendees", [], |r| r.get(0)).map_err(Into::into))
+            .unwrap();
+        let remaining_notes: i64 = db
+            .with_connection(|conn| conn.query_row("SELECT COUNT(*) FROM private_event_notes", [], |r| r.get(0)).map_err(Into::into))
+            .unwrap();
+        assert_eq!(remaining_events, 2);
+        assert_eq!(remaining_attendees, 2);
+        assert_eq!(remaining_notes, 2);
+    }
 }

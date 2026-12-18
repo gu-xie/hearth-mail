@@ -68,6 +68,33 @@ pub fn delete_account(db: &Database, account_id: &str) -> Result<()> {
             "DELETE FROM sender_rules WHERE account_id = ?1",
             params![account_id],
         )?;
+        // `calendars.account_id` uses ON DELETE SET NULL; remove account-owned calendars
+        // (and dependent rows defensively) so deleting an account never leaves orphans.
+        tx.execute(
+            "DELETE FROM calendar_event_attendees
+             WHERE event_id IN (
+                 SELECT id FROM calendar_events
+                 WHERE calendar_id IN (SELECT id FROM calendars WHERE account_id = ?1)
+             )",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM private_event_notes
+             WHERE event_id IN (
+                 SELECT id FROM calendar_events
+                 WHERE calendar_id IN (SELECT id FROM calendars WHERE account_id = ?1)
+             )",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM calendar_events
+             WHERE calendar_id IN (SELECT id FROM calendars WHERE account_id = ?1)",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM calendars WHERE account_id = ?1",
+            params![account_id],
+        )?;
         hearth_core::delete_account_draft_attachments_in_conn(&tx, account_id)?;
         let affected = tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
         if affected == 0 {

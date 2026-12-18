@@ -23,6 +23,11 @@ export function useWindowMetrics(tauri: boolean, zoom: number) {
       const inset = isWindows() || fullscreen ? "0px" : `${88 / zoom}px`;
       style.setProperty("--titlebar-inset", inset);
       style.setProperty("--hairline", `${1 / (scale * zoom)}px`);
+      if (fullscreen) {
+        document.documentElement.dataset.fullscreen = "true";
+      } else {
+        delete document.documentElement.dataset.fullscreen;
+      }
     };
     void update();
     window.addEventListener("resize", update);
