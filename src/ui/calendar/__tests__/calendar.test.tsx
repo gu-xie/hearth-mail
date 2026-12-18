@@ -1920,5 +1920,34 @@ describe("CalendarWorkspace UI", () => {
     expect(api.createEvent).toHaveBeenCalledWith(
       expect.objectContaining({ calendar_id: "cal-personal" }),
     );
+
+    // With 0 writable synced calendars, Share Times copy shows combined toast instead of overwriting warning
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={[localCal, readOnlyCal]}
+          events={[]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-share-times-btn"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container!.querySelector(".cal-hour-slot") as HTMLElement).click();
+    });
+    await act(async () => {
+      (container!.querySelector(".cal-send-cta") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="cal-toast"]')?.textContent).toContain(
+      "connect Google Calendar or a CalDAV calendar in Settings to place holds",
+    );
+    expect(api.createEvent).toHaveBeenCalledTimes(1);
   });
 });

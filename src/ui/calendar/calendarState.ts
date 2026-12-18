@@ -805,12 +805,6 @@ export function findConflictingEvent(
   return null;
 }
 
-/**
- * Deterministic, 100% on-device natural-language event parser (zero network calls).
- * Supports phrases like:
- *   "Coffee with Sam tomorrow 10:30-11:15am @ Blue Bottle /personal"
- *   "Design Review thu 2pm 45m /work"
- */
 export function resolveDefaultCalendar(
   calendars: readonly Calendar[],
   defaultCalendarId?: string | null,
@@ -831,6 +825,12 @@ export function resolveDefaultCalendar(
   return writable.find((c) => c.is_primary) ?? writable[0];
 }
 
+/**
+ * Deterministic, 100% on-device natural-language event parser (zero network calls).
+ * Supports phrases like:
+ *   "Coffee with Sam tomorrow 10:30-11:15am @ Blue Bottle /personal"
+ *   "Design Review thu 2pm 45m /work"
+ */
 export function parseNaturalEventInput(
   raw: string,
   referenceDate: Date,

@@ -646,7 +646,12 @@ describe("Settings → Calendar & Direct CalDAV", () => {
     await act(async () => {
       root?.render(
         <CalendarSettings
-          config={makeConfig()}
+          config={makeConfig({
+            calendar: {
+              ...makeConfig().calendar!,
+              default_calendar_id: "cal-deleted",
+            },
+          })}
           onChange={onChange}
           icsApi={icsApi}
         />,
@@ -657,6 +662,8 @@ describe("Settings → Calendar & Direct CalDAV", () => {
       '[data-testid="calendar-default-calendar-select"]',
     )!;
     expect(select).toBeTruthy();
+    // Stale default_calendar_id clamps to "" ("Automatic") instead of rendering blank
+    expect(select.value).toBe("");
     const optionValues = Array.from(select.options).map((o) => o.value);
     expect(optionValues).toEqual(["", "cal-work"]);
     expect(select.textContent).not.toContain("Legacy Local");

@@ -53,7 +53,7 @@ SQLite opens with `PRAGMA foreign_keys = ON` (and `PRAGMA journal_mode = WAL` fo
 ### Tables
 - `accounts(id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, space_id, created_at, updated_at)`
 - `spaces(id, name, color_preset, sort_order, created_at)` — migration 15 (`0015_spaces.sql`); `accounts.space_id` references `spaces(id) ON DELETE SET NULL`. `color_preset` CHECK allows: `cobalt`, `emerald`, `amber`, `rose`, `violet`, `teal`.
-- `calendars(id, account_id, space_id, provider, provider_calendar_id, name, color_preset, is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order, created_at, updated_at)`, `calendar_events(...)`, `calendar_event_attendees(...)`, and strictly local-only `private_event_notes(event_id, markdown, updated_at)` — migration 16 (`0016_calendar.sql`). Seeds default local calendar `cal-local-personal`. Private notes never serialize into `.ics` exports or external sync payloads.
+- `calendars(id, account_id, space_id, provider, provider_calendar_id, name, color_preset, is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order, created_at, updated_at)`, `calendar_events(...)`, `calendar_event_attendees(...)`, and strictly local-only `private_event_notes(event_id, markdown, updated_at)` — migration 16 (`0016_calendar.sql`). Seeds default local calendar `cal-local-personal` (later removed along with all local-only calendars by migration 19, `0019_remove_local_calendars.sql`). Private notes never serialize into `.ics` exports or external sync payloads.
 - `categories(id, slug, name, description, sort_order, is_system, color, icon)`
   - Seeded default split inbox categories shared across all classifier providers:
     1. `important` ("Important")

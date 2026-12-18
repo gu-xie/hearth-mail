@@ -219,8 +219,8 @@ export function CalendarPeekRail({
         )}
       </div>
 
-      <footer className="cal-peek-footer">
-        {onProposeTimes && (
+      {onProposeTimes && (
+        <footer className="cal-peek-footer">
           <button
             type="button"
             className="hearth-btn-primary cal-peek-action-btn"
@@ -231,8 +231,8 @@ export function CalendarPeekRail({
             <Icon name="calendar" size={12} />
             <span>Propose times</span>
           </button>
-        )}
-      </footer>
+        </footer>
+      )}
     </aside>
   );
 }

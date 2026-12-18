@@ -2147,10 +2147,11 @@ export function CalendarWorkspace({
       if (shareSlots.length === 0) return;
       try {
         const formatted = formatSharedSlotsText(shareSlots, localTzShort);
+        let holdsSkipped = false;
         if (sharePlaceHolds) {
           const targetCal = resolveDefaultCalendar(calendars, defaultCalendarId);
           if (!targetCal) {
-            showToast("Connect Google Calendar or a CalDAV calendar in Settings to place holds.");
+            holdsSkipped = true;
           } else {
             for (const slot of shareSlots) {
               await api.createEvent({
@@ -2173,10 +2174,14 @@ export function CalendarWorkspace({
         }
         setShareMode(false);
         setShareSlots([]);
-        showToast(
-          insertIntoCompose
+        const baseMessage =
+          insertIntoCompose && onInsertSharedTimesToCompose
             ? `Inserted ${shareSlots.length} available slot(s) into compose`
-            : `Copied ${shareSlots.length} available slot(s) (${localTzShort})`,
+            : `Copied ${shareSlots.length} available slot(s) (${localTzShort})`;
+        showToast(
+          holdsSkipped
+            ? `${baseMessage} — connect Google Calendar or a CalDAV calendar in Settings to place holds.`
+            : baseMessage,
         );
       } catch (err) {
         showToast(formatErrorMessage(err, "Could not share availability slots."));

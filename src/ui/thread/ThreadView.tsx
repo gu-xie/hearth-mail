@@ -159,7 +159,6 @@ export interface ThreadViewProps {
   ) => Promise<void> | void;
   /** Jumps to Calendar optionally focused on a specific event ID. */
   onViewInCalendar?: (eventId?: string) => void;
-  /** Blocks focus time on Calendar linked to this email thread. */
   /** Whether the Calendar Peek rail is currently open. */
   calendarPeekOpen?: boolean;
   /** Toggles the right-hand Calendar Peek rail in Mail. */

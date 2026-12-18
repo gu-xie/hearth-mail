@@ -1776,7 +1776,7 @@
   left: 50%;
   bottom: var(--space-4);
   transform: translateX(-50%);
-  z-index: 55;
+  z-index: 65;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
   background: var(--bg-elevated);

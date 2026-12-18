@@ -573,7 +573,12 @@ export function CalendarSettings({
             <select
               className="hearth-select"
               data-testid="calendar-default-calendar-select"
-              value={calCfg.default_calendar_id ?? ""}
+              value={
+                calCfg.default_calendar_id &&
+                availableCalendars.some((c) => c.id === calCfg.default_calendar_id)
+                  ? calCfg.default_calendar_id
+                  : ""
+              }
               disabled={availableCalendars.length === 0}
               onChange={(e) =>
                 updateCalendarConfig({
