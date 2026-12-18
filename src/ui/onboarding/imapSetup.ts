@@ -76,9 +76,9 @@ const GOOGLE_APP_PASSWORD_STEPS: readonly ImapAppPasswordStep[] = [
 export const IMAP_PROVIDER_PRESETS: readonly ImapProviderPresetMeta[] = [
   {
     preset: "gmail",
-    label: "Gmail",
+    label: "Google",
     shortBadge: "G",
-    subtitle: "Personal @gmail.com",
+    subtitle: "Gmail & Google Workspace",
     isGoogle: true,
     skipsAppPasswordGuide: false,
     imapHost: "imap.gmail.com",
@@ -110,7 +110,7 @@ export const IMAP_PROVIDER_PRESETS: readonly ImapProviderPresetMeta[] = [
     appPasswordLinkLabel: "Open Google App Passwords",
     appPasswordSteps: GOOGLE_APP_PASSWORD_STEPS,
     eligibilityNote:
-      "If your work or school admin blocks app passwords, Hearth will give you a ready-to-send admin note and a bring-your-own Google sign-in fallback.",
+      "If your work or school admin blocks app passwords, Hearth will give you a ready-to-send admin note.",
   },
   {
     preset: "icloud",
@@ -233,6 +233,16 @@ export const IMAP_PROVIDER_PRESETS: readonly ImapProviderPresetMeta[] = [
     appPasswordSteps: [],
   },
 ];
+
+/**
+ * Provider tiles shown in onboarding and Settings → Accounts & Connections.
+ * Gmail and Google Workspace share the exact same OAuth flow and IMAP/SMTP
+ * servers, so they are combined into a single Google tile. `google_workspace`
+ * remains in `IMAP_PROVIDER_PRESETS` for backwards compatibility with existing
+ * accounts and preset lookups.
+ */
+export const PROVIDER_PICKER_PRESETS: readonly ImapProviderPresetMeta[] =
+  IMAP_PROVIDER_PRESETS.filter((item) => item.preset !== "google_workspace");
 
 export const IMAP_TLS_OPTIONS: ReadonlyArray<{ value: ImapTlsMode; label: string }> = [
   { value: "tls", label: "TLS (implicit)" },

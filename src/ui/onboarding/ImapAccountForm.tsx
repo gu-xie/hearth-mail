@@ -177,7 +177,7 @@ export function ImapAccountForm({
                   ? "you@yahoo.com"
                   : preset === "google_workspace"
                     ? "you@company.com"
-                    : "you@gmail.com"
+                    : "you@gmail.com or you@company.com"
           }
           autoComplete="email"
           spellCheck={false}

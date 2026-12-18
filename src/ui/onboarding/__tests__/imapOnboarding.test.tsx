@@ -328,7 +328,6 @@ describe("AC 1, AC 3, AC 5, AC 13: No-setup onboarding wizard interactive flows"
     const tiles = [...document.querySelectorAll<HTMLButtonElement>("[data-provider-preset]")];
     expect(tiles.map((t) => t.dataset.providerPreset)).toEqual([
       "gmail",
-      "google_workspace",
       "icloud",
       "fastmail",
       "yahoo",
@@ -339,7 +338,7 @@ describe("AC 1, AC 3, AC 5, AC 13: No-setup onboarding wizard interactive flows"
     await act(async () => {
       tiles[0].click();
     });
-    expect(document.querySelector("h1")?.textContent).toContain("Get an app password for Gmail");
+    expect(document.querySelector("h1")?.textContent).toContain("Get an app password for Google");
     expect(document.body.textContent).toContain("Turn on 2-Step Verification");
     expect(document.body.textContent).toContain("Create an app password named Hearth Mail");
     expect(document.body.textContent).toContain("Copy the 16-letter code");
@@ -360,7 +359,7 @@ describe("AC 1, AC 3, AC 5, AC 13: No-setup onboarding wizard interactive flows"
     await act(async () => {
       havePasswordBtn.click();
     });
-    expect(document.querySelector("h1")?.textContent).toContain("Sign in to Gmail");
+    expect(document.querySelector("h1")?.textContent).toContain("Sign in to Google");
     expect(document.querySelector('[data-testid="imap-preset-servers"]')?.textContent).toContain(
       "imap.gmail.com:993 TLS",
     );
@@ -502,7 +501,7 @@ describe("AC 1, AC 3, AC 5, AC 13: No-setup onboarding wizard interactive flows"
 
     await act(async () => {
       document
-        .querySelector<HTMLButtonElement>('[data-provider-preset="google_workspace"]')!
+        .querySelector<HTMLButtonElement>('[data-provider-preset="gmail"]')!
         .click();
     });
     await act(async () => {
@@ -735,7 +734,7 @@ describe("AC 11 & Settings: IMAP accounts, Reconnect UI, Switch to app password,
     });
 
     expect(document.body.textContent).toContain("imap-user@synthetic.example");
-    expect(document.body.textContent).toContain("Gmail (IMAP)");
+    expect(document.body.textContent).toContain("Google (IMAP)");
     expect(document.body.textContent).toContain("Reconnect required");
     expect(document.body.textContent).toContain("App password was revoked by provider.");
 

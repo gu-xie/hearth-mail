@@ -33,6 +33,7 @@ export {
   IMAP_PROVIDER_PRESETS,
   IMAP_TEST_STEP_LABELS,
   IMAP_TLS_OPTIONS,
+  PROVIDER_PICKER_PRESETS,
   WORKSPACE_ADMIN_NOTE,
   browserImapSetupApi,
   buildImapConnectionParams,

@@ -1341,6 +1341,10 @@ button.hearth-step-pill:hover:not(:disabled) {
   gap: var(--space-2-5);
 }
 
+.hearth-provider-tile[data-provider-preset="gmail"] {
+  grid-column: span 2;
+}
+
 .hearth-provider-tile {
   display: flex;
   flex-direction: column;
@@ -1387,9 +1391,9 @@ button.hearth-step-pill:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
   border: var(--hairline) solid var(--border-strong);
   background: var(--bg-elevated);
   box-shadow: var(--specular-top);
@@ -1397,6 +1401,11 @@ button.hearth-step-pill:hover:not(:disabled) {
   font-size: var(--text-md);
   font-weight: 700;
   color: var(--accent-text);
+}
+
+.hearth-provider-tile-badge svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .hearth-provider-tile-title {
@@ -1740,6 +1749,9 @@ button.hearth-step-pill:hover:not(:disabled) {
 @media (max-width: 680px) {
   .hearth-provider-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hearth-provider-tile[data-provider-preset="gmail"] {
+    grid-column: 1 / -1;
   }
   .hearth-google-choice-grid {
     grid-template-columns: 1fr;

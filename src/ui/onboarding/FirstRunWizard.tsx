@@ -13,7 +13,7 @@ import {
   safeClassifyEndpointPrivacy,
 } from "../privacy/privacyBadge";
 import { HearthEmblem } from "../shared/HearthEmblem";
-import { Icon } from "../shared/Icon";
+import { Icon, ProviderLogo } from "../shared/Icon";
 import {
   deviceNoun,
   onThisDeviceLabel,
@@ -34,7 +34,7 @@ import { GoogleSignInButton, GoogleSignInDisclosure } from "./GoogleSignInContro
 import { defaultGmailSetupApi, errorMessage, type GmailSetupApi } from "./gmailSetup";
 import { ImapAccountForm } from "./ImapAccountForm";
 import {
-  IMAP_PROVIDER_PRESETS,
+  PROVIDER_PICKER_PRESETS,
   defaultImapSetupApi,
   getImapPresetMeta,
   type ImapSetupApi,
@@ -783,7 +783,7 @@ function MailAccountStep({
           </span>
         </div>
         <div className="hearth-provider-grid" role="group" aria-label="Mail providers">
-          {IMAP_PROVIDER_PRESETS.map((provider) => (
+          {PROVIDER_PICKER_PRESETS.map((provider) => (
             <button
               key={provider.preset}
               type="button"
@@ -793,7 +793,7 @@ function MailAccountStep({
             >
               <span className="hearth-provider-tile-head">
                 <span className="hearth-provider-tile-badge" aria-hidden="true">
-                  {provider.shortBadge}
+                  <ProviderLogo preset={provider.preset} />
                 </span>
                 <Icon name="forward" size={14} />
               </span>
