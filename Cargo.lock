@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-classify"
-version = "0.16.9"
+version = "0.16.10"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-core"
-version = "0.16.9"
+version = "0.16.10"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1647,7 +1647,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-draft"
-version = "0.16.9"
+version = "0.16.10"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-mail"
-version = "0.16.9"
+version = "0.16.10"
 dependencies = [
  "async-trait",
  "cc",
@@ -1706,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-mail-gmail"
-version = "0.16.9"
+version = "0.16.10"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-mail-imap"
-version = "0.16.9"
+version = "0.16.10"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1743,7 +1743,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-mail-outlook"
-version = "0.16.9"
+version = "0.16.10"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-ops"
-version = "0.16.9"
+version = "0.16.10"
 dependencies = [
  "async-trait",
  "chrono",
