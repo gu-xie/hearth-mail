@@ -1948,7 +1948,13 @@ function MainApp() {
           setSettingsReconnectAccountId(null);
           setView(settingsReturnViewRef.current);
         }}
-        onAccountsChanged={() => void refreshInboxData()}
+        onAccountsChanged={() => {
+          void refreshInboxData();
+          if (!showDemoData) {
+            void refreshCalendars();
+            void refreshEvents();
+          }
+        }}
         spaces={showDemoData ? demoSpaces : spaces}
         spacesApi={showDemoData ? demoSpacesApi : undefined}
         onSpacesChanged={() => {

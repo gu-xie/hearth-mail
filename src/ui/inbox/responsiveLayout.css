@@ -1,11 +1,18 @@
 /* Pane widths are stored separately from the current viewport's adaptive mode. */
 /* Keep structural pane widths instant to avoid full-tree reflow & container-query thrash. */
 .app-shell[data-resizing] { cursor: col-resize; user-select: none; -webkit-user-select: none; }
-.app-shell[data-sidebar="rail"] { --rail-width: 52px; }
+/* Keep macOS traffic-light buttons (x=16..68) centered inside the collapsed rail
+   when present; Windows and macOS fullscreen set --titlebar-inset: 0px -> 52px. */
+.app-shell[data-sidebar="rail"] { --rail-width: max(52px, calc(var(--titlebar-inset) - 4px)); }
 .app-shell[data-sidebar="rail"] .sidebar { width: var(--rail-width); }
 .app-shell[data-sidebar="rail"] .titlebar { padding: 0; justify-content: center; }
 .app-shell[data-sidebar="rail"] .brand-tag > span { display: none; }
 .app-shell[data-sidebar="rail"] .brand-tag { justify-content: center; }
+/* Hide the emblem inside the rail titlebar on windowed macOS so it never sits
+   behind the native traffic-light buttons. */
+:root:not([data-platform="windows"]):not([data-fullscreen="true"]) .app-shell[data-sidebar="rail"] .titlebar .brand-tag {
+  display: none;
+}
 .app-shell[data-sidebar="rail"] .sidebar-top-actions { flex-direction: column; align-items: center; }
 .app-shell[data-sidebar="rail"] .btn-compose { flex: none; width: 32px; justify-content: center; padding: 0; }
 .app-shell[data-sidebar="rail"] .nav-label { display: none; }
