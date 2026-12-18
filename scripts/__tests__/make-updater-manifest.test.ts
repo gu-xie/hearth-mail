@@ -268,7 +268,7 @@ describe("make-updater-manifest", () => {
       path.resolve(__dirname, "../../.github/workflows/ci.yml"),
       "utf8",
     );
-    expect(ci).not.toContain("self-hosted");
+    expect(ci).not.toContain("macos-15");
     expect(ci).toContain("  linux-rust-check:");
     const macIdx = ci.indexOf("  macos-rust-and-smoke:");
     const rustIdx = ci.indexOf("  windows-rust-check:");
@@ -280,7 +280,8 @@ describe("make-updater-manifest", () => {
     expect(benchIdx).toBeGreaterThan(nsisIdx);
 
     const macJob = ci.slice(macIdx, rustIdx);
-    expect(macJob).toContain("runs-on: macos-15");
+    expect(macJob).toContain("runs-on: [self-hosted, macOS, ARM64, mac-mini]");
+    expect(macJob).toContain("github.event.pull_request.head.repo.full_name == github.repository");
 
     const rustJob = ci.slice(rustIdx, nsisIdx);
     expect(rustJob).toContain("runs-on: windows-latest");

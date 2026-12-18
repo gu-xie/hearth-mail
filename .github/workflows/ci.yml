@@ -225,28 +225,16 @@ jobs:
   macos-rust-and-smoke:
     name: macOS Rust & Smoke Test
     needs: [changes]
-    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || (github.event_name == 'pull_request' && needs.changes.outputs.run_macos_pr == 'true') || (github.event_name != 'pull_request' && (needs.changes.outputs.run_rust != 'false' || needs.changes.outputs.run_macos_pr == 'true'))) }}
-    # Keep the Mac mini runner strictly for release.yml.
-    # All PR, main-push, and manual CI runs use ephemeral GitHub-hosted macos-15.
-    runs-on: macos-15
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || (github.event_name == 'pull_request' && needs.changes.outputs.run_macos_pr == 'true') || (github.event_name != 'pull_request' && (needs.changes.outputs.run_rust != 'false' || needs.changes.outputs.run_macos_pr == 'true'))) }}
+    # Run macOS CI on the isolated Mac mini runner (never on GitHub-hosted macOS runners)
+    # to avoid hosted macOS queue times. Fork PRs are skipped here (and blocked fail-closed
+    # by /opt/gha-runner/hooks/job-started.sh + repo all_external_contributors approval).
+    runs-on: [self-hosted, macOS, ARM64, mac-mini]
     timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          components: clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: "macos-rust-ci-v1"
-          cache-on-failure: true
 
       - name: Verify local build tools
         run: |
