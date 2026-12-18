@@ -101,7 +101,7 @@
   right: 0;
   bottom: 0;
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-5);
-  background: linear-gradient(to right, transparent, var(--row-actions-fade-hover) 28%);
+  background: transparent;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -116,9 +116,19 @@
   visibility: visible;
   pointer-events: auto;
 }
-.thread-row.thread-row.selected .row-actions-hover,
-.thread-row.thread-row.multi-selected .row-actions-hover {
-  background: linear-gradient(to right, transparent, var(--row-actions-fade-selected) 28%);
+/* Fade the row snippet/subject smoothly behind the floating hover actions instead of
+   painting an opaque rectangle, so translucent/Atmosphere rows blend seamlessly. */
+.thread-list:not([data-triage-hover-lock]) .thread-row.thread-row:hover .row-line-3,
+.thread-row.thread-row:focus-within .row-line-3,
+.thread-list:not([data-triage-hover-lock]) .thread-row.thread-row.dense:hover .row-line-2,
+.thread-row.thread-row.dense:focus-within .row-line-2 {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 116px), transparent calc(100% - 92px));
+  mask-image: linear-gradient(to right, black calc(100% - 116px), transparent calc(100% - 92px));
+}
+.thread-list:not([data-triage-hover-lock]) .thread-row.thread-row:hover .row-pills,
+.thread-row.thread-row:focus-within .row-pills {
+  opacity: 0;
+  visibility: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {

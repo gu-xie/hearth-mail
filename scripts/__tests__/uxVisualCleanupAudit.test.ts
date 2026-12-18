@@ -44,8 +44,8 @@ describe("UX visual cleanup regression guards", () => {
     const interactionsCss = read("src/ui/shared/interactions.css");
     expect(inboxCss).toMatch(/\.thread-list\s*\{[^}]*overflow-x:\s*hidden;/s);
     expect(inboxCss).toContain(".thread-row.dense");
-    expect(interactionsCss).toContain("var(--row-actions-fade-hover)");
-    expect(interactionsCss).toContain("var(--row-actions-fade-selected)");
+    expect(interactionsCss).toContain("mask-image:");
+    expect(interactionsCss).toContain("background: transparent;");
     expect(interactionsCss).toContain(":where(button, a, summary");
   });
 
