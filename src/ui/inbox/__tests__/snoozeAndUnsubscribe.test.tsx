@@ -214,19 +214,11 @@ describe("Snooze and One-Click Unsubscribe", () => {
     expect(trigger).not.toBeNull();
     expect(onUnsubscribe).not.toHaveBeenCalled();
 
-    act(() => {
-      trigger.click();
-    });
-    const confirmBox = document.querySelector('[data-testid="thread-unsubscribe-confirm"]')!;
-    expect(confirmBox.textContent).toContain("unsub.digest.example.com");
-
-    const confirmBtn = document.querySelector<HTMLButtonElement>(
-      '[data-testid="thread-unsubscribe-confirm-btn"]',
-    )!;
     await act(async () => {
-      confirmBtn.click();
+      trigger.click();
       await Promise.resolve();
     });
+    expect(document.querySelector('[data-testid="thread-unsubscribe-confirm"]')).toBeNull();
 
     expect(onUnsubscribe).toHaveBeenCalledWith(
       t,

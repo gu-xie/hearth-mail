@@ -7,7 +7,6 @@ import {
   type ContactIndexState,
   type ContactSourcesStatus,
   type ForgottenContact,
-  type GooglePeopleAccountStatus,
   type MacOsContactsPermission,
 } from "../../contracts";
 import { KeyboardHint } from "../shared/KeyboardHint";
@@ -140,19 +139,6 @@ function formatCount(count: number, singular: string, plural: string): string {
   return `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
 }
 
-function missingGoogleContactsScopeLabel(
-  account: GooglePeopleAccountStatus,
-): string | null {
-  if (!account.authorized) return null;
-  if (!account.saved_contacts_granted && account.other_contacts_granted) {
-    return "Saved contacts not granted (contacts.readonly)";
-  }
-  if (account.saved_contacts_granted && !account.other_contacts_granted) {
-    return "Other contacts not granted (contacts.other.readonly)";
-  }
-  return null;
-}
-
 export interface ContactsSettingsProps {
   accounts?: readonly Account[];
   /** Injectable API for tests or browser preview; defaults to `hearthApi` in Tauri. */
@@ -202,13 +188,6 @@ export function ContactsSettings({
     error: boolean;
     text: string;
   } | null>(null);
-
-  const [peopleBusyByAccount, setPeopleBusyByAccount] = useState<
-    Record<string, "enabling" | "disabling" | "refreshing" | "granting">
-  >({});
-  const [peopleFeedbackByAccount, setPeopleFeedbackByAccount] = useState<
-    Record<string, { error: boolean; text: string }>
-  >({});
 
   const loadForgotten = useCallback(async () => {
     setForgottenLoading(true);
@@ -381,187 +360,6 @@ export function ContactsSettings({
     }
   }
 
-  async function handleToggleGooglePeople(account: GooglePeopleAccountStatus) {
-    const nextEnabled = !account.enabled;
-    if (nextEnabled && (!account.eligible || !account.authorized)) {
-      return;
-    }
-    setPeopleBusyByAccount((prev) => ({
-      ...prev,
-      [account.account_id]: nextEnabled ? "enabling" : "disabling",
-    }));
-    setPeopleFeedbackByAccount((prev) => {
-      const copy = { ...prev };
-      delete copy[account.account_id];
-      return copy;
-    });
-    try {
-      const next = await api.setGooglePeopleContactsEnabled(
-        account.account_id,
-        nextEnabled,
-      );
-      setSourcesStatus(next);
-      const updated = next.google_people.find(
-        (item) => item.account_id === account.account_id,
-      );
-      if (nextEnabled) {
-        if (updated?.enabled) {
-          setPeopleFeedbackByAccount((prev) => ({
-            ...prev,
-            [account.account_id]: {
-              error: false,
-              text: `Google contacts enabled · ${formatCount(updated.synced_count, "address", "addresses")} imported.`,
-            },
-          }));
-        } else if (updated?.last_error) {
-          setPeopleFeedbackByAccount((prev) => ({
-            ...prev,
-            [account.account_id]: {
-              error: true,
-              text: updated.last_error!,
-            },
-          }));
-        }
-      } else {
-        setPeopleFeedbackByAccount((prev) => ({
-          ...prev,
-          [account.account_id]: {
-            error: false,
-            text: "Google contacts turned off and imported contacts removed.",
-          },
-        }));
-      }
-    } catch (err) {
-      setPeopleFeedbackByAccount((prev) => ({
-        ...prev,
-        [account.account_id]: {
-          error: true,
-          text:
-            err instanceof Error
-              ? err.message
-              : "Could not update Google contacts.",
-        },
-      }));
-    } finally {
-      setPeopleBusyByAccount((prev) => {
-        const copy = { ...prev };
-        delete copy[account.account_id];
-        return copy;
-      });
-    }
-  }
-
-  async function handleGrantGoogleContactsAccess(
-    account: GooglePeopleAccountStatus,
-  ) {
-    if (!account.eligible) return;
-    setPeopleBusyByAccount((prev) => ({
-      ...prev,
-      [account.account_id]: "granting",
-    }));
-    setPeopleFeedbackByAccount((prev) => {
-      const copy = { ...prev };
-      delete copy[account.account_id];
-      return copy;
-    });
-    try {
-      const next = await api.grantGooglePeopleContactsAccess(
-        account.account_id,
-      );
-      setSourcesStatus(next);
-      const updated = next.google_people.find(
-        (item) => item.account_id === account.account_id,
-      );
-      if (updated?.last_error) {
-        setPeopleFeedbackByAccount((prev) => ({
-          ...prev,
-          [account.account_id]: {
-            error: true,
-            text: updated.last_error!,
-          },
-        }));
-      } else if (updated?.enabled) {
-        setPeopleFeedbackByAccount((prev) => ({
-          ...prev,
-          [account.account_id]: {
-            error: false,
-            text: `Google contacts enabled · ${formatCount(updated.synced_count, "address", "addresses")} imported.`,
-          },
-        }));
-      }
-    } catch (err) {
-      setPeopleFeedbackByAccount((prev) => ({
-        ...prev,
-        [account.account_id]: {
-          error: true,
-          text:
-            err instanceof Error
-              ? err.message
-              : "Could not grant Google contacts access.",
-        },
-      }));
-    } finally {
-      setPeopleBusyByAccount((prev) => {
-        const copy = { ...prev };
-        delete copy[account.account_id];
-        return copy;
-      });
-    }
-  }
-
-  async function handleRefreshGooglePeople(account: GooglePeopleAccountStatus) {
-    setPeopleBusyByAccount((prev) => ({
-      ...prev,
-      [account.account_id]: "refreshing",
-    }));
-    setPeopleFeedbackByAccount((prev) => {
-      const copy = { ...prev };
-      delete copy[account.account_id];
-      return copy;
-    });
-    try {
-      const next = await api.refreshGooglePeopleContacts(account.account_id);
-      setSourcesStatus(next);
-      const updated = next.google_people.find(
-        (item) => item.account_id === account.account_id,
-      );
-      if (updated?.last_error) {
-        setPeopleFeedbackByAccount((prev) => ({
-          ...prev,
-          [account.account_id]: {
-            error: true,
-            text: updated.last_error!,
-          },
-        }));
-      } else {
-        setPeopleFeedbackByAccount((prev) => ({
-          ...prev,
-          [account.account_id]: {
-            error: false,
-            text: `Refreshed Google contacts · ${formatCount(updated?.synced_count ?? 0, "address", "addresses")} imported.`,
-          },
-        }));
-      }
-    } catch (err) {
-      setPeopleFeedbackByAccount((prev) => ({
-        ...prev,
-        [account.account_id]: {
-          error: true,
-          text:
-            err instanceof Error
-              ? err.message
-              : "Could not refresh Google contacts.",
-        },
-      }));
-    } finally {
-      setPeopleBusyByAccount((prev) => {
-        const copy = { ...prev };
-        delete copy[account.account_id];
-        return copy;
-      });
-    }
-  }
-
   const totalIndexedMessages = indexStates.reduce(
     (sum, s) => sum + (s.indexed_message_count || 0),
     0,
@@ -578,9 +376,7 @@ export function ContactsSettings({
       ? macosFeedback.text
       : macos.last_error || null;
 
-  const activeOptionalCount =
-    (showMacosContacts && macos.enabled ? 1 : 0) +
-    sourcesStatus.google_people.filter((acct) => acct.enabled).length;
+  const activeOptionalCount = showMacosContacts && macos.enabled ? 1 : 0;
 
   return (
     <div>
@@ -633,7 +429,8 @@ export function ContactsSettings({
         <p className="hearth-section-copy">
           Optional sources are off by default. Imported contacts with no mail
           history always rank below people you have written to, and turning a
-          source off deletes all rows it imported.
+          source off deletes all rows it imported. Manage account-level contact
+          sync under <strong>Accounts &amp; Connections</strong>.
         </p>
 
         {sourcesLoading ? (
@@ -749,213 +546,12 @@ export function ContactsSettings({
               </div>
             )}
 
-            <div
-              className="hearth-contacts-source-block"
-              data-contact-source="google_people"
-              data-setting-id="contacts-google"
-            >
-              <div className="hearth-toggle-title">Google contacts</div>
-              <div className="hearth-toggle-desc">
-                Imports names and email addresses from your Google saved
-                contacts (<code className="hearth-mono">contacts.readonly</code>)
-                and Other contacts (
-                <code className="hearth-mono">contacts.other.readonly</code>)
-                for local recipient autocomplete. Read-only contacts access is
-                requested at Google sign-in and can be turned off at any time.
-                Turning it off deletes imported Google contacts for that
-                account.
+            {!showMacosContacts && (
+              <div className="hearth-empty-note">
+                Google contacts sync is configured per account under{" "}
+                <strong>Accounts &amp; Connections</strong>.
               </div>
-
-              {sourcesStatus.google_people.length === 0 ? (
-                <div className="hearth-empty-note hearth-contacts-people-empty">
-                  No Google accounts connected yet. Connect a Google account in
-                  Accounts &amp; Connections to use Google contacts.
-                </div>
-              ) : (
-                <ul
-                  className="hearth-contacts-account-list"
-                  aria-label="Google contacts accounts"
-                >
-                  {sourcesStatus.google_people.map((acct) => {
-                    const busy = peopleBusyByAccount[acct.account_id] ?? null;
-                    const feedback =
-                      peopleFeedbackByAccount[acct.account_id] ?? null;
-                    const lastSynced = formatIsoTimestamp(acct.last_synced_at);
-                    const errorBanner = feedback?.error
-                      ? feedback.text
-                      : acct.last_error || null;
-                    const missingScopeLabel =
-                      missingGoogleContactsScopeLabel(acct);
-                    const isPartialScope = missingScopeLabel !== null;
-                    const isNotGranted = acct.eligible && !acct.authorized;
-
-                    return (
-                      <li
-                        key={acct.account_id}
-                        className="hearth-contacts-people-card"
-                      >
-                        <div className="hearth-contacts-people-top">
-                          <div className="hearth-contacts-row-info">
-                            <div className="hearth-contacts-row-primary">
-                              <span className="hearth-contacts-row-name hearth-mono">
-                                {acct.email}
-                              </span>
-                              {!acct.eligible ? (
-                                <span className="hearth-badge hearth-badge-neutral">
-                                  Unavailable
-                                </span>
-                              ) : isNotGranted ? (
-                                <span className="hearth-badge hearth-badge-neutral">
-                                  Not granted
-                                </span>
-                              ) : acct.enabled ? (
-                                <span className="hearth-badge badge-mac">
-                                  On
-                                </span>
-                              ) : (
-                                <span className="hearth-badge hearth-badge-neutral">
-                                  Off
-                                </span>
-                              )}
-                              {acct.eligible && isPartialScope && (
-                                <span className="hearth-badge badge-cloud">
-                                  Partial access
-                                </span>
-                              )}
-                            </div>
-
-                            {!acct.eligible ? (
-                              <div className="hearth-contacts-row-meta">
-                                {acct.ineligible_reason ||
-                                  "Reconnect this Google account in Accounts & Connections to manage Google contacts."}
-                              </div>
-                            ) : (
-                              <div className="hearth-contacts-source-meta hearth-tabular">
-                                <span
-                                  className={`hearth-status-dot ${
-                                    errorBanner
-                                      ? "error"
-                                      : acct.enabled && acct.authorized
-                                        ? isPartialScope
-                                          ? "warn"
-                                          : "ok"
-                                        : "neutral"
-                                  }`}
-                                  aria-hidden="true"
-                                />
-                                {busy === "granting" ? (
-                                  <span>
-                                    Waiting for browser consent &amp; syncing…
-                                  </span>
-                                ) : busy === "enabling" ? (
-                                  <span>Importing Google contacts…</span>
-                                ) : busy === "disabling" ? (
-                                  <span>Removing imported contacts…</span>
-                                ) : busy === "refreshing" ? (
-                                  <span>Refreshing…</span>
-                                ) : isNotGranted ? (
-                                  <span>Contacts access not granted</span>
-                                ) : acct.enabled ? (
-                                  <>
-                                    <span>
-                                      {formatCount(
-                                        acct.synced_count,
-                                        "address",
-                                        "addresses",
-                                      )}{" "}
-                                      imported
-                                    </span>
-                                    {lastSynced && (
-                                      <span>· Synced {lastSynced}</span>
-                                    )}
-                                    {missingScopeLabel && (
-                                      <span>· {missingScopeLabel}</span>
-                                    )}
-                                  </>
-                                ) : (
-                                  <>
-                                    <span>Off</span>
-                                    {missingScopeLabel && (
-                                      <span>· {missingScopeLabel}</span>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="hearth-contacts-source-actions">
-                            {acct.eligible && (isNotGranted || isPartialScope) && (
-                              <button
-                                type="button"
-                                className="hearth-btn small"
-                                disabled={busy !== null}
-                                aria-label={`Grant Google contacts access for ${acct.email}`}
-                                onClick={() =>
-                                  void handleGrantGoogleContactsAccess(acct)
-                                }
-                              >
-                                {busy === "granting"
-                                  ? "Granting…"
-                                  : "Grant access"}
-                              </button>
-                            )}
-                            {acct.eligible && acct.authorized && acct.enabled && (
-                              <button
-                                type="button"
-                                className="hearth-btn small"
-                                disabled={busy !== null}
-                                aria-label={`Refresh Google contacts for ${acct.email}`}
-                                onClick={() =>
-                                  void handleRefreshGooglePeople(acct)
-                                }
-                              >
-                                {busy === "refreshing"
-                                  ? "Refreshing…"
-                                  : "Refresh"}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={acct.enabled}
-                              aria-label={`Enable Google contacts for ${acct.email}`}
-                              disabled={
-                                !acct.eligible ||
-                                !acct.authorized ||
-                                busy !== null
-                              }
-                              className={`hearth-switch ${acct.enabled ? "on" : ""}`}
-                              onClick={() =>
-                                void handleToggleGooglePeople(acct)
-                              }
-                            />
-                          </div>
-                        </div>
-
-                        {errorBanner && (
-                          <div
-                            role="alert"
-                            className="hearth-alert-banner red hearth-contacts-source-banner"
-                          >
-                            {errorBanner}
-                          </div>
-                        )}
-
-                        {feedback && !feedback.error && (
-                          <div
-                            role="status"
-                            className="hearth-alert-banner green hearth-contacts-source-banner"
-                          >
-                            {feedback.text}
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
+            )}
           </>
         )}
       </div>

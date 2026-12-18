@@ -264,40 +264,21 @@ describe("Phase 4 Draft Sync UI (ACs 74–86, 108–113)", () => {
       />,
     );
 
-    const gmailRow = host.querySelector('[data-testid="settings-draft-sync-row-gmail-1"]');
-    expect(gmailRow?.textContent).toContain("Sync drafts with Gmail");
-    const gmailToggle = host.querySelector<HTMLButtonElement>(
-      '[data-testid="settings-draft-sync-toggle-gmail-1"]',
+    // Separate per-account draft sync rows are removed; Gmail drafts sync automatically by default.
+    expect(host.querySelector('[data-testid="settings-draft-sync-row-gmail-1"]')).toBeNull();
+    expect(host.querySelector('[data-testid="settings-draft-sync-row-imap-1"]')).toBeNull();
+
+    // Expanding each account row shows the Mail service status.
+    const expandGmail = host.querySelector<HTMLButtonElement>(
+      '[data-testid="account-expand-btn-gmail-1"]',
     )!;
-    expect(gmailToggle.getAttribute("aria-checked")).toBe("true");
-    expect(gmailToggle.disabled).toBe(false);
-
-    const imapRow = host.querySelector('[data-testid="settings-draft-sync-row-imap-1"]');
-    expect(imapRow?.textContent).toContain("Coming later");
-    const imapToggle = host.querySelector<HTMLButtonElement>(
-      '[data-testid="settings-draft-sync-toggle-imap-1"]',
-    )!;
-    expect(imapToggle.disabled).toBe(true);
-    expect(imapToggle.getAttribute("aria-checked")).toBe("false");
-
-    // Toggle Gmail sync OFF then back ON
     await act(async () => {
-      gmailToggle.click();
+      expandGmail.click();
     });
-    expect(setAccountEnabled).toHaveBeenCalledWith("gmail-1", false);
-    expect(gmailToggle.getAttribute("aria-checked")).toBe("false");
-
-    await act(async () => {
-      gmailToggle.click();
-    });
-    expect(setAccountEnabled).toHaveBeenCalledWith("gmail-1", true);
-    expect(gmailToggle.getAttribute("aria-checked")).toBe("true");
-
-    // Clicking disabled IMAP toggle does nothing
-    await act(async () => {
-      imapToggle.click();
-    });
-    expect(setAccountEnabled).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-testid="account-services-gmail-1"]')?.textContent).toContain(
+      "Syncs mail and drafts automatically with Gmail",
+    );
+    expect(setAccountEnabled).not.toHaveBeenCalled();
   });
 
   it("ComposeModal shows Saved to Gmail vs Saved on this Mac/PC vs Too large, blocks Send/Send later on Gmail conflict, passes gmail_draft_id on Send, and deletes remote on Discard (AC 75, 77, 79, 81, 83, 86)", async () => {

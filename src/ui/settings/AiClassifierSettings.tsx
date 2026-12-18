@@ -23,7 +23,9 @@ import {
 } from "../inbox/inboxState";
 import { PrivacyBadge, UrlPrivacyBadge } from "../privacy/PrivacyBadge.tsx";
 import {
+  DEFAULT_GEMINI_BASE_URL,
   DEFAULT_JEV_BASE_URL,
+  DEFAULT_OPENAI_BASE_URL,
   cloudProviderDisplayName,
   getClassifierProfileEffectiveUrl,
   getClassifierProfilePrivacyBadge,
@@ -109,6 +111,8 @@ interface EditorState {
   base_url: string;
   model: string;
   keychain_item: string;
+  api_key: string;
+  customModel: boolean;
 }
 
 const CLASSIFIER_KINDS: ReadonlyArray<{
@@ -117,9 +121,43 @@ const CLASSIFIER_KINDS: ReadonlyArray<{
 }> = [
   { value: "jev", label: "jev (Jev Cloud API)" },
   { value: "jev_compatible", label: "jev_compatible (Clef / Ollama / LAN)" },
+  { value: "gemini_decision", label: "gemini_decision (Gemini Decision 2)" },
+  { value: "openai_decision", label: "openai_decision (OpenAI Decisions — gpt-6-luna)" },
   { value: "logprob", label: "logprob (OpenAI Logprobs)" },
   { value: "off", label: "off (Local Rule Fallback)" },
 ];
+
+const CLASSIFIER_PRESETS: Partial<
+  Record<
+    ClassifierProfileKind,
+    { id: string; base_url: string; model: string; keychain_item: string }
+  >
+> = {
+  jev: {
+    id: "jev",
+    base_url: DEFAULT_JEV_BASE_URL,
+    model: "jev-latest",
+    keychain_item: "hearth.jev",
+  },
+  jev_compatible: {
+    id: "",
+    base_url: "http://127.0.0.1:11434",
+    model: "clef-flash",
+    keychain_item: "",
+  },
+  gemini_decision: {
+    id: "gemini",
+    base_url: DEFAULT_GEMINI_BASE_URL,
+    model: "gemini-decision-2",
+    keychain_item: "hearth.gemini",
+  },
+  openai_decision: {
+    id: "openai",
+    base_url: DEFAULT_OPENAI_BASE_URL,
+    model: "gpt-6-luna",
+    keychain_item: "hearth.openai",
+  },
+};
 
 function formatRuleTimestamp(epochSeconds: number | null | undefined): string {
   if (!epochSeconds || !Number.isFinite(epochSeconds)) return "Never";
@@ -168,6 +206,12 @@ export function AiClassifierSettings({
   const backfillCtx = useContext(ClassifierBackfillContext);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
+  const [editorModels, setEditorModels] = useState<string[]>([]);
+  const [editorValidating, setEditorValidating] = useState(false);
+  const [editorValidationMsg, setEditorValidationMsg] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResult, setTestResult] =
     useState<ClassifierConnectionTestResult | null>(null);
@@ -346,6 +390,8 @@ export function AiClassifierSettings({
 
   function openAddEditor() {
     setEditorError(null);
+    setEditorModels([]);
+    setEditorValidationMsg(null);
     setEditor({
       mode: "add",
       id: "",
@@ -353,11 +399,15 @@ export function AiClassifierSettings({
       base_url: "http://127.0.0.1:11434",
       model: "clef-flash",
       keychain_item: "",
+      api_key: "",
+      customModel: false,
     });
   }
 
   function openEditEditor(id: string, profile: ClassifierProfile) {
     setEditorError(null);
+    setEditorModels([]);
+    setEditorValidationMsg(null);
     setEditor({
       mode: "edit",
       originalId: id,
@@ -366,10 +416,79 @@ export function AiClassifierSettings({
       base_url: profile.base_url ?? "",
       model: profile.model ?? "",
       keychain_item: profile.keychain_item ?? "",
+      api_key: "",
+      customModel: false,
     });
   }
 
-  function handleSaveEditor(e: React.FormEvent) {
+  function handleEditorKindChange(nextKind: ClassifierProfileKind) {
+    setEditor((prev) => {
+      if (!prev) return prev;
+      const preset = CLASSIFIER_PRESETS[nextKind];
+      const next: EditorState = {
+        ...prev,
+        kind: nextKind,
+        customModel: false,
+      };
+      if (prev.mode === "add" && preset) {
+        next.base_url = preset.base_url;
+        next.model = preset.model;
+        next.keychain_item = preset.keychain_item;
+        const prevPresetIds = Object.values(CLASSIFIER_PRESETS)
+          .map((p) => p?.id)
+          .filter(Boolean);
+        if (!prev.id.trim() || prevPresetIds.includes(prev.id.trim())) {
+          next.id = preset.id;
+        }
+      }
+      return next;
+    });
+    setEditorModels([]);
+    setEditorValidationMsg(null);
+    setEditorError(null);
+  }
+
+  async function handleValidateEditorModels() {
+    if (!editor || editor.kind === "off") return;
+    setEditorValidating(true);
+    setEditorValidationMsg(null);
+    setEditorError(null);
+    try {
+      const normalizedId = normalizeProfileId(editor.id);
+      const effectiveKeychain =
+        editor.keychain_item.trim() ||
+        (normalizedId ? defaultKeychainItemForProfile("classifier", normalizedId) : "");
+      const res = await hearthApi.fetchAiProviderModels({
+        role: "classifier",
+        kind: editor.kind,
+        base_url: editor.base_url.trim() || null,
+        keychain_item: effectiveKeychain || null,
+        api_key: editor.api_key.trim() || null,
+      });
+      setEditorValidationMsg({ ok: res.ok, text: res.message });
+      if (res.ok && res.models.length > 0) {
+        setEditorModels(res.models);
+        setEditor((prev) => {
+          if (!prev) return prev;
+          const keepCurrent = prev.model.trim() && res.models.includes(prev.model.trim());
+          return {
+            ...prev,
+            model: keepCurrent ? prev.model.trim() : res.models[0],
+            customModel: false,
+          };
+        });
+      }
+    } catch (err) {
+      setEditorValidationMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setEditorValidating(false);
+    }
+  }
+
+  async function handleSaveEditor(e: React.FormEvent) {
     e.preventDefault();
     if (!editor) return;
 
@@ -394,11 +513,16 @@ export function AiClassifierSettings({
       return;
     }
 
+    const trimmedApiKey = editor.api_key.trim();
+    const resolvedKeychainItem =
+      editor.keychain_item.trim() ||
+      (trimmedApiKey ? defaultKeychainItemForProfile("classifier", normalizedId) : "");
+
     const candidateProfile = sanitizeClassifierProfile({
       kind: editor.kind,
       base_url: trimmedUrl || null,
       model: editor.model.trim() || null,
-      keychain_item: editor.keychain_item.trim() || null,
+      keychain_item: resolvedKeychainItem || null,
     });
 
     if (
@@ -409,6 +533,18 @@ export function AiClassifierSettings({
       return;
     }
 
+    if (trimmedApiKey && resolvedKeychainItem) {
+      try {
+        await hearthApi.setProviderSecret(resolvedKeychainItem, trimmedApiKey);
+        handleSecretStatusChange(resolvedKeychainItem, true);
+      } catch (err) {
+        setEditorError(
+          `Could not save API key to ${secretStoreShortName()}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return;
+      }
+    }
+
     const next = upsertClassifierProfile(
       config,
       normalizedId,
@@ -417,6 +553,8 @@ export function AiClassifierSettings({
     );
     onChange(next);
     setEditor(null);
+    setEditorModels([]);
+    setEditorValidationMsg(null);
     setEditorError(null);
   }
 
@@ -722,7 +860,16 @@ export function AiClassifierSettings({
                   {effectiveUnclassifiedCount} unclassified
                 </span>
               )}
-            <span className="hearth-badge badge-mac">
+            <span
+              className={`hearth-badge ${
+                activeProfile && getClassifierProfilePrivacyBadge(activeProfile)?.is_cloud
+                  ? "badge-cloud"
+                  : activeProfile &&
+                      getClassifierProfilePrivacyBadge(activeProfile)?.scope === "on_your_network"
+                    ? "badge-lan"
+                    : "badge-mac"
+              }`}
+            >
               Active: {config.classifier.active}
               {activeProfile?.model ? ` (${activeProfile.model})` : ""}
             </span>
@@ -1083,7 +1230,10 @@ export function AiClassifierSettings({
                   <div className="hearth-profile-url">
                     {effectiveUrl
                       ? `${effectiveUrl}${
-                          profile.kind === "jev" && !profile.base_url
+                          (profile.kind === "jev" ||
+                            profile.kind === "gemini_decision" ||
+                            profile.kind === "openai_decision") &&
+                          !profile.base_url
                             ? " (default)"
                             : ""
                         }`
@@ -1245,13 +1395,12 @@ export function AiClassifierSettings({
                   : `Edit Classifier Profile (${editor.originalId})`}
               </span>
               <UrlPrivacyBadge
-                url={
-                  editor.kind === "off"
-                    ? null
-                    : editor.kind === "jev"
-                      ? editor.base_url.trim() || DEFAULT_JEV_BASE_URL
-                      : editor.base_url
-                }
+                url={getClassifierProfileEffectiveUrl({
+                  kind: editor.kind,
+                  base_url: editor.base_url.trim() || null,
+                  model: editor.model.trim() || null,
+                  keychain_item: editor.keychain_item.trim() || null,
+                })}
                 fallbackLabel={
                   editor.kind === "off"
                     ? staysOnDeviceLabel()
@@ -1292,10 +1441,7 @@ export function AiClassifierSettings({
                   className="hearth-select"
                   value={editor.kind}
                   onChange={(e) =>
-                    setEditor({
-                      ...editor,
-                      kind: e.target.value as ClassifierProfileKind,
-                    })
+                    handleEditorKindChange(e.target.value as ClassifierProfileKind)
                   }
                 >
                   {CLASSIFIER_KINDS.map((k) => (
@@ -1322,13 +1468,61 @@ export function AiClassifierSettings({
                       placeholder={
                         editor.kind === "jev"
                           ? DEFAULT_JEV_BASE_URL
-                          : "http://127.0.0.1:11434"
+                          : editor.kind === "gemini_decision"
+                            ? DEFAULT_GEMINI_BASE_URL
+                            : editor.kind === "openai_decision"
+                              ? DEFAULT_OPENAI_BASE_URL
+                              : "http://127.0.0.1:11434"
                       }
                       value={editor.base_url}
                       onChange={(e) =>
                         setEditor({ ...editor, base_url: e.target.value })
                       }
                     />
+                  </div>
+
+                  <div className="hearth-config-field hearth-config-field-full">
+                    <label
+                      htmlFor="clf-edit-apikey"
+                      className="hearth-config-field-label"
+                    >
+                      API key (optional — saved to {secretStoreShortName()}, never in config.toml)
+                    </label>
+                    <div className="hearth-keychain-form">
+                      <input
+                        id="clf-edit-apikey"
+                        type="password"
+                        className="hearth-input compact"
+                        autoComplete="off"
+                        placeholder={
+                          editor.mode === "edit"
+                            ? `Paste new key or leave blank to use saved ${secretStoreShortName()} key`
+                            : `Paste API key (${secretStoreShortName()} only)`
+                        }
+                        value={editor.api_key}
+                        onChange={(e) =>
+                          setEditor({ ...editor, api_key: e.target.value })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="hearth-btn small"
+                        data-testid="clf-edit-validate-btn"
+                        disabled={editorValidating}
+                        onClick={() => void handleValidateEditorModels()}
+                      >
+                        {editorValidating ? "Validating…" : "Validate & load models"}
+                      </button>
+                    </div>
+                    {editorValidationMsg && (
+                      <div
+                        role={editorValidationMsg.ok ? "status" : "alert"}
+                        className={`hearth-toggle-desc ${editorValidationMsg.ok ? "hearth-test-status-ok" : "hearth-test-status-error"}`}
+                        data-testid="clf-edit-validation-msg"
+                      >
+                        {editorValidationMsg.text}
+                      </div>
+                    )}
                   </div>
 
                   <div className="hearth-config-field">
@@ -1338,16 +1532,48 @@ export function AiClassifierSettings({
                     >
                       model
                     </label>
-                    <input
-                      id="clf-edit-model"
-                      type="text"
-                      className="hearth-input hearth-mono"
-                      placeholder="clef-flash"
-                      value={editor.model}
-                      onChange={(e) =>
-                        setEditor({ ...editor, model: e.target.value })
-                      }
-                    />
+                    {editorModels.length > 0 && !editor.customModel ? (
+                      <select
+                        id="clf-edit-model"
+                        className="hearth-select hearth-mono"
+                        data-testid="clf-edit-model-select"
+                        value={editor.model}
+                        onChange={(e) => {
+                          if (e.target.value === "__custom__") {
+                            setEditor({ ...editor, customModel: true });
+                          } else {
+                            setEditor({ ...editor, model: e.target.value });
+                          }
+                        }}
+                      >
+                        {editor.model && !editorModels.includes(editor.model) && (
+                          <option value={editor.model}>{editor.model}</option>
+                        )}
+                        {editorModels.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                        <option value="__custom__">Custom model ID…</option>
+                      </select>
+                    ) : (
+                      <input
+                        id="clf-edit-model"
+                        type="text"
+                        className="hearth-input hearth-mono"
+                        placeholder={
+                          editor.kind === "gemini_decision"
+                            ? "gemini-decision-2"
+                            : editor.kind === "openai_decision"
+                              ? "gpt-6-luna"
+                              : "clef-flash"
+                        }
+                        value={editor.model}
+                        onChange={(e) =>
+                          setEditor({ ...editor, model: e.target.value })
+                        }
+                      />
+                    )}
                   </div>
 
                   <div className="hearth-config-field hearth-config-field-full">
@@ -1376,12 +1602,12 @@ export function AiClassifierSettings({
             </div>
 
             {(() => {
-              const editorUrl =
-                editor.kind === "off"
-                  ? null
-                  : editor.kind === "jev"
-                    ? editor.base_url.trim() || DEFAULT_JEV_BASE_URL
-                    : editor.base_url;
+              const editorUrl = getClassifierProfileEffectiveUrl({
+                kind: editor.kind,
+                base_url: editor.base_url.trim() || null,
+                model: editor.model.trim() || null,
+                keychain_item: editor.keychain_item.trim() || null,
+              });
               const editorBadge = editorUrl
                 ? safeClassifyEndpointPrivacy(editorUrl)
                 : null;

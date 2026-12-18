@@ -141,7 +141,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   },
   calendar: {
     default_view: "week",
-    week_starts_on: "monday",
+    week_starts_on: "sunday",
     work_day_start_hour: 9,
     work_day_end_hour: 18,
     secondary_timezones: ["pt"],
@@ -578,7 +578,7 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
     },
     calendar: {
       default_view: config.calendar?.default_view ?? "week",
-      week_starts_on: config.calendar?.week_starts_on ?? "monday",
+      week_starts_on: config.calendar?.week_starts_on ?? "sunday",
       work_day_start_hour:
         typeof config.calendar?.work_day_start_hour === "number"
           ? config.calendar.work_day_start_hour

@@ -4,10 +4,13 @@
 //! HARD RULE #2: API keys come exclusively from `SecretStore`; never hardcode or log secrets/email content.
 //! HARD RULE #3: Every outbound HTTP call records a `NetworkLogEntry` with `purpose = NetworkLogPurpose::Draft`.
 
+pub mod anthropic;
 pub mod network_log;
 pub mod provider;
 pub mod router;
 pub mod summarize;
+
+pub use anthropic::{AnthropicDraftProvider, ANTHROPIC_API_VERSION};
 
 pub use network_log::{
     sqlite_network_log_sink, InMemoryNetworkLogSink, NetworkLogSink, SqliteNetworkLogSink,

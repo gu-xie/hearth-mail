@@ -1567,10 +1567,14 @@ pub fn classifier_profile_requires_missing_key(
     if profile.kind == ClassifierProfileKind::Off {
         return false;
     }
-    let is_cloud = profile.kind == ClassifierProfileKind::Jev
-        || classifier_profile_privacy_badge(profile)
-            .map(|b| b.is_cloud)
-            .unwrap_or(false);
+    let is_cloud = matches!(
+        profile.kind,
+        ClassifierProfileKind::Jev
+            | ClassifierProfileKind::GeminiDecision
+            | ClassifierProfileKind::OpenaiDecision
+    ) || classifier_profile_privacy_badge(profile)
+        .map(|b| b.is_cloud)
+        .unwrap_or(false);
     is_cloud && !has_non_empty_secret(secrets, profile.keychain_item.as_deref())
 }
 

@@ -9,6 +9,12 @@ import {
 import { onThisDeviceLabel, staysOnDeviceLabel } from "../shared/platform";
 
 export const DEFAULT_JEV_BASE_URL = "https://api.typesafe.ai";
+export const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
+export const DEFAULT_GEMINI_OPENAI_BASE_URL =
+  "https://generativelanguage.googleapis.com/v1beta/openai";
+export const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com";
+export const DEFAULT_OPENAI_API_V1_BASE_URL = "https://api.openai.com/v1";
+export const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 export const PRIVACY_POLICY_URL = "https://hearthmail.app/privacy.html";
 
 /**
@@ -49,13 +55,26 @@ export function cloudProviderDisplayName(
   if (kind === "jev" || isJevCloudHost(normalizedHost)) {
     return "TypeSafe Jev Cloud";
   }
-  if (normalizedHost === "api.openai.com" || normalizedHost.endsWith(".openai.com")) {
+  if (
+    kind === "openai" ||
+    kind === "openai_decision" ||
+    normalizedHost === "api.openai.com" ||
+    normalizedHost.endsWith(".openai.com")
+  ) {
     return "OpenAI";
   }
-  if (normalizedHost === "api.anthropic.com" || normalizedHost.endsWith(".anthropic.com")) {
+  if (
+    kind === "anthropic" ||
+    normalizedHost === "api.anthropic.com" ||
+    normalizedHost.endsWith(".anthropic.com")
+  ) {
     return "Anthropic";
   }
-  if (normalizedHost === "generativelanguage.googleapis.com") {
+  if (
+    kind === "gemini" ||
+    kind === "gemini_decision" ||
+    normalizedHost === "generativelanguage.googleapis.com"
+  ) {
     return "Google Gemini";
   }
   if (normalizedHost === "openrouter.ai" || normalizedHost.endsWith(".openrouter.ai")) {
@@ -335,23 +354,31 @@ export function getClassifierProfilePrivacyBadge(
   if (profile.kind === "off") {
     return offlinePrivacyBadge();
   }
-  if (profile.kind === "jev") {
-    return safeClassifyEndpointPrivacy(resolveJevBaseUrl(profile.base_url));
-  }
-  return safeClassifyEndpointPrivacy(profile.base_url);
+  return safeClassifyEndpointPrivacy(getClassifierProfileEffectiveUrl(profile));
 }
 
 /**
  * Computes the strict URL-derived `PrivacyBadge` for a `DraftProfile`.
  * Mirrors `draft_profile_privacy_badge` in `crates/core/src/config.rs`.
  */
+export function getDraftProfileEffectiveUrl(
+  profile: DraftProfile,
+): string | null {
+  const trimmed = profile.base_url?.trim() || null;
+  if (profile.kind === "off") return null;
+  if (profile.kind === "openai") return trimmed || DEFAULT_OPENAI_API_V1_BASE_URL;
+  if (profile.kind === "gemini") return trimmed || DEFAULT_GEMINI_OPENAI_BASE_URL;
+  if (profile.kind === "anthropic") return trimmed || DEFAULT_ANTHROPIC_BASE_URL;
+  return trimmed;
+}
+
 export function getDraftProfilePrivacyBadge(
   profile: DraftProfile,
 ): PrivacyBadge | null {
   if (profile.kind === "off") {
     return offlinePrivacyBadge();
   }
-  return safeClassifyEndpointPrivacy(profile.base_url);
+  return safeClassifyEndpointPrivacy(getDraftProfileEffectiveUrl(profile));
 }
 
 /**
@@ -366,7 +393,14 @@ export function getClassifierProfileEffectiveUrl(
   if (profile.kind === "jev") {
     return resolveJevBaseUrl(profile.base_url);
   }
-  return profile.base_url?.trim() || null;
+  const trimmed = profile.base_url?.trim() || null;
+  if (profile.kind === "gemini_decision") {
+    return trimmed || DEFAULT_GEMINI_BASE_URL;
+  }
+  if (profile.kind === "openai_decision") {
+    return trimmed || DEFAULT_OPENAI_BASE_URL;
+  }
+  return trimmed;
 }
 
 const NON_EMAIL_TEXT_EXTERNAL_PROVIDERS = new Set([

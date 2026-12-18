@@ -15,6 +15,79 @@ export const DEFAULT_SECONDARY_TIMEZONES: SecondaryTimezoneOption[] = [
   { id: "lon", label: "London (GMT)", shortLabel: "LON", iana: "Europe/London" },
 ];
 
+export const SECONDARY_TIMEZONE_CATALOG: SecondaryTimezoneOption[] = [
+  ...DEFAULT_SECONDARY_TIMEZONES,
+  { id: "America/Chicago", label: "Chicago (CT)", shortLabel: "CT", iana: "America/Chicago" },
+  { id: "America/Denver", label: "Denver (MT)", shortLabel: "MT", iana: "America/Denver" },
+  { id: "America/Phoenix", label: "Phoenix (MST)", shortLabel: "PHX", iana: "America/Phoenix" },
+  { id: "America/Anchorage", label: "Anchorage (AKT)", shortLabel: "AKT", iana: "America/Anchorage" },
+  { id: "Pacific/Honolulu", label: "Honolulu (HST)", shortLabel: "HST", iana: "Pacific/Honolulu" },
+  { id: "America/Toronto", label: "Toronto (ET)", shortLabel: "TOR", iana: "America/Toronto" },
+  { id: "America/Sao_Paulo", label: "São Paulo (BRT)", shortLabel: "SAO", iana: "America/Sao_Paulo" },
+  { id: "UTC", label: "UTC", shortLabel: "UTC", iana: "UTC" },
+  { id: "Europe/Paris", label: "Paris (CET)", shortLabel: "PAR", iana: "Europe/Paris" },
+  { id: "Europe/Berlin", label: "Berlin (CET)", shortLabel: "BER", iana: "Europe/Berlin" },
+  { id: "Europe/Zurich", label: "Zurich (CET)", shortLabel: "ZRH", iana: "Europe/Zurich" },
+  { id: "Asia/Dubai", label: "Dubai (GST)", shortLabel: "DXB", iana: "Asia/Dubai" },
+  { id: "Asia/Kolkata", label: "Mumbai (IST)", shortLabel: "IST", iana: "Asia/Kolkata" },
+  { id: "Asia/Singapore", label: "Singapore (SGT)", shortLabel: "SGT", iana: "Asia/Singapore" },
+  { id: "Asia/Hong_Kong", label: "Hong Kong (HKT)", shortLabel: "HKT", iana: "Asia/Hong_Kong" },
+  { id: "Asia/Shanghai", label: "Shanghai (CST)", shortLabel: "SHA", iana: "Asia/Shanghai" },
+  { id: "Asia/Tokyo", label: "Tokyo (JST)", shortLabel: "TYO", iana: "Asia/Tokyo" },
+  { id: "Asia/Seoul", label: "Seoul (KST)", shortLabel: "SEL", iana: "Asia/Seoul" },
+  { id: "Australia/Sydney", label: "Sydney (AET)", shortLabel: "SYD", iana: "Australia/Sydney" },
+  { id: "Pacific/Auckland", label: "Auckland (NZT)", shortLabel: "AKL", iana: "Pacific/Auckland" },
+];
+
+export function resolveSecondaryTimezone(
+  idOrIana: string,
+  referenceDate: Date = new Date(),
+): SecondaryTimezoneOption | null {
+  const trimmed = idOrIana.trim();
+  if (!trimmed) return null;
+  const known = SECONDARY_TIMEZONE_CATALOG.find(
+    (tz) => tz.id === trimmed || tz.iana === trimmed,
+  );
+  if (known) return known;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: trimmed,
+      timeZoneName: "short",
+    }).formatToParts(referenceDate);
+    const abbr = parts.find((p) => p.type === "timeZoneName")?.value ?? "";
+    const city = (trimmed.split("/").pop() ?? trimmed).replace(/_/g, " ");
+    const cleanAbbr =
+      abbr && !abbr.startsWith("GMT") && abbr.length <= 5
+        ? abbr.toUpperCase()
+        : city.slice(0, 3).toUpperCase();
+    return {
+      id: trimmed,
+      label: abbr ? `${city} (${abbr})` : city,
+      shortLabel: cleanAbbr,
+      iana: trimmed,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getAvailableIanaTimezones(): string[] {
+  const intlWithValues = Intl as unknown as {
+    supportedValuesOf?: (key: string) => string[];
+  };
+  if (typeof intlWithValues.supportedValuesOf === "function") {
+    try {
+      const supported = intlWithValues.supportedValuesOf("timeZone");
+      if (Array.isArray(supported) && supported.length > 0) {
+        return supported;
+      }
+    } catch {
+      // Fall back to curated catalog below.
+    }
+  }
+  return SECONDARY_TIMEZONE_CATALOG.map((tz) => tz.iana);
+}
+
 /**
  * Computes the live hour delta between an IANA timezone and the user's local timezone
  * at `referenceDate` using `Intl.DateTimeFormat` (works accurately in any locale/DST).
@@ -593,7 +666,7 @@ export function startOfWeekMonday(date: Date): Date {
 /** Returns start of the week containing `date` using Monday or Sunday as the first day. */
 export function startOfWeek(
   date: Date,
-  weekStartsOn: "monday" | "sunday" = "monday",
+  weekStartsOn: "monday" | "sunday" = "sunday",
 ): Date {
   if (weekStartsOn === "sunday") {
     const day = startOfLocalDay(date);
@@ -614,7 +687,7 @@ export function getIsoWeekNumber(date: Date): number {
 /** Builds a 42-cell (6-week) matrix for a month respecting `weekStartsOn`. */
 export function buildMonthMatrix(
   anchor: Date,
-  weekStartsOn: "monday" | "sunday" = "monday",
+  weekStartsOn: "monday" | "sunday" = "sunday",
 ): Array<{ date: Date; inMonth: boolean }> {
   const firstOfMonth = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
   const gridStart = startOfWeek(firstOfMonth, weekStartsOn);
@@ -631,7 +704,7 @@ export function getVisibleDays(
   anchor: Date,
   view: CalendarViewMode,
   customDayCount: number | null,
-  weekStartsOn: "monday" | "sunday" = "monday",
+  weekStartsOn: "monday" | "sunday" = "sunday",
 ): Date[] {
   const base = startOfLocalDay(anchor);
   if (customDayCount && customDayCount >= 1 && customDayCount <= 7) {
@@ -645,10 +718,13 @@ export function getVisibleDays(
 }
 
 export function formatHourShort(hour24: number): string {
-  const normalized = ((hour24 % 24) + 24) % 24;
-  const suffix = normalized >= 12 ? "p" : "a";
-  const h12 = normalized % 12 === 0 ? 12 : normalized % 12;
-  return `${h12}${suffix}`;
+  const totalMinutes = Math.round(hour24 * 60);
+  const normalizedMinutes = ((totalMinutes % 1440) + 1440) % 1440;
+  const h = Math.floor(normalizedMinutes / 60);
+  const m = normalizedMinutes % 60;
+  const suffix = h >= 12 ? "p" : "a";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return m === 0 ? `${h12}${suffix}` : `${h12}:${String(m).padStart(2, "0")}${suffix}`;
 }
 
 export function formatTimeClock(date: Date): string {

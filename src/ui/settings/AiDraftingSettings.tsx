@@ -10,8 +10,13 @@ import {
 } from "../../contracts";
 import { PrivacyBadge, UrlPrivacyBadge } from "../privacy/PrivacyBadge.tsx";
 import {
+  DEFAULT_ANTHROPIC_BASE_URL,
+  DEFAULT_GEMINI_OPENAI_BASE_URL,
+  DEFAULT_OPENAI_API_V1_BASE_URL,
   cloudProviderDisplayName,
+  getDraftProfileEffectiveUrl,
   getDraftProfilePrivacyBadge,
+  safeClassifyEndpointPrivacy,
 } from "../privacy/privacyBadge";
 import { FallbackChainEditor } from "./FallbackChainEditor";
 import { KeychainSecretControl } from "./KeychainSecretControl";
@@ -80,7 +85,52 @@ interface DraftEditorState {
   base_url: string;
   model: string;
   keychain_item: string;
+  api_key: string;
+  customModel: boolean;
 }
+
+const DRAFTING_KINDS: ReadonlyArray<{
+  value: DraftProfileKind;
+  label: string;
+}> = [
+  { value: "openai_compatible", label: "openai_compatible (Ollama / vLLM / LAN)" },
+  { value: "openai", label: "openai (OpenAI API key)" },
+  { value: "gemini", label: "gemini (Google Gemini API key)" },
+  { value: "anthropic", label: "anthropic (Anthropic Claude API key)" },
+  { value: "off", label: "off (Disabled)" },
+];
+
+const DRAFTING_PRESETS: Partial<
+  Record<
+    DraftProfileKind,
+    { id: string; base_url: string; model: string; keychain_item: string }
+  >
+> = {
+  openai_compatible: {
+    id: "",
+    base_url: "http://127.0.0.1:11434/v1",
+    model: "qwen2.5:7b",
+    keychain_item: "",
+  },
+  openai: {
+    id: "openai",
+    base_url: DEFAULT_OPENAI_API_V1_BASE_URL,
+    model: "",
+    keychain_item: "hearth.draft.openai",
+  },
+  gemini: {
+    id: "gemini",
+    base_url: DEFAULT_GEMINI_OPENAI_BASE_URL,
+    model: "",
+    keychain_item: "hearth.draft.gemini",
+  },
+  anthropic: {
+    id: "claude",
+    base_url: DEFAULT_ANTHROPIC_BASE_URL,
+    model: "",
+    keychain_item: "hearth.draft.claude",
+  },
+};
 
 export function AiDraftingSettings({
   config,
@@ -91,6 +141,12 @@ export function AiDraftingSettings({
 }: AiDraftingSettingsProps) {
   const [editor, setEditor] = useState<DraftEditorState | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
+  const [editorModels, setEditorModels] = useState<string[]>([]);
+  const [editorValidating, setEditorValidating] = useState(false);
+  const [editorValidationMsg, setEditorValidationMsg] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResult, setTestResult] =
     useState<DraftConnectionTestResult | null>(null);
@@ -132,6 +188,8 @@ export function AiDraftingSettings({
 
   function openAddEditor() {
     setEditorError(null);
+    setEditorModels([]);
+    setEditorValidationMsg(null);
     setEditor({
       mode: "add",
       id: "",
@@ -139,11 +197,15 @@ export function AiDraftingSettings({
       base_url: "http://127.0.0.1:11434/v1",
       model: "qwen2.5:7b",
       keychain_item: "",
+      api_key: "",
+      customModel: false,
     });
   }
 
   function openEditEditor(id: string, profile: DraftProfile) {
     setEditorError(null);
+    setEditorModels([]);
+    setEditorValidationMsg(null);
     setEditor({
       mode: "edit",
       originalId: id,
@@ -152,10 +214,79 @@ export function AiDraftingSettings({
       base_url: profile.base_url ?? "",
       model: profile.model ?? "",
       keychain_item: profile.keychain_item ?? "",
+      api_key: "",
+      customModel: false,
     });
   }
 
-  function handleSaveEditor(e: React.FormEvent) {
+  function handleEditorKindChange(nextKind: DraftProfileKind) {
+    setEditor((prev) => {
+      if (!prev) return prev;
+      const preset = DRAFTING_PRESETS[nextKind];
+      const next: DraftEditorState = {
+        ...prev,
+        kind: nextKind,
+        customModel: false,
+      };
+      if (prev.mode === "add" && preset) {
+        next.base_url = preset.base_url;
+        next.model = preset.model;
+        next.keychain_item = preset.keychain_item;
+        const prevPresetIds = Object.values(DRAFTING_PRESETS)
+          .map((p) => p?.id)
+          .filter(Boolean);
+        if (!prev.id.trim() || prevPresetIds.includes(prev.id.trim())) {
+          next.id = preset.id;
+        }
+      }
+      return next;
+    });
+    setEditorModels([]);
+    setEditorValidationMsg(null);
+    setEditorError(null);
+  }
+
+  async function handleValidateEditorModels() {
+    if (!editor || editor.kind === "off") return;
+    setEditorValidating(true);
+    setEditorValidationMsg(null);
+    setEditorError(null);
+    try {
+      const normalizedId = normalizeProfileId(editor.id);
+      const effectiveKeychain =
+        editor.keychain_item.trim() ||
+        (normalizedId ? defaultKeychainItemForProfile("drafting", normalizedId) : "");
+      const res = await hearthApi.fetchAiProviderModels({
+        role: "drafting",
+        kind: editor.kind,
+        base_url: editor.base_url.trim() || null,
+        keychain_item: effectiveKeychain || null,
+        api_key: editor.api_key.trim() || null,
+      });
+      setEditorValidationMsg({ ok: res.ok, text: res.message });
+      if (res.ok && res.models.length > 0) {
+        setEditorModels(res.models);
+        setEditor((prev) => {
+          if (!prev) return prev;
+          const keepCurrent = prev.model.trim() && res.models.includes(prev.model.trim());
+          return {
+            ...prev,
+            model: keepCurrent ? prev.model.trim() : res.models[0],
+            customModel: false,
+          };
+        });
+      }
+    } catch (err) {
+      setEditorValidationMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setEditorValidating(false);
+    }
+  }
+
+  async function handleSaveEditor(e: React.FormEvent) {
     e.preventDefault();
     if (!editor) return;
 
@@ -178,11 +309,16 @@ export function AiDraftingSettings({
       return;
     }
 
+    const trimmedApiKey = editor.api_key.trim();
+    const resolvedKeychainItem =
+      editor.keychain_item.trim() ||
+      (trimmedApiKey ? defaultKeychainItemForProfile("drafting", normalizedId) : "");
+
     const candidate = sanitizeDraftProfile({
       kind: editor.kind,
       base_url: trimmedUrl || null,
       model: editor.model.trim() || null,
-      keychain_item: editor.keychain_item.trim() || null,
+      keychain_item: resolvedKeychainItem || null,
     });
 
     if (
@@ -193,12 +329,26 @@ export function AiDraftingSettings({
       return;
     }
 
+    if (trimmedApiKey && resolvedKeychainItem) {
+      try {
+        await hearthApi.setProviderSecret(resolvedKeychainItem, trimmedApiKey);
+        handleSecretStatusChange(resolvedKeychainItem, true);
+      } catch (err) {
+        setEditorError(
+          `Could not save API key to ${secretStoreShortName()}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return;
+      }
+    }
+
     onChange(
       upsertDraftProfile(config, normalizedId, candidate, editor.originalId),
     );
     clearGhostRuntimeError();
     setGhostTestResult(null);
     setEditor(null);
+    setEditorModels([]);
+    setEditorValidationMsg(null);
     setEditorError(null);
   }
 
@@ -617,14 +767,21 @@ export function AiDraftingSettings({
                     )}
                   </div>
                   <div className="hearth-profile-url">
-                    {profile.base_url
-                      ? profile.base_url
-                      : "off (AI drafting disabled)"}
+                    {(() => {
+                      const effectiveUrl = getDraftProfileEffectiveUrl(profile);
+                      if (!effectiveUrl) return "off (AI drafting disabled)";
+                      const isDefault =
+                        !profile.base_url &&
+                        (profile.kind === "openai" ||
+                          profile.kind === "gemini" ||
+                          profile.kind === "anthropic");
+                      return `${effectiveUrl}${isDefault ? " (default)" : ""}`;
+                    })()}
                   </div>
                 </div>
 
                 <div className="hearth-profile-actions">
-                  {profile.kind === "openai_compatible" && (
+                  {profile.kind !== "off" && (
                     <button
                       type="button"
                       className="hearth-btn small"
@@ -634,7 +791,7 @@ export function AiDraftingSettings({
                       {testingId === id ? "Testing..." : "Test connection"}
                     </button>
                   )}
-                  {profile.kind === "openai_compatible" && isActive && (
+                  {profile.kind !== "off" && isActive && (
                     <button
                       type="button"
                       className="hearth-btn small"
@@ -841,7 +998,12 @@ export function AiDraftingSettings({
                   : `Edit Drafting Profile (${editor.originalId})`}
               </span>
               <UrlPrivacyBadge
-                url={editor.kind === "off" ? null : editor.base_url}
+                url={getDraftProfileEffectiveUrl({
+                  kind: editor.kind,
+                  base_url: editor.base_url.trim() || null,
+                  model: editor.model.trim() || null,
+                  keychain_item: editor.keychain_item.trim() || null,
+                })}
                 fallbackLabel={
                   editor.kind === "off"
                     ? staysOnDeviceLabel()
@@ -882,16 +1044,14 @@ export function AiDraftingSettings({
                   className="hearth-select"
                   value={editor.kind}
                   onChange={(e) =>
-                    setEditor({
-                      ...editor,
-                      kind: e.target.value as DraftProfileKind,
-                    })
+                    handleEditorKindChange(e.target.value as DraftProfileKind)
                   }
                 >
-                  <option value="openai_compatible">
-                    openai_compatible (Ollama / vLLM / OpenAI API)
-                  </option>
-                  <option value="off">off (Disabled)</option>
+                  {DRAFTING_KINDS.map((k) => (
+                    <option key={k.value} value={k.value}>
+                      {k.label}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -916,6 +1076,50 @@ export function AiDraftingSettings({
                     />
                   </div>
 
+                  <div className="hearth-config-field hearth-config-field-full">
+                    <label
+                      htmlFor="draft-edit-apikey"
+                      className="hearth-config-field-label"
+                    >
+                      API key (optional — saved to {secretStoreShortName()}, never in config.toml)
+                    </label>
+                    <div className="hearth-keychain-form">
+                      <input
+                        id="draft-edit-apikey"
+                        type="password"
+                        className="hearth-input compact"
+                        autoComplete="off"
+                        placeholder={
+                          editor.mode === "edit"
+                            ? `Paste new key or leave blank to use saved ${secretStoreShortName()} key`
+                            : `Paste API key (${secretStoreShortName()} only)`
+                        }
+                        value={editor.api_key}
+                        onChange={(e) =>
+                          setEditor({ ...editor, api_key: e.target.value })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="hearth-btn small"
+                        data-testid="draft-edit-validate-btn"
+                        disabled={editorValidating}
+                        onClick={() => void handleValidateEditorModels()}
+                      >
+                        {editorValidating ? "Validating…" : "Validate & load models"}
+                      </button>
+                    </div>
+                    {editorValidationMsg && (
+                      <div
+                        role={editorValidationMsg.ok ? "status" : "alert"}
+                        className={`hearth-toggle-desc ${editorValidationMsg.ok ? "hearth-test-status-ok" : "hearth-test-status-error"}`}
+                        data-testid="draft-edit-validation-msg"
+                      >
+                        {editorValidationMsg.text}
+                      </div>
+                    )}
+                  </div>
+
                   <div className="hearth-config-field">
                     <label
                       htmlFor="draft-edit-model"
@@ -923,16 +1127,50 @@ export function AiDraftingSettings({
                     >
                       model
                     </label>
-                    <input
-                      id="draft-edit-model"
-                      type="text"
-                      className="hearth-input hearth-mono"
-                      placeholder="qwen2.5-14b-instruct"
-                      value={editor.model}
-                      onChange={(e) =>
-                        setEditor({ ...editor, model: e.target.value })
-                      }
-                    />
+                    {editorModels.length > 0 && !editor.customModel ? (
+                      <select
+                        id="draft-edit-model"
+                        className="hearth-select hearth-mono"
+                        data-testid="draft-edit-model-select"
+                        value={editor.model}
+                        onChange={(e) => {
+                          if (e.target.value === "__custom__") {
+                            setEditor({ ...editor, customModel: true });
+                          } else {
+                            setEditor({ ...editor, model: e.target.value });
+                          }
+                        }}
+                      >
+                        {editor.model && !editorModels.includes(editor.model) && (
+                          <option value={editor.model}>{editor.model}</option>
+                        )}
+                        {editorModels.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                        <option value="__custom__">Custom model ID…</option>
+                      </select>
+                    ) : (
+                      <input
+                        id="draft-edit-model"
+                        type="text"
+                        className="hearth-input hearth-mono"
+                        placeholder={
+                          editor.kind === "anthropic"
+                            ? "claude-sonnet-4-20250514"
+                            : editor.kind === "gemini"
+                              ? "gemini-2.5-flash"
+                              : editor.kind === "openai"
+                                ? "gpt-4o"
+                                : "qwen2.5-14b-instruct"
+                        }
+                        value={editor.model}
+                        onChange={(e) =>
+                          setEditor({ ...editor, model: e.target.value })
+                        }
+                      />
+                    )}
                   </div>
 
                   <div className="hearth-config-field hearth-config-field-full">
@@ -959,6 +1197,35 @@ export function AiDraftingSettings({
                 </>
               )}
             </div>
+
+            {(() => {
+              const editorUrl = getDraftProfileEffectiveUrl({
+                kind: editor.kind,
+                base_url: editor.base_url.trim() || null,
+                model: editor.model.trim() || null,
+                keychain_item: editor.keychain_item.trim() || null,
+              });
+              const editorBadge = editorUrl
+                ? safeClassifyEndpointPrivacy(editorUrl)
+                : null;
+              if (!editorBadge?.is_cloud) return null;
+              const editorProvider = cloudProviderDisplayName(
+                editorBadge.host,
+                editor.kind,
+              );
+              return (
+                <div
+                  className="hearth-alert-banner hearth-section-gap-sm"
+                  data-testid="cloud-drafting-editor-disclosure"
+                >
+                  <strong>Cloud AI opt-in ({editorProvider}):</strong> Hearth
+                  hosts no AI model. Cloud drafting activates only once you save
+                  your own API key in {secretStoreShortName()}. Mail context then
+                  goes straight from your {deviceNoun()} to {editorProvider} (
+                  <code className="hearth-mono">{editorBadge.host}</code>).
+                </div>
+              );
+            })()}
 
             {editorError && (
               <div className="hearth-alert-banner red" role="alert">

@@ -335,6 +335,31 @@ export function ThreadView({
     [messages],
   );
 
+  const executeUnsubscribe = useCallback(
+    (alsoArchive: boolean) => {
+      if (!activeThread || !unsubscribeInfo || !onUnsubscribe) return;
+      setUnsubBusy(true);
+      setUnsubError(null);
+      void Promise.resolve(onUnsubscribe(activeThread, unsubscribeInfo, alsoArchive))
+        .then((res) => {
+          setUnsubBusy(false);
+          setUnsubConfirmOpen(false);
+          if (res && res.status === "opened_browser") {
+            setUnsubStatus("Opened unsubscribe page");
+          } else if (res && res.status === "compose_mailto") {
+            setUnsubStatus("Unsubscribe draft opened");
+          } else {
+            setUnsubStatus("Unsubscribed");
+          }
+        })
+        .catch((err) => {
+          setUnsubBusy(false);
+          setUnsubError(err instanceof Error ? err.message : String(err));
+        });
+    },
+    [activeThread, unsubscribeInfo, onUnsubscribe],
+  );
+
   const threadInvite = useMemo(
     () => extractInviteFromMessages(messages),
     [messages],
@@ -1274,10 +1299,14 @@ export function ThreadView({
                   disabled={unsubBusy || unsubStatus !== null}
                   onClick={() => {
                     setUnsubError(null);
-                    setUnsubConfirmOpen((prev) => !prev);
+                    if (unsubscribeInfo.kind === "one_click_https") {
+                      executeUnsubscribe(true);
+                    } else {
+                      setUnsubConfirmOpen((prev) => !prev);
+                    }
                   }}
                 >
-                  {unsubStatus ?? "Unsubscribe"}
+                  {unsubBusy ? "Unsubscribing…" : unsubStatus ?? "Unsubscribe"}
                 </button>
               )}
               {onSummarizeThread && !isSpamThread && (
@@ -1342,30 +1371,7 @@ export function ThreadView({
                     className="btn-triage primary"
                     disabled={unsubBusy}
                     data-testid="thread-unsubscribe-confirm-btn"
-                    onClick={() => {
-                      setUnsubBusy(true);
-                      setUnsubError(null);
-                      void Promise.resolve(
-                        onUnsubscribe(activeThread, unsubscribeInfo, unsubAlsoArchive),
-                      )
-                        .then((res) => {
-                          setUnsubBusy(false);
-                          setUnsubConfirmOpen(false);
-                          if (res && res.status === "opened_browser") {
-                            setUnsubStatus("Opened unsubscribe page");
-                          } else if (res && res.status === "compose_mailto") {
-                            setUnsubStatus("Unsubscribe draft opened");
-                          } else {
-                            setUnsubStatus("Unsubscribed");
-                          }
-                        })
-                        .catch((err) => {
-                          setUnsubBusy(false);
-                          setUnsubError(
-                            err instanceof Error ? err.message : String(err),
-                          );
-                        });
-                    }}
+                    onClick={() => executeUnsubscribe(unsubAlsoArchive)}
                   >
                     {unsubBusy ? "Unsubscribing…" : "Confirm"}
                   </button>
@@ -1375,6 +1381,15 @@ export function ThreadView({
                     {unsubError}
                   </p>
                 )}
+              </div>
+            )}
+            {!unsubConfirmOpen && unsubError && (
+              <div
+                className="thread-unsub-confirm"
+                role="alert"
+                data-testid="thread-unsubscribe-error"
+              >
+                <p className="thread-unsub-error">{unsubError}</p>
               </div>
             )}
 

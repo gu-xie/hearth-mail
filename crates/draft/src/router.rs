@@ -9,6 +9,7 @@ use hearth_core::{
     SecretStore,
 };
 
+use crate::anthropic::AnthropicDraftProvider;
 use crate::network_log::NetworkLogSink;
 use crate::provider::{OffDraftProvider, OpenAiCompatibleDraftProvider};
 use crate::summarize::{
@@ -60,9 +61,37 @@ impl CloudFallbackApprover for AllowCloudFallbackApprover {
     }
 }
 
+enum SummaryBackend {
+    OpenAi(Arc<OpenAiCompatibleDraftProvider>),
+    Anthropic(Arc<AnthropicDraftProvider>),
+}
+
+impl SummaryBackend {
+    fn model(&self) -> &str {
+        match self {
+            SummaryBackend::OpenAi(p) => p.model(),
+            SummaryBackend::Anthropic(p) => p.model(),
+        }
+    }
+
+    async fn complete_chat(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+        max_tokens: u32,
+    ) -> Result<(String, u64)> {
+        match self {
+            SummaryBackend::OpenAi(p) => p.complete_chat(system_prompt, user_prompt, max_tokens).await,
+            SummaryBackend::Anthropic(p) => {
+                p.complete_chat(system_prompt, user_prompt, max_tokens).await
+            }
+        }
+    }
+}
+
 struct RouterEntry {
     provider: Arc<dyn DraftProvider>,
-    openai: Option<Arc<OpenAiCompatibleDraftProvider>>,
+    summary: Option<SummaryBackend>,
     badge: PrivacyBadge,
     keychain_item: Option<String>,
     is_off: bool,
@@ -125,12 +154,14 @@ impl DraftRouter {
             let entry = match profile.kind {
                 DraftProfileKind::Off => RouterEntry {
                     provider: Arc::new(OffDraftProvider::new()),
-                    openai: None,
+                    summary: None,
                     badge: offline_privacy_badge(),
                     keychain_item: None,
                     is_off: true,
                 },
-                DraftProfileKind::OpenaiCompatible => {
+                DraftProfileKind::OpenaiCompatible
+                | DraftProfileKind::Openai
+                | DraftProfileKind::Gemini => {
                     let provider = Arc::new(
                         OpenAiCompatibleDraftProvider::from_profile_with_http_builder(
                             id.clone(),
@@ -150,7 +181,33 @@ impl DraftRouter {
                         .map(ToString::to_string);
                     RouterEntry {
                         provider: Arc::clone(&provider) as Arc<dyn DraftProvider>,
-                        openai: Some(provider),
+                        summary: Some(SummaryBackend::OpenAi(provider)),
+                        badge,
+                        keychain_item,
+                        is_off: false,
+                    }
+                }
+                DraftProfileKind::Anthropic => {
+                    let provider = Arc::new(
+                        AnthropicDraftProvider::from_profile_with_http_builder(
+                            id.clone(),
+                            profile,
+                            config.drafting.timeout_ms,
+                            Arc::clone(&secrets),
+                            Arc::clone(&network_log),
+                            make_builder(),
+                        )?,
+                    );
+                    let badge = provider.privacy_badge().clone();
+                    let keychain_item = profile
+                        .keychain_item
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    RouterEntry {
+                        provider: Arc::clone(&provider) as Arc<dyn DraftProvider>,
+                        summary: Some(SummaryBackend::Anthropic(provider)),
                         badge,
                         keychain_item,
                         is_off: false,
@@ -324,11 +381,11 @@ impl DraftRouter {
                 }
             }
 
-            let Some(openai) = &entry.openai else {
+            let Some(summary_backend) = &entry.summary else {
                 continue;
             };
 
-            match openai
+            match summary_backend
                 .complete_chat(SUMMARY_SYSTEM_PROMPT, &user_prompt, 512)
                 .await
             {
@@ -341,7 +398,7 @@ impl DraftRouter {
                         action_items: parsed.action_items,
                         quick_replies: parsed.quick_replies,
                         provider_id: profile_id.clone(),
-                        model: openai.model().to_string(),
+                        model: summary_backend.model().to_string(),
                         latency_ms,
                         leaves_device: entry.badge.leaves_device,
                         privacy_badge: entry.badge.clone(),

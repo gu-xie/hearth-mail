@@ -1282,7 +1282,7 @@ function MainApp() {
         ...current,
         calendar: {
           default_view: "week",
-          week_starts_on: "monday",
+          week_starts_on: "sunday",
           work_day_start_hour: 9,
           work_day_end_hour: 18,
           caldav_accounts: [],
@@ -1933,6 +1933,10 @@ function MainApp() {
         onCalendarsChanged={() => void refreshCalendars()}
         onEventsChanged={() => void refreshEvents()}
         showWindowControls={view === "calendar"}
+        draftingEnabled={draftingEnabled}
+        onGenerateDraft={handleGenerateDraft}
+        onCancelDraftRequest={handleCancelDraftRequest}
+        defaultAccountId={accounts[0]?.id ?? ""}
       />
     ) : view === "onboarding" ? (
       <FirstRunWizard
