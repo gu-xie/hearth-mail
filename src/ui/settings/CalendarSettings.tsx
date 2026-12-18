@@ -545,7 +545,7 @@ export function CalendarSettings({
         <div>
           <h1 className="hearth-page-h1">Calendar</h1>
           <p className="hearth-page-sub">
-            Connect Google Calendar with incremental two-way sync, tune default
+            Connect Google Calendar with optional two-way sync, tune default
             views and secondary timezones, or add optional CalDAV calendars.
             Every event stays encrypted locally on this {deviceNoun()}.
           </p>
@@ -718,7 +718,7 @@ export function CalendarSettings({
           <div>
             <h2 className="hearth-section-title">Google Calendar</h2>
             <p className="hearth-section-desc">
-              Native two-way sync via incremental Google OAuth (
+              Native two-way sync via optional Google OAuth (
               <code className="hearth-mono">calendar.calendarlist.readonly</code>{" "}
               and <code className="hearth-mono">calendar.events</code>). Tokens
               are stored separately from Gmail mail tokens in {secretStoreName};
@@ -867,6 +867,13 @@ export function CalendarSettings({
                         </button>
                       )}
                     </>
+                  ) : acc.can_connect === false ? (
+                    <span
+                      className="hearth-badge"
+                      data-testid={`gcal-connect-gated-${acc.account_id}`}
+                    >
+                      Pending Google verification
+                    </span>
                   ) : (
                     <button
                       type="button"

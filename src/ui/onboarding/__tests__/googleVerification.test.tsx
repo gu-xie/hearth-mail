@@ -7,7 +7,6 @@ import { PRIVACY_POLICY_URL } from "../../privacy";
 import { AccountsConnectionsSettings, DEFAULT_APP_CONFIG } from "../../settings";
 import { setPlatformOverrideForTest, type HearthPlatform } from "../../shared/platform";
 import {
-  EMPTY_GMAIL_CLIENT_STATUS,
   FirstRunWizard,
   GOOGLE_SIGNIN_DISCLOSURE_TEXT,
   browserImapSetupApi,
@@ -24,10 +23,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 const NOW = "2026-12-15T12:00:00Z";
 
 const OFFICIAL_CLIENT_STATUS: GmailOAuthClientStatus = {
-  ...EMPTY_GMAIL_CLIENT_STATUS,
-  configured: false,
-  source: "none",
   hearth_oauth_available: true,
+  google_calendar_oauth_enabled: false,
 };
 
 const EXPECTED_DISCLOSURE_FULL =
@@ -36,9 +33,6 @@ const EXPECTED_DISCLOSURE_FULL =
 function makeGmailApi(overrides: Partial<GmailSetupApi> = {}): GmailSetupApi {
   return {
     getStatus: vi.fn(async () => OFFICIAL_CLIENT_STATUS),
-    importJson: vi.fn(async () => OFFICIAL_CLIENT_STATUS),
-    setClientId: vi.fn(async () => OFFICIAL_CLIENT_STATUS),
-    clear: vi.fn(async () => OFFICIAL_CLIENT_STATUS),
     openUrl: vi.fn(async () => {}),
     startGmailLogin: vi.fn(async () => ({
       provider: "gmail" as const,
@@ -372,11 +366,15 @@ describe("Google OAuth verification prerequisites (#171)", () => {
       "The use of information received from Google Workspace scopes will adhere to the Google User Data Policy, including the Limited Use requirements.",
     );
 
-    // New "Human access and AI" section
+    // Updated "Human access and AI" section (no unconditional "never leaves your device" claim)
     expect(privacyText).toContain("Human access and AI");
     expect(privacyText).toContain(
-      "No person at Hearth Mail can read your Google user data, because it never leaves your device. Hearth Mail does not use Google user data to train or improve any machine-learning or AI model. Your mail text reaches an AI model only if you set one up: a model on your own computer or network, or a cloud provider you choose with your own API key. A cloud provider receives only the text described in section 4, only to provide the sorting or drafting feature you turned on, and only after you opt in. Choose a provider whose terms do not allow training on your data. Hearth Mail cannot control a provider's practices.",
+      "No person at Hearth Mail can read your Google user data, because Hearth Mail operates no servers that receive, store, or proxy your data.",
     );
+    expect(privacyText).not.toContain("because it never leaves your device");
+    expect(privacyText).toContain("www.googleapis.com");
+    expect(privacyText).not.toContain("gmail.send");
+    expect(privacyText).not.toContain("your own Google Cloud OAuth client");
 
     // B2 Windows wording & paths in privacy.html
     expect(privacyText).toContain("macOS and Windows email client");
@@ -427,9 +425,9 @@ describe("Google OAuth verification prerequisites (#171)", () => {
     ).toBeTruthy();
 
     const gmailText = gmailSection!.textContent!.replace(/\s+/g, " ").trim();
-    expect(gmailText).toBe(
-      "Works with Gmail. Sign in with Google to read, organize and send Gmail from Hearth Mail on your Mac or Windows PC. Hearth Mail asks Google for Gmail access (read, label, archive, trash and send) and, optionally, read-only access to your contacts for recipient autocomplete. Your mail and contacts stay on your device. Hearth runs no servers. Hearth Mail's use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements. Read the Privacy Policy.",
-    );
+    expect(gmailText).toContain("Works with Gmail.");
+    expect(gmailText).toContain("no Google Cloud project required");
+    expect(gmailText).toContain("Google API Services User Data Policy, including the Limited Use requirements.");
 
     const policyLink = gmailSection!.querySelector<HTMLAnchorElement>(
       'a[href="https://developers.google.com/terms/api-services-user-data-policy"]',
@@ -438,5 +436,40 @@ describe("Google OAuth verification prerequisites (#171)", () => {
     expect(policyLink?.textContent?.trim()).toBe("Google API Services User Data Policy");
     expect(privacyLink?.textContent?.trim()).toBe("Privacy Policy");
     expect(indexHtml).not.toContain("gmail.send");
+  });
+
+  it("keeps README.md, site/privacy.html, and site/index.html aligned on the exact five scopes and Hearth Mail name", async () => {
+    const approvedScopes = [
+      "https://www.googleapis.com/auth/gmail.modify",
+      "https://www.googleapis.com/auth/contacts.readonly",
+      "https://www.googleapis.com/auth/contacts.other.readonly",
+      "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+      "https://www.googleapis.com/auth/calendar.events",
+    ];
+    const readme = await readRepoFile("README.md");
+    const privacyHtml = await readRepoFile("site/privacy.html");
+    const indexHtml = await readRepoFile("site/index.html");
+
+    expect(readme).toContain("Hearth Mail");
+    expect(privacyHtml).toContain("Hearth Mail");
+    expect(indexHtml).toContain("Hearth Mail");
+
+    for (const scope of approvedScopes) {
+      expect(readme).toContain(scope);
+      expect(privacyHtml).toContain(scope);
+    }
+
+    for (const forbidden of [
+      "gmail.send",
+      "mail.google.com",
+      "include_granted_scopes",
+      "client_secret.json",
+      "credentials.json",
+    ]) {
+      expect(readme).not.toContain(forbidden);
+      expect(privacyHtml).not.toContain(forbidden);
+      expect(indexHtml).not.toContain(forbidden);
+    }
+    expect(privacyHtml).toContain("Google Calendar and CalDAV sync");
   });
 });

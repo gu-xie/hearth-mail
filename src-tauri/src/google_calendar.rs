@@ -57,6 +57,10 @@ struct GoogleCalendarAccountMeta {
     last_error: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoogleCalendarAccountStatus {
     pub account_id: String,
@@ -66,6 +70,9 @@ pub struct GoogleCalendarAccountStatus {
     pub calendar_count: usize,
     pub last_synced_at: Option<String>,
     pub last_error: Option<String>,
+    /// True when new Google Calendar OAuth connections are enabled in this build.
+    #[serde(default = "default_true")]
+    pub can_connect: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -467,6 +474,7 @@ pub fn list_google_calendar_accounts_with_state(
     let accounts = state.db.list_accounts().map_err(err_str)?;
     let calendars = state.db.list_calendars().map_err(err_str)?;
     let meta = load_meta_map(state);
+    let can_connect = state.gmail_provider.is_google_calendar_oauth_enabled();
     let mut out = Vec::new();
     for acc in accounts {
         if acc.provider != MailProviderKind::Gmail {
@@ -489,6 +497,7 @@ pub fn list_google_calendar_accounts_with_state(
             calendar_count,
             last_synced_at: entry.and_then(|e| e.last_synced_at.clone()),
             last_error: entry.and_then(|e| e.last_error.clone()),
+            can_connect: connected || can_connect,
         });
     }
     Ok(out)
@@ -518,14 +527,25 @@ where
         return Err("Google Calendar sync is only available for Gmail accounts.".to_string());
     }
 
+    if !state.gmail_provider.is_google_calendar_oauth_enabled()
+        && !state.gmail_provider.has_calendar_authorization(&account.id)
+    {
+        return Err(
+            "New Google Calendar connections are temporarily unavailable while Google finishes reviewing Hearth Mail's Calendar permissions. You can still use existing calendars or connect via CalDAV."
+                .to_string(),
+        );
+    }
+
     let main_tokens = load_tokens(state.secrets.as_ref(), &account.id)
         .map_err(|_| "Reconnect this Gmail account before connecting Google Calendar.".to_string())?;
-    let client_kind = main_tokens.client_kind;
+    if !main_tokens.is_official() {
+        return Err("Reconnect this Gmail account before connecting Google Calendar.".to_string());
+    }
     let started_at = Utc::now();
 
     let session = state
         .gmail_provider
-        .start_calendar_incremental_oauth_for_kind(client_kind, Some(&account.email))
+        .start_calendar_oauth(Some(&account.email))
         .await
         .map_err(err_str)?;
 
@@ -543,13 +563,12 @@ where
     ensure_not_local_only(state)?;
     let exchange = state
         .gmail_provider
-        .exchange_calendar_code_for_kind(
+        .exchange_calendar_code(
             &account.id,
             &account.email,
             &cb.code,
             &verifier,
             &cb.redirect_uri,
-            client_kind,
         )
         .await;
     emit_new_network_logs(state, sink, started_at);
@@ -1340,7 +1359,7 @@ mod tests {
     use crate::commands::NoopEventSink;
     use hearth_core::{Database, InMemorySecretStore};
     use hearth_mail_gmail::{
-        calendar_token_secret_key, oauth::save_tokens_at_key, GmailOAuthClientKind, OAuthTokens,
+        calendar_token_secret_key, oauth::save_tokens_at_key, LegacyOAuthClientKind, OAuthTokens,
         GOOGLE_CALENDAR_EVENTS_SCOPE, GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
     };
     use std::sync::{Arc, Mutex};
@@ -1371,7 +1390,7 @@ mod tests {
                 "{GOOGLE_CALENDAR_LIST_READONLY_SCOPE} {GOOGLE_CALENDAR_EVENTS_SCOPE}"
             )),
             expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
-            client_kind: GmailOAuthClientKind::Hearth,
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         save_tokens_at_key(secrets.as_ref(), &calendar_token_secret_key(&account_id), &cal_tokens)
             .unwrap();
@@ -1761,5 +1780,79 @@ mod tests {
         cleanup_account_google_calendar(&state, &account_id);
         assert!(!state.gmail_provider.has_calendar_authorization(&account_id));
         assert!(!load_meta_map(&state).contains_key(&account_id));
+    }
+
+    #[tokio::test]
+    async fn calendar_release_gate_blocks_new_connections_and_preserves_existing() {
+        let dir = TempDir::new().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let now = Utc::now().to_rfc3339();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, display_name, created_at, updated_at)
+                 VALUES ('acc-connected', 'gmail', 'alex@example.com', 'Alex', ?1, ?1)",
+                rusqlite::params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, display_name, created_at, updated_at)
+                 VALUES ('acc-new', 'gmail', 'sam@example.com', 'Sam', ?1, ?1)",
+                rusqlite::params![now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let cal_tokens = OAuthTokens {
+            access_token: "test-gcal-access".to_string(),
+            refresh_token: Some("test-gcal-refresh".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some(format!(
+                "{GOOGLE_CALENDAR_LIST_READONLY_SCOPE} {GOOGLE_CALENDAR_EVENTS_SCOPE}"
+            )),
+            expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
+            client_kind: LegacyOAuthClientKind::Hearth,
+        };
+        save_tokens_at_key(
+            secrets.as_ref(),
+            &calendar_token_secret_key("acc-connected"),
+            &cal_tokens,
+        )
+        .unwrap();
+
+        let gated_provider = Arc::new(hearth_mail_gmail::GmailProvider::from_database(
+            hearth_mail_gmail::GmailConfig {
+                google_calendar_oauth_enabled: false,
+                ..Default::default()
+            },
+            Arc::clone(&secrets) as Arc<dyn hearth_core::SecretStore>,
+            db.clone(),
+        ));
+        let state = AppState::new(db, secrets, dir.path().join("config.toml"))
+            .unwrap()
+            .with_gmail_provider(gated_provider);
+
+        let statuses = list_google_calendar_accounts_with_state(&state).unwrap();
+        let connected = statuses
+            .iter()
+            .find(|s| s.account_id == "acc-connected")
+            .unwrap();
+        assert!(connected.connected);
+        assert!(connected.can_connect);
+
+        let new_acc = statuses.iter().find(|s| s.account_id == "acc-new").unwrap();
+        assert!(!new_acc.connected);
+        assert!(!new_acc.can_connect);
+
+        let err = connect_google_calendar_with_deps(
+            &state,
+            &NoopEventSink,
+            "acc-new".to_string(),
+            |_| panic!("browser must not be opened when calendar OAuth is gated"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("temporarily unavailable"), "{err}");
     }
 }

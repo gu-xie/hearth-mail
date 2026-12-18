@@ -272,7 +272,7 @@ To keep Hearth's security and OAuth posture rock-solid:
 2. **Provider Strategy & Google OAuth Protection:**
    - **Local-Only Calendars + `.ics` Import/Export:** Ships with zero extra permissions or network calls.
    - **CalDAV (iCloud, Fastmail, Nextcloud, Radicale):** Direct provider sync using OS Keychain / Credential Manager app passwords, logged to `network_log` (`purpose: "calendar_sync"`).
-   - **Google Calendar (Incremental Opt-In OAuth):** Requests `https://www.googleapis.com/auth/calendar.events` + `calendar.calendarlist.readonly` **only when the user explicitly clicks "Connect Google Calendar"** in Settings → Accounts. Existing Hearth Mail sign-in stays strictly at its 3 verified mail/contacts scopes until Calendar sync is opted into.
+   - **Google Calendar (Optional Standalone OAuth):** Requests `https://www.googleapis.com/auth/calendar.events` + `calendar.calendarlist.readonly` **only when the user explicitly clicks "Connect Google Calendar"** in Settings → Calendar, without `include_granted_scopes`. Existing Hearth Mail sign-in stays strictly at its 3 mail/contacts scopes (`gmail.modify`, `contacts.readonly`, `contacts.other.readonly`) until Calendar sync is opted into.
 3. **"What Left My Mac / PC" Transparency:** Every CalDAV / Google Calendar API request logs method, host, path, bytes, duration, and `calendar_sync` / `calendar_mutation` purpose in `network_log`.
 
 ---
@@ -282,5 +282,5 @@ To keep Hearth's security and OAuth posture rock-solid:
 | Phase | Scope | Key Value |
 |---|---|---|
 | **Phase 1 — Local Calendar & Email Bridge** | SQLCipher schema, `Mail \| Calendar` switcher, Week/Day/Month/Agenda views, Natural-Language Quick Add, Local-only calendars, Private Notes, Inline `.ics` Invite Cards in Thread Reader, Email-to-Timeblock (`B`), Calendar Peek in Mail. | Immediate daily utility with **zero** new OAuth scopes; full Mac & Windows parity. |
-| **Phase 2 — Direct Provider Sync** | CalDAV sync engine (`crates/cal-caldav`) + incremental opt-in Google Calendar sync (`crates/cal-google`), offline `calendar_op_queue` with `Z` undo, explicit emerald RSVP / Invite confirmation, `network_log` audit entries. | Real two-way calendar sync across iCloud, Fastmail, Google, and self-hosted servers. |
+| **Phase 2 — Direct Provider Sync** | CalDAV sync engine (`crates/cal-caldav`) + optional standalone Google Calendar sync (`src-tauri/src/google_calendar.rs`), offline `calendar_op_queue` with `Z` undo, explicit emerald RSVP / Invite confirmation, `network_log` audit entries. | Real two-way calendar sync across iCloud, Fastmail, Google, and self-hosted servers. |
 | **Phase 3 — Power Workflows** | **Share Times** (`S`) slot painting + Compose insertion, Dual Timezone gutter, Up-Next floating Join pill (`⌘J`), Space-bound Calendar Sets, and on-demand local AI Meeting Prep from recent mail. | Best-in-class Cron/Fantastical/Vimcal daily workflow inside Hearth. |

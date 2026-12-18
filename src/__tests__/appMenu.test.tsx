@@ -183,25 +183,11 @@ describe("App menu events and Cmd+, shortcut gate", () => {
     });
     vi.spyOn(hearthApi, "getConnectionsHealth").mockResolvedValue({
       accounts: [],
-      gmail_client: {
-        configured: false,
-        source: "none",
-        client_id_hint: null,
-        has_client_secret: false,
-        project_id: null,
-        hearth_oauth_available: true,
-      },
+      gmail_client: { hearth_oauth_available: true },
       demo_mode: false,
       checked_at: "2026-12-15T12:00:00Z",
     });
-    vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({
-      configured: false,
-      source: "none",
-      client_id_hint: null,
-      has_client_secret: false,
-      project_id: null,
-      hearth_oauth_available: true,
-    });
+    vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({ hearth_oauth_available: true });
     vi.spyOn(hearthApi, "listImapAccountConfigs").mockResolvedValue([]);
     vi.spyOn(hearthApi, "openMainSettings").mockResolvedValue(undefined);
   }

@@ -1170,7 +1170,7 @@ mod tests {
     async fn helper_records_mail_send_in_network_audit_log_via_real_gmail_provider_ac102() {
         use hearth_mail_gmail::{
             network::DatabaseNetworkLogSink as GmailDbNetworkLogSink, GmailConfig,
-            GmailOAuthClientKind, GmailProvider, OAuthTokens,
+            LegacyOAuthClientKind, GmailProvider, OAuthTokens,
         };
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
@@ -1203,7 +1203,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: Some("https://www.googleapis.com/auth/gmail.send".to_string()),
             expires_at: Some(Utc::now() + Duration::hours(1)),
-            client_kind: GmailOAuthClientKind::default(),
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), DEMO_PERSONAL_ACCOUNT_ID, &tokens)
             .unwrap();
@@ -1276,7 +1276,7 @@ mod tests {
     async fn helper_deletes_synced_gmail_draft_after_scheduled_send_ac81() {
         use hearth_mail_gmail::{
             network::DatabaseNetworkLogSink as GmailDbNetworkLogSink, GmailConfig,
-            GmailOAuthClientKind, GmailProvider, OAuthTokens,
+            LegacyOAuthClientKind, GmailProvider, OAuthTokens,
         };
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
@@ -1361,7 +1361,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
             expires_at: Some(Utc::now() + Duration::hours(1)),
-            client_kind: GmailOAuthClientKind::default(),
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), DEMO_PERSONAL_ACCOUNT_ID, &tokens)
             .unwrap();

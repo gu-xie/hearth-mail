@@ -55,7 +55,7 @@ function accountHealth(overrides: Partial<AccountHealth>): AccountHealth {
 function health(overrides: Partial<ConnectionsHealth> = {}): ConnectionsHealth {
   return {
     accounts: [accountHealth({})],
-    gmail_client: { ...EMPTY_GMAIL_CLIENT_STATUS, configured: true, source: "keychain" },
+    gmail_client: { hearth_oauth_available: true },
     classifier: {
       domain: "classification",
       profile_id: "local",
@@ -108,7 +108,7 @@ describe("connections health: summary", () => {
     const chips = summarizeHealth(health());
     expect(chips.map((c) => c.id)).toEqual(["mail", "client", "classifier", "drafting"]);
     expect(chips[0]).toMatchObject({ value: "1 account OK", tone: "ok" });
-    expect(chips[1]).toMatchObject({ value: "In Keychain", tone: "ok" });
+    expect(chips[1]).toMatchObject({ value: "Ready", tone: "ok" });
     expect(chips[2]).toMatchObject({ value: "local · Stays on this Mac", tone: "ok" });
     expect(chips[3]).toMatchObject({ value: "Off", tone: "neutral" });
   });
@@ -128,19 +128,19 @@ describe("connections health: summary", () => {
     expect(stale[0]).toMatchObject({ value: "1 account not synced recently", tone: "warn" });
   });
 
-  it("flags a missing client, an env client, cloud AI and a broken AI profile", () => {
+  it("flags unavailable Google sign-in, cloud AI and a broken AI profile", () => {
     const chips = summarizeHealth(
       health({ gmail_client: EMPTY_GMAIL_CLIENT_STATUS }),
     );
-    expect(chips[1]).toMatchObject({ value: "Not set up", tone: "error" });
+    expect(chips[1]).toMatchObject({ value: "Not included in this build", tone: "warn" });
     expect(
       summarizeHealth(health({ accounts: [], gmail_client: EMPTY_GMAIL_CLIENT_STATUS }))[1].tone,
     ).toBe("neutral");
     expect(
       summarizeHealth(
-        health({ gmail_client: { ...EMPTY_GMAIL_CLIENT_STATUS, configured: true, source: "env" } }),
-      )[1].tone,
-    ).toBe("warn");
+        health({ gmail_client: { hearth_oauth_available: true } }),
+      )[1],
+    ).toMatchObject({ label: "Google sign-in", value: "Ready", tone: "ok" });
 
     const base = health().classifier!;
     const jevCloud = summarizeHealth(
@@ -228,7 +228,7 @@ describe("connections health: Accounts & Connections tab", () => {
       <AccountsConnectionsSettings
         accounts={accounts}
         gmailSetupApi={browserGmailSetupApi}
-        initialClientStatus={{ ...EMPTY_GMAIL_CLIENT_STATUS, configured: true, source: "keychain" }}
+        initialClientStatus={{ hearth_oauth_available: true }}
         connectionsApi={staticApi(h)}
         initialHealth={h}
       />,

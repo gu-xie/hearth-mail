@@ -739,7 +739,7 @@ mod tests {
         FetchedThread, InMemorySecretStore, Label, LabelKind, MailProviderKind, Message,
         NewQueuedSend, NewSendIntent, QueuedSendPayload, SendQueueKind, Thread,
     };
-    use hearth_mail_gmail::{GmailConfig, GmailOAuthClientKind, GmailProvider, OAuthTokens};
+    use hearth_mail_gmail::{GmailConfig, LegacyOAuthClientKind, GmailProvider, OAuthTokens};
     use hearth_ops::{
         OpEventSink, OpStatusEvent as OpsStatusEvent, ThreadUpdatedEvent as OpsThreadUpdatedEvent,
     };
@@ -1310,7 +1310,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: None,
-            client_kind: GmailOAuthClientKind::default(),
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail-crash", &tokens)
             .unwrap();
@@ -1438,7 +1438,7 @@ mod tests {
                     token_type: "Bearer".to_string(),
                     scope: None,
                     expires_at: None,
-                    client_kind: GmailOAuthClientKind::default(),
+                    client_kind: LegacyOAuthClientKind::Hearth,
                 },
             )
             .unwrap();

@@ -47,7 +47,7 @@ function sampleHealth(): ConnectionsHealth {
         reconnect_required: false,
       },
     ],
-    gmail_client: { ...EMPTY_GMAIL_CLIENT_STATUS, configured: true, source: "keychain" },
+    gmail_client: { hearth_oauth_available: true },
     classifier: {
       domain: "classification",
       profile_id: "local",
@@ -122,7 +122,7 @@ describe("Privacy policy gaps: Disconnect flow & Privacy Policy links", () => {
         <AccountsConnectionsSettings
           accounts={[sampleAccount()]}
           gmailSetupApi={browserGmailSetupApi}
-          initialClientStatus={{ ...EMPTY_GMAIL_CLIENT_STATUS, configured: true, source: "keychain" }}
+          initialClientStatus={{ hearth_oauth_available: true }}
           connectionsApi={api}
           initialHealth={sampleHealth()}
           onAccountsChanged={onAccountsChanged}
@@ -177,7 +177,7 @@ describe("Privacy policy gaps: Disconnect flow & Privacy Policy links", () => {
         <AccountsConnectionsSettings
           accounts={[sampleAccount()]}
           gmailSetupApi={browserGmailSetupApi}
-          initialClientStatus={{ ...EMPTY_GMAIL_CLIENT_STATUS, configured: true, source: "keychain" }}
+          initialClientStatus={{ hearth_oauth_available: true }}
           connectionsApi={api}
           initialHealth={sampleHealth()}
           onAccountsChanged={onAccountsChanged}

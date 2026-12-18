@@ -51,12 +51,13 @@ pub use crate::batch::{
     METADATA_SYNC_HEADERS as GMAIL_METADATA_SYNC_HEADERS,
 };
 pub use crate::client_config::{
-    client_from_parts, delete_oauth_client, embedded_hearth_oauth_client, env_oauth_client,
-    load_oauth_client, mask_client_id, oauth_client_status, oauth_client_status_with_hearth,
-    parse_client_secret_json, parse_embedded_oauth_client, resolve_oauth_client, save_oauth_client,
-    validate_client_id, GmailOAuthClient, GmailOAuthClientKind, GmailOAuthClientSource,
-    GmailOAuthClientStatus, GMAIL_OAUTH_CLIENT_SECRET_KEY, HEARTH_GOOGLE_CLIENT_ID_ENV,
-    HEARTH_GOOGLE_CLIENT_SECRET_ENV,
+    delete_legacy_oauth_client, embedded_hearth_oauth_client, is_google_calendar_oauth_enabled,
+    mask_client_id, oauth_client_status, parse_embedded_oauth_client,
+    parse_google_calendar_oauth_enabled, GmailOAuthClient, GmailOAuthClientStatus,
+    LegacyOAuthClientKind, GOOGLE_CALENDAR_OAUTH_ENABLED_IN_RELEASE,
+    HEARTH_ENABLE_GOOGLE_CALENDAR_OAUTH_ENV, HEARTH_GOOGLE_CLIENT_ID_ENV,
+    HEARTH_GOOGLE_CLIENT_SECRET_ENV, LEGACY_BYO_RECONNECT_MESSAGE,
+    LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY,
 };
 pub use crate::crypto::{
     base64_decode_lenient, base64url_encode_no_pad, compute_pkce_challenge_s256,
@@ -68,15 +69,15 @@ pub use crate::drafts::{
 };
 pub use crate::network::{InMemoryNetworkLogSink, NetworkLogSink as GmailNetworkLogSink};
 pub use crate::oauth::{
-    build_authorize_url, build_authorize_url_with_hint, build_incremental_authorize_url,
+    build_authorize_url, build_authorize_url_with_hint, build_authorize_url_with_options,
     calendar_token_secret_key, people_token_secret_key, token_has_any_people_scope,
     token_has_calendar_scopes, token_has_gmail_modify_scope, token_has_scope,
-    token_people_scope_status, token_secret_key, GooglePeopleScopeStatus, OAuthCallback,
-    OAuthFlowSession, OAuthTokens, DEFAULT_GMAIL_SCOPES,
-    DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL, GMAIL_MODIFY_SCOPE,
-    GOOGLE_CALENDAR_EVENTS_SCOPE, GOOGLE_CALENDAR_LIST_READONLY_SCOPE, GOOGLE_CALENDAR_SCOPES,
-    GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE, GOOGLE_PEOPLE_SCOPES,
-    HEARTH_GMAIL_SCOPES,
+    token_people_scope_status, token_secret_key, validate_requested_scopes,
+    GooglePeopleScopeStatus, OAuthCallback, OAuthFlowSession, OAuthTokens,
+    APPROVED_GOOGLE_OAUTH_SCOPES, DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL,
+    GMAIL_MODIFY_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE, GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
+    GOOGLE_CALENDAR_SCOPES, GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
+    GOOGLE_PEOPLE_SCOPES, HEARTH_GMAIL_SCOPES,
 };
 pub use crate::quota::{
     GmailQuotaManager, QuotaClock, QuotaConfig, QuotaPriority, VirtualQuotaClock,
@@ -121,14 +122,14 @@ pub enum GmailFetchFormat {
 pub struct GmailConfig {
     pub api_base_url: String,
     pub people_api_base_url: String,
+    pub calendar_api_base_url: String,
     pub oauth_auth_url: String,
     pub oauth_token_url: String,
     pub oauth_revoke_url: String,
-    pub client_id: String,
-    pub client_secret: Option<String>,
     /// Embedded official Hearth OAuth client (defaults to compile-time `HEARTH_GOOGLE_CLIENT_ID`).
     pub hearth_oauth_client: Option<GmailOAuthClient>,
-    pub scopes: Vec<String>,
+    /// Whether new Google Calendar OAuth connections are enabled (defaults to centralized release gate).
+    pub google_calendar_oauth_enabled: bool,
     pub initial_sync_max_threads: usize,
     pub request_timeout: Duration,
     /// Maximum automatic retries on Gmail HTTP 429 or HTTP 403 quota/rate-limit errors during sync.
@@ -158,24 +159,18 @@ pub struct GmailConfig {
 
 impl fmt::Debug for GmailConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let masked_id = if self.client_id.trim().is_empty() {
-            String::new()
-        } else {
-            mask_client_id(&self.client_id)
-        };
         f.debug_struct("GmailConfig")
             .field("api_base_url", &self.api_base_url)
             .field("people_api_base_url", &self.people_api_base_url)
+            .field("calendar_api_base_url", &self.calendar_api_base_url)
             .field("oauth_auth_url", &self.oauth_auth_url)
             .field("oauth_token_url", &self.oauth_token_url)
             .field("oauth_revoke_url", &self.oauth_revoke_url)
-            .field("client_id", &masked_id)
-            .field(
-                "client_secret",
-                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
-            )
             .field("hearth_oauth_client", &self.hearth_oauth_client)
-            .field("scopes", &self.scopes)
+            .field(
+                "google_calendar_oauth_enabled",
+                &self.google_calendar_oauth_enabled,
+            )
             .field("initial_sync_max_threads", &self.initial_sync_max_threads)
             .field("request_timeout", &self.request_timeout)
             .field("rate_limit_max_retries", &self.rate_limit_max_retries)
@@ -203,13 +198,12 @@ impl Default for GmailConfig {
         Self {
             api_base_url: DEFAULT_GMAIL_API_BASE_URL.to_string(),
             people_api_base_url: DEFAULT_GOOGLE_PEOPLE_API_BASE_URL.to_string(),
+            calendar_api_base_url: DEFAULT_GOOGLE_CALENDAR_API_BASE_URL.to_string(),
             oauth_auth_url: DEFAULT_GOOGLE_OAUTH_AUTH_URL.to_string(),
             oauth_token_url: DEFAULT_GOOGLE_OAUTH_TOKEN_URL.to_string(),
             oauth_revoke_url: DEFAULT_GOOGLE_OAUTH_REVOKE_URL.to_string(),
-            client_id: String::new(),
-            client_secret: None,
             hearth_oauth_client: embedded_hearth_oauth_client(),
-            scopes: DEFAULT_GMAIL_SCOPES.iter().map(|s| (*s).to_string()).collect(),
+            google_calendar_oauth_enabled: is_google_calendar_oauth_enabled(),
             initial_sync_max_threads: 100,
             request_timeout: Duration::from_secs(30),
             rate_limit_max_retries: 6,
@@ -374,55 +368,31 @@ impl GmailProvider {
     }
 
     /// Starts a loopback `127.0.0.1:0` listener and returns the PKCE S256 authorization session
-    /// for the bring-your-own Gmail OAuth client.
+    /// for Hearth Mail's official Google OAuth client (`HEARTH_GMAIL_SCOPES`).
     pub async fn start_oauth_flow(&self) -> Result<OAuthFlowSession> {
-        self.start_oauth_flow_for_kind(GmailOAuthClientKind::BringYourOwn)
-            .await
+        self.start_oauth_flow_with_hint(None).await
     }
 
-    /// Starts a loopback `127.0.0.1:0` listener and returns the PKCE S256 authorization session
-    /// for the specified OAuth client kind.
-    ///
-    /// - `GmailOAuthClientKind::Hearth` uses the embedded Hearth OAuth client and requests
-    ///   `HEARTH_GMAIL_SCOPES` (`gmail.modify`, `contacts.readonly`, `contacts.other.readonly`).
-    /// - `GmailOAuthClientKind::BringYourOwn` uses the Keychain/env client and `self.config.scopes`.
-    pub async fn start_oauth_flow_for_kind(
-        &self,
-        kind: GmailOAuthClientKind,
-    ) -> Result<OAuthFlowSession> {
-        self.start_oauth_flow_for_kind_with_hint(kind, None).await
-    }
-
-    /// Same as [`Self::start_oauth_flow_for_kind`], optionally passing a `login_hint` email so
+    /// Same as [`Self::start_oauth_flow`], optionally passing a `login_hint` email so
     /// in-place Reconnect pre-selects the account that needs fresh authorization.
-    pub async fn start_oauth_flow_for_kind_with_hint(
+    /// Note: `login_hint` is never trusted as proof of identity; the caller must verify the
+    /// returned account email against the expected mailbox.
+    pub async fn start_oauth_flow_with_hint(
         &self,
-        kind: GmailOAuthClientKind,
         login_hint: Option<&str>,
     ) -> Result<OAuthFlowSession> {
-        let client = self.require_oauth_client_for_kind(kind)?;
-        let hearth_scopes: Vec<String>;
-        let scopes: &[String] = match kind {
-            GmailOAuthClientKind::Hearth => {
-                hearth_scopes = HEARTH_GMAIL_SCOPES.iter().map(|s| (*s).to_string()).collect();
-                &hearth_scopes
-            }
-            GmailOAuthClientKind::BringYourOwn => &self.config.scopes,
-        };
+        let client = self.require_official_oauth_client()?;
+        let scopes: Vec<String> = HEARTH_GMAIL_SCOPES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
         oauth::start_oauth_flow_with_hint(
             &self.config.oauth_auth_url,
             &client.client_id,
-            scopes,
+            &scopes,
             login_hint,
         )
         .await
-    }
-
-    /// The effective bring-your-own OAuth client: Keychain-imported client first, then the client
-    /// from `GmailConfig` (the legacy `HEARTH_GMAIL_CLIENT_ID` env var fallback).
-    pub fn effective_oauth_client(&self) -> (Option<GmailOAuthClient>, GmailOAuthClientSource) {
-        let fallback = self.config_fallback_client();
-        resolve_oauth_client(self.secrets.as_ref(), fallback.as_ref())
     }
 
     /// The configured embedded official Hearth OAuth client, if available.
@@ -433,52 +403,26 @@ impl GmailProvider {
             .filter(|c| !c.client_id.trim().is_empty())
     }
 
-    /// Non-secret status of the effective OAuth client and embedded Hearth availability for the UI.
+    /// Returns `true` when new Google Calendar OAuth connections are enabled in this build.
+    pub fn is_google_calendar_oauth_enabled(&self) -> bool {
+        self.config.google_calendar_oauth_enabled
+    }
+
+    /// Non-secret availability summary of the official Hearth Google OAuth client for the UI.
     pub fn oauth_client_status(&self) -> GmailOAuthClientStatus {
-        let fallback = self.config_fallback_client();
-        oauth_client_status_with_hearth(
-            self.secrets.as_ref(),
-            fallback.as_ref(),
+        oauth_client_status(
             self.hearth_oauth_client(),
+            self.config.google_calendar_oauth_enabled,
         )
     }
 
-    /// Returns `true` when an OAuth client for `kind` (`Hearth` or `BringYourOwn`) is configured.
-    pub fn has_oauth_client_for_kind(&self, kind: GmailOAuthClientKind) -> bool {
-        self.require_oauth_client_for_kind(kind).is_ok()
-    }
-
-    fn config_fallback_client(&self) -> Option<GmailOAuthClient> {
-        let id = self.config.client_id.trim();
-        (!id.is_empty()).then(|| GmailOAuthClient {
-            client_id: id.to_string(),
-            client_secret: self.config.client_secret.clone(),
-            project_id: None,
-        })
-    }
-
-    fn require_oauth_client(&self) -> Result<GmailOAuthClient> {
-        self.effective_oauth_client().0.ok_or_else(|| {
+    fn require_official_oauth_client(&self) -> Result<GmailOAuthClient> {
+        self.hearth_oauth_client().cloned().ok_or_else(|| {
             HearthError::Config(
-                "No Gmail OAuth client is set up. Import your client_secret JSON (or paste the Client ID) in Settings → Accounts & Connections."
+                "Sign in with Google is not available in this build. Use an official Hearth Mail release, or connect your account with an app password."
                     .to_string(),
             )
         })
-    }
-
-    fn require_oauth_client_for_kind(
-        &self,
-        kind: GmailOAuthClientKind,
-    ) -> Result<GmailOAuthClient> {
-        match kind {
-            GmailOAuthClientKind::Hearth => self.hearth_oauth_client().cloned().ok_or_else(|| {
-                HearthError::Config(
-                    "Official Hearth Sign in with Google is not available in this build. Use an official Hearth Mail release or connect with your own Google OAuth client in Settings → Accounts & Connections."
-                        .to_string(),
-                )
-            }),
-            GmailOAuthClientKind::BringYourOwn => self.require_oauth_client(),
-        }
     }
 
     /// Fetches the connected mailbox address (`users/me/profile` → `emailAddress`).
@@ -506,7 +450,10 @@ impl GmailProvider {
     }
 
     /// Exchanges an authorization code + PKCE `code_verifier` for tokens stored in `SecretStore`
-    /// using the bring-your-own Gmail OAuth client.
+    /// using the official Hearth Google OAuth client.
+    ///
+    /// Fails without storing anything if Google's token response explicitly includes `scope` and
+    /// omits `gmail.modify`.
     pub async fn exchange_code(
         &self,
         account_id: &str,
@@ -514,30 +461,7 @@ impl GmailProvider {
         code_verifier: &str,
         redirect_uri: &str,
     ) -> Result<OAuthTokens> {
-        self.exchange_code_for_kind(
-            account_id,
-            code,
-            code_verifier,
-            redirect_uri,
-            GmailOAuthClientKind::BringYourOwn,
-        )
-        .await
-    }
-
-    /// Exchanges an authorization code + PKCE `code_verifier` for tokens stored in `SecretStore`
-    /// using the specified OAuth client kind and tagging the persisted tokens with `kind`.
-    ///
-    /// Fails without storing anything if Google's token response explicitly includes `scope` and
-    /// omits `gmail.modify`.
-    pub async fn exchange_code_for_kind(
-        &self,
-        account_id: &str,
-        code: &str,
-        code_verifier: &str,
-        redirect_uri: &str,
-        kind: GmailOAuthClientKind,
-    ) -> Result<OAuthTokens> {
-        let client = self.require_oauth_client_for_kind(kind)?;
+        let client = self.require_official_oauth_client()?;
         let tokens = oauth::exchange_code_without_saving(
             self.http_client()?,
             self.network_log.as_ref(),
@@ -548,7 +472,6 @@ impl GmailProvider {
             code,
             code_verifier,
             redirect_uri,
-            kind,
         )
         .await?;
         if tokens.scope.is_some() && !token_has_gmail_modify_scope(&tokens) {
@@ -562,11 +485,17 @@ impl GmailProvider {
         Ok(tokens)
     }
 
-    /// Refreshes the stored access token for `account_id` using the same OAuth client kind that
-    /// originally issued the account's tokens, and updates `SecretStore`.
+    /// Refreshes the stored access token for `account_id` using the official Hearth Google OAuth
+    /// client. Refuses legacy BYO tokens without making any network request.
     pub async fn refresh_access_token(&self, account_id: &str) -> Result<OAuthTokens> {
         let existing = load_tokens(self.secrets.as_ref(), account_id)?;
-        let client = self.require_oauth_client_for_kind(existing.client_kind)?;
+        if existing.is_legacy_byo() {
+            return Err(HearthError::AuthDeadToken {
+                provider: self.id().to_string(),
+                reason: LEGACY_BYO_RECONNECT_MESSAGE.to_string(),
+            });
+        }
+        let client = self.require_official_oauth_client()?;
         oauth::refresh_access_token(
             self.http_client()?,
             self.network_log.as_ref(),
@@ -596,57 +525,56 @@ impl GmailProvider {
         .await
     }
 
-    /// Starts an incremental-consent loopback PKCE S256 OAuth flow for Google contacts
-    /// (`contacts.readonly` + `contacts.other.readonly`) using the specified OAuth client `kind`
-    /// (`Hearth` or `BringYourOwn`). Never alters existing Gmail mail tokens.
-    pub async fn start_people_incremental_oauth_for_kind(
-        &self,
-        kind: GmailOAuthClientKind,
-        login_hint: Option<&str>,
-    ) -> Result<OAuthFlowSession> {
-        let client = self.require_oauth_client_for_kind(kind)?;
+    /// Deletes any legacy BYO isolated Google People or Calendar tokens for `account_id`.
+    /// Official tokens are left untouched.
+    pub fn delete_legacy_byo_isolated_tokens(&self, account_id: &str) {
+        let people_key = people_token_secret_key(account_id);
+        if oauth::load_tokens_at_key(self.secrets.as_ref(), &people_key)
+            .is_ok_and(|t| t.is_legacy_byo())
+        {
+            let _ = self.secrets.delete_secret(&people_key);
+        }
+        let cal_key = calendar_token_secret_key(account_id);
+        if oauth::load_tokens_at_key(self.secrets.as_ref(), &cal_key)
+            .is_ok_and(|t| t.is_legacy_byo())
+        {
+            let _ = self.secrets.delete_secret(&cal_key);
+        }
+    }
+
+    /// Starts a standalone loopback PKCE S256 OAuth flow for Google contacts
+    /// (`contacts.readonly` + `contacts.other.readonly`) using the official Hearth client.
+    /// Never uses `include_granted_scopes` and never alters existing Gmail mail tokens.
+    pub async fn start_people_oauth(&self, login_hint: Option<&str>) -> Result<OAuthFlowSession> {
+        let client = self.require_official_oauth_client()?;
         let scopes: Vec<String> = GOOGLE_PEOPLE_SCOPES
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-        oauth::start_incremental_oauth_flow(
+        oauth::start_oauth_flow_with_options(
             &self.config.oauth_auth_url,
             &client.client_id,
             &scopes,
             login_hint,
+            "consent",
         )
         .await
     }
 
-    /// Starts an incremental-consent loopback PKCE S256 OAuth flow for Google contacts using the
-    /// bring-your-own Google OAuth client.
-    pub async fn start_people_incremental_oauth(
-        &self,
-        login_hint: Option<&str>,
-    ) -> Result<OAuthFlowSession> {
-        self.start_people_incremental_oauth_for_kind(
-            GmailOAuthClientKind::BringYourOwn,
-            login_hint,
-        )
-        .await
-    }
-
-    /// Exchanges an incremental-consent authorization code for Google contacts tokens using `kind`,
+    /// Exchanges an authorization code for Google contacts tokens using the official Hearth client,
     /// verifies that at least one contacts scope was granted and that the granted token matches
     /// `expected_email` (case-insensitive), handles missing `refresh_token` without wiping valid
-    /// state, and stores the isolated tokens under `people_token_secret_key(account_id)` tagged
-    /// with `kind` without touching Gmail mail tokens.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn exchange_people_code_for_kind(
+    /// official state, and stores the isolated tokens under `people_token_secret_key(account_id)`
+    /// without touching Gmail mail or Calendar tokens.
+    pub async fn exchange_people_code(
         &self,
         account_id: &str,
         expected_email: &str,
         code: &str,
         code_verifier: &str,
         redirect_uri: &str,
-        kind: GmailOAuthClientKind,
     ) -> Result<OAuthTokens> {
-        let client = self.require_oauth_client_for_kind(kind)?;
+        let client = self.require_official_oauth_client()?;
         let mut tokens = oauth::exchange_code_without_saving(
             self.http_client()?,
             self.network_log.as_ref(),
@@ -657,7 +585,6 @@ impl GmailProvider {
             code,
             code_verifier,
             redirect_uri,
-            kind,
         )
         .await?;
 
@@ -668,11 +595,12 @@ impl GmailProvider {
             });
         }
 
-        people::verify_incremental_token_email(
+        people::verify_token_email(
             self.http_client()?,
             self.network_log.as_ref(),
             &self.config.api_base_url,
             &self.config.people_api_base_url,
+            &self.config.calendar_api_base_url,
             &tokens,
             expected_email,
         )
@@ -689,7 +617,7 @@ impl GmailProvider {
             let existing_isolated = oauth::load_tokens_at_key(self.secrets.as_ref(), &key).ok();
             let reusable_refresh = existing_isolated
                 .as_ref()
-                .filter(|existing| existing.client_kind == kind)
+                .filter(|existing| existing.is_official())
                 .and_then(|existing| existing.refresh_token.as_deref())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -710,84 +638,63 @@ impl GmailProvider {
         Ok(tokens)
     }
 
-    /// Exchanges an incremental-consent authorization code for bring-your-own Google contacts tokens.
-    pub async fn exchange_people_code(
-        &self,
-        account_id: &str,
-        expected_email: &str,
-        code: &str,
-        code_verifier: &str,
-        redirect_uri: &str,
-    ) -> Result<OAuthTokens> {
-        self.exchange_people_code_for_kind(
-            account_id,
-            expected_email,
-            code,
-            code_verifier,
-            redirect_uri,
-            GmailOAuthClientKind::BringYourOwn,
-        )
-        .await
-    }
-
-    /// Returns which Google contacts scopes are currently granted for `account_id` across both
-    /// built-in Hearth and bring-your-own OAuth clients.
-    ///
-    /// Legacy tokens with missing or empty `scope` report `{ saved_contacts: false, other_contacts: false }`.
+    /// Returns which Google contacts scopes are currently granted for `account_id` on official
+    /// Hearth OAuth tokens. Legacy BYO tokens and missing/empty `scope` report not granted.
     pub fn people_scope_status(&self, account_id: &str) -> GooglePeopleScopeStatus {
         people::people_scope_status_for_account(self.secrets.as_ref(), account_id)
     }
 
     /// Returns `true` when `account_id` currently has at least one granted Google contacts scope
-    /// (for either built-in Hearth or bring-your-own OAuth clients).
+    /// on an official Hearth OAuth token.
     pub fn has_people_authorization(&self, account_id: &str) -> bool {
         self.people_scope_status(account_id).any_granted()
     }
 
     /// Deletes only the isolated Google People token bundle for `account_id`, leaving Gmail mail
-    /// tokens completely untouched.
+    /// and Calendar tokens completely untouched.
     pub fn delete_people_tokens(&self, account_id: &str) -> Result<()> {
         self.secrets
             .delete_secret(&people_token_secret_key(account_id))
     }
 
-    /// Starts an incremental-consent loopback PKCE S256 OAuth flow for Google Calendar
-    /// (`calendar.calendarlist.readonly` + `calendar.events`) using `kind`.
-    /// Never alters existing Gmail mail tokens.
-    pub async fn start_calendar_incremental_oauth_for_kind(
-        &self,
-        kind: GmailOAuthClientKind,
-        login_hint: Option<&str>,
-    ) -> Result<OAuthFlowSession> {
-        let client = self.require_oauth_client_for_kind(kind)?;
+    /// Starts a standalone loopback PKCE S256 OAuth flow for Google Calendar
+    /// (`calendar.calendarlist.readonly` + `calendar.events`) using the official Hearth client.
+    /// Enforces [`GmailConfig::google_calendar_oauth_enabled`], never uses
+    /// `include_granted_scopes`, and never alters existing Gmail mail tokens.
+    pub async fn start_calendar_oauth(&self, login_hint: Option<&str>) -> Result<OAuthFlowSession> {
+        if !self.config.google_calendar_oauth_enabled {
+            return Err(HearthError::Config(
+                "New Google Calendar connections are temporarily unavailable while Google finishes reviewing Hearth Mail's Calendar permissions. You can still use existing calendars or connect via CalDAV."
+                    .to_string(),
+            ));
+        }
+        let client = self.require_official_oauth_client()?;
         let scopes: Vec<String> = GOOGLE_CALENDAR_SCOPES
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-        oauth::start_incremental_oauth_flow(
+        oauth::start_oauth_flow_with_options(
             &self.config.oauth_auth_url,
             &client.client_id,
             &scopes,
             login_hint,
+            "consent",
         )
         .await
     }
 
-    /// Exchanges an incremental-consent authorization code for Google Calendar tokens,
-    /// verifies both required scopes and account email match, preserves any existing refresh token
-    /// if Google omits a fresh one, and stores isolated tokens under
-    /// `calendar_token_secret_key(account_id)`.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn exchange_calendar_code_for_kind(
+    /// Exchanges an authorization code for Google Calendar tokens, verifies both required scopes
+    /// and account email match, preserves any existing official refresh token if Google omits a
+    /// fresh one, and stores isolated tokens under `calendar_token_secret_key(account_id)`.
+    pub async fn exchange_calendar_code(
         &self,
         account_id: &str,
         expected_email: &str,
         code: &str,
         code_verifier: &str,
         redirect_uri: &str,
-        kind: GmailOAuthClientKind,
     ) -> Result<OAuthTokens> {
-        let client = self.require_oauth_client_for_kind(kind)?;
+        let client = self.require_official_oauth_client()?;
         let mut tokens = oauth::exchange_code_without_saving(
             self.http_client()?,
             self.network_log.as_ref(),
@@ -798,7 +705,6 @@ impl GmailProvider {
             code,
             code_verifier,
             redirect_uri,
-            kind,
         )
         .await?;
 
@@ -809,11 +715,12 @@ impl GmailProvider {
             });
         }
 
-        people::verify_incremental_token_email(
+        people::verify_token_email(
             self.http_client()?,
             self.network_log.as_ref(),
             &self.config.api_base_url,
             &self.config.people_api_base_url,
+            &self.config.calendar_api_base_url,
             &tokens,
             expected_email,
         )
@@ -830,7 +737,7 @@ impl GmailProvider {
             let existing_isolated = oauth::load_tokens_at_key(self.secrets.as_ref(), &key).ok();
             let reusable_refresh = existing_isolated
                 .as_ref()
-                .filter(|existing| existing.client_kind == kind)
+                .filter(|existing| existing.is_official())
                 .and_then(|existing| existing.refresh_token.as_deref())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -851,26 +758,34 @@ impl GmailProvider {
         Ok(tokens)
     }
 
-    /// Returns `true` when `account_id` has an isolated Google Calendar token with required scopes.
+    /// Returns `true` when `account_id` has an isolated official Google Calendar token with both
+    /// required scopes. Legacy BYO tokens return `false`.
     pub fn has_calendar_authorization(&self, account_id: &str) -> bool {
         let key = calendar_token_secret_key(account_id);
         oauth::load_tokens_at_key(self.secrets.as_ref(), &key)
-            .map(|t| token_has_calendar_scopes(&t))
+            .map(|t| t.is_official() && token_has_calendar_scopes(&t))
             .unwrap_or(false)
     }
 
     /// Deletes only the isolated Google Calendar token bundle for `account_id`, leaving Gmail
-    /// mail tokens completely untouched.
+    /// mail and Contacts tokens completely untouched.
     pub fn delete_calendar_tokens(&self, account_id: &str) -> Result<()> {
         self.secrets
             .delete_secret(&calendar_token_secret_key(account_id))
     }
 
     /// Returns a fresh OAuth access token for Google Calendar for `account_id`, refreshing the
-    /// isolated token bundle if expired or expiring within 60 seconds.
+    /// isolated official token bundle if expired or expiring within 60 seconds. Refuses legacy BYO
+    /// tokens without making any network request.
     pub async fn get_valid_calendar_access_token(&self, account_id: &str) -> Result<String> {
         let key = calendar_token_secret_key(account_id);
         let tokens = oauth::load_tokens_at_key(self.secrets.as_ref(), &key)?;
+        if tokens.is_legacy_byo() {
+            return Err(HearthError::AuthDeadToken {
+                provider: "google_calendar".to_string(),
+                reason: LEGACY_BYO_RECONNECT_MESSAGE.to_string(),
+            });
+        }
         if !token_has_calendar_scopes(&tokens) {
             return Err(HearthError::AuthDeadToken {
                 provider: "google_calendar".to_string(),
@@ -884,7 +799,7 @@ impl GmailProvider {
         if !needs_refresh && !tokens.access_token.trim().is_empty() {
             return Ok(tokens.access_token);
         }
-        let client = self.require_oauth_client_for_kind(tokens.client_kind)?;
+        let client = self.require_official_oauth_client()?;
         let refreshed = oauth::refresh_access_token_at_key(
             self.http_client()?,
             self.network_log.as_ref(),
@@ -900,18 +815,19 @@ impl GmailProvider {
     }
 
     /// Fetches saved contacts (`people.connections.list`) and/or other contacts (`otherContacts.list`)
-    /// for a Google account (built-in Hearth or bring-your-own), returning names and emails only.
+    /// for an official Google OAuth account, returning names and emails only.
     pub async fn fetch_google_people_contacts(
         &self,
         account: &Account,
     ) -> Result<Vec<hearth_core::contact_index::OptionalContactCard>> {
+        let client = self.require_official_oauth_client()?;
         people::fetch_people_contacts(
             self.http_client()?,
             self.network_log.as_ref(),
             self.secrets.as_ref(),
             &self.config.people_api_base_url,
             &self.config.oauth_token_url,
-            |kind| self.require_oauth_client_for_kind(kind),
+            &client,
             &account.id,
         )
         .await
@@ -2435,6 +2351,10 @@ impl GmailProvider {
 
     fn load_tokens_or_dead(&self, account_id: &str) -> Result<OAuthTokens> {
         match load_tokens(self.secrets.as_ref(), account_id) {
+            Ok(tokens) if tokens.is_legacy_byo() => Err(HearthError::AuthDeadToken {
+                provider: self.id().to_string(),
+                reason: LEGACY_BYO_RECONNECT_MESSAGE.to_string(),
+            }),
             Ok(tokens) => Ok(tokens),
             Err(HearthError::SecretStore(msg))
                 if msg.contains("missing Gmail OAuth tokens")
@@ -3295,7 +3215,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: None,
-            client_kind: GmailOAuthClientKind::default(),
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         crate::oauth::save_tokens(secrets.as_ref(), "acc-1", &tokens).unwrap();
 
@@ -3372,7 +3292,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: None,
-            client_kind: GmailOAuthClientKind::default(),
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         crate::oauth::save_tokens(secrets.as_ref(), "acc-1", &tokens).unwrap();
 
@@ -3507,22 +3427,16 @@ mod tests {
     #[test]
     fn gmail_config_debug_redacts_secrets_and_masks_client_ids() {
         let cfg = GmailConfig {
-            client_id: "111111111111-byosecretclient.apps.googleusercontent.com".to_string(),
-            client_secret: Some("SYNTHETIC-byo-secret-value".to_string()),
             hearth_oauth_client: Some(GmailOAuthClient {
                 client_id: "222222222222-hearthsecretclient.apps.googleusercontent.com".to_string(),
                 client_secret: Some("SYNTHETIC-hearth-secret-value".to_string()),
-                project_id: None,
             }),
             ..GmailConfig::default()
         };
         let dbg = format!("{cfg:?}");
-        assert!(!dbg.contains("byosecretclient"));
-        assert!(!dbg.contains("SYNTHETIC-byo-secret-value"));
         assert!(!dbg.contains("hearthsecretclient"));
         assert!(!dbg.contains("SYNTHETIC-hearth-secret-value"));
         assert!(dbg.contains("[REDACTED]"));
-        assert!(dbg.contains("1111…apps.googleusercontent.com"));
         assert!(dbg.contains("2222…apps.googleusercontent.com"));
     }
 }

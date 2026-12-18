@@ -36,11 +36,8 @@ const account: Account = {
 };
 
 const configuredClientStatus: GmailOAuthClientStatus = {
-  configured: true,
-  source: "keychain",
-  client_id_hint: "0000…apps.googleusercontent.com",
-  has_client_secret: true,
-  project_id: "hearth-test",
+  hearth_oauth_available: true,
+  google_calendar_oauth_enabled: false,
 };
 
 const noop = () => {};
@@ -86,8 +83,6 @@ describe("first-run wizard: when to show it", () => {
     expect(normalizeFirstRunStep("mail")).toBe("mail");
     expect(normalizeFirstRunStep("mail", EMPTY_GMAIL_CLIENT_STATUS)).toBe("mail");
     expect(normalizeFirstRunStep("mail", configuredClientStatus)).toBe("mail");
-    expect(normalizeFirstRunStep("oauth", configuredClientStatus)).toBe("oauth");
-    expect(normalizeFirstRunStep("gmail")).toBe("gmail");
     expect(normalizeFirstRunStep("ai")).toBe("classifier");
     expect(normalizeFirstRunStep("classifier")).toBe("classifier");
     expect(normalizeFirstRunStep("general")).toBe("general");
@@ -389,7 +384,7 @@ describe("first-run wizard: rendering", () => {
     expect(html).toContain("Fastmail");
     expect(html).toContain("Yahoo");
     expect(html).toContain("Other IMAP");
-    expect(html).toContain("Use Google sign-in (Advanced)");
+    expect(html).not.toContain("Use Google sign-in (Advanced)");
     expect(html).not.toContain("client_secret_….json");
     expect(html).not.toContain("Google Cloud checklist");
     expect(html).toContain("Skip mail for now");
@@ -411,52 +406,21 @@ describe("first-run wizard: rendering", () => {
     expect(readyPos).toBeGreaterThan(intelPos);
   });
 
-  it("renders Advanced Google OAuth step with collapsed checklist and Workspace Internal guidance when entered", () => {
-    const html = render({ initialStep: "oauth" });
-    expect(html).toContain("Set up Google OAuth");
-    expect(html).toContain("client_secret_….json");
-    expect(html).toContain("Show the Google Cloud checklist (about 5 minutes)");
-    expect(html).toContain("Bring-your-own Internal client");
-    expect(html).not.toContain("hearth-checklist-steps");
-    expect(html).not.toContain("Connect Gmail");
-    expect(html).toMatch(/disabled="">Continue to Gmail sign-in/);
-    expect(html).toContain("Back to providers");
+  it("never exposes BYO Google OAuth setup or Google Cloud checklist on Step 1", () => {
+    const html = render({ initialStep: "mail", initialClientStatus: configuredClientStatus });
+    expect(html).not.toContain("Set up Google OAuth");
+    expect(html).not.toContain("client_secret_");
+    expect(html).not.toContain("Google Cloud");
+    expect(html).not.toContain("Use Google sign-in (Advanced)");
   });
 
-  it("shows green ready state on Step 1 (oauth) when client is configured", () => {
+  it("lists connected accounts on Step 1 (mail) and enables Continue to Classifier", () => {
     const html = render({
-      initialStep: "oauth",
-      initialClientStatus: configuredClientStatus,
-    });
-    expect(html).toContain("Set up Google OAuth");
-    expect(html).toContain("Google OAuth client ready in Keychain");
-    expect(html).not.toMatch(/disabled="">Continue to Gmail sign-in/);
-  });
-
-  it("renders Step 2 (Sign in to Gmail) with OAuth pill, Manage link, and Connect Gmail", () => {
-    const html = render({
-      initialStep: "gmail",
-      initialClientStatus: configuredClientStatus,
-    });
-    expect(html).toContain("Sign in to Gmail");
-    expect(html).toContain("Google OAuth client in Keychain");
-    expect(html).toContain("Manage");
-    expect(html).not.toMatch(/disabled="">Connect Gmail/);
-    expect(html).toContain("Skip for now");
-    expect(html).toMatch(/disabled="">Continue to Classifier/);
-    expect(html).not.toContain("hearth-dropzone");
-  });
-
-  it("lists connected accounts on Step 2 (gmail) with Add another account and enables Continue to Classifier", () => {
-    const html = render({
-      initialStep: "gmail",
+      initialStep: "mail",
       initialClientStatus: configuredClientStatus,
       accounts: [account],
     });
     expect(html).toContain("someone@example.test");
-    expect(html).toContain("Add another account");
-    expect(html).not.toContain("Skip for now");
-    expect(html).not.toContain("hearth-dropzone");
     expect(html).not.toMatch(/disabled="">Continue to Classifier/);
   });
 
@@ -466,7 +430,7 @@ describe("first-run wizard: rendering", () => {
       initialClientStatus: configuredClientStatus,
     });
     expect(html).toContain("Connect your mail");
-    expect(html).toContain("Use Google sign-in (Advanced)");
+    expect(html).not.toContain("Use Google sign-in (Advanced)");
   });
 
   it("renders AI Classifier with Local first, never preselects or labels Jev Cloud Recommended, and states Hearth hosts no classifier", () => {
@@ -555,7 +519,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
         <FirstRunWizard
           config={DEFAULT_APP_CONFIG}
           accounts={[account]}
-          initialStep="oauth"
+          initialStep="mail"
           onSaveConfig={async (cfg) => {
             savedConfigs.push(cfg);
             return cfg;
@@ -575,42 +539,10 @@ describe("first-run wizard: interactive 5-step flow", () => {
       );
     });
 
-    // Step 1: Google OAuth -> no step animation yet, checklist collapsed, ready banner shown
+    // Step 1: Mail account -> shows connected account, no step animation yet
     expect(document.querySelector(".hearth-step-enter")).toBeNull();
-    expect(document.querySelector(".hearth-checklist-steps")).toBeNull();
-    expect(document.body.textContent).toContain("Google OAuth client ready in Keychain");
-
-    const toSignIn = [...document.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Continue to Gmail sign-in"),
-    )!;
-    expect(toSignIn.disabled).toBe(false);
-    await act(async () => {
-      toSignIn.click();
-    });
-
-    // Step 2: Sign in to Gmail
-    let stepEl = document.querySelector(".hearth-step-enter");
-    expect(stepEl?.getAttribute("data-direction")).toBe("forward");
-    expect(document.querySelector("h1")?.textContent).toContain("Sign in to Gmail");
-    expect(document.body.textContent).toContain("Google OAuth client in Keychain");
     expect(document.body.textContent).toContain("someone@example.test");
 
-    // Manage link returns to Step 1 (oauth) with direction='back' and doesn't auto-yank away
-    const manageBtn = [...document.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Manage",
-    )!;
-    await act(async () => {
-      manageBtn.click();
-    });
-    expect(document.querySelector(".hearth-step-enter")?.getAttribute("data-direction")).toBe("back");
-    expect(document.querySelector("h1")?.textContent).toContain("Set up Google OAuth");
-
-    // Continue forward back to Step 2 (gmail) and then Step 3 (classifier)
-    await act(async () => {
-      [...document.querySelectorAll("button")]
-        .find((b) => b.textContent?.includes("Continue to Gmail sign-in"))!
-        .click();
-    });
     const toClassifier = [...document.querySelectorAll("button")].find((b) =>
       b.textContent?.includes("Continue to Classifier"),
     )!;
@@ -618,8 +550,8 @@ describe("first-run wizard: interactive 5-step flow", () => {
       toClassifier.click();
     });
 
-    // Step 3: Classifier defaults to Local on fresh install; user explicitly opts into TypeSafe Jev Cloud
-    stepEl = document.querySelector(".hearth-step-enter");
+    // Step 2: Classifier defaults to Local on fresh install; user explicitly opts into TypeSafe Jev Cloud
+    let stepEl = document.querySelector(".hearth-step-enter");
     expect(stepEl?.getAttribute("data-direction")).toBe("forward");
     const localRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
       el.textContent?.includes("On this Mac / Local Network"),
@@ -824,7 +756,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
     await act(async () => {
       reconnectBtn.click();
     });
-    expect(startGmailLogin).toHaveBeenCalledWith("hearth", account.id);
+    expect(startGmailLogin).toHaveBeenCalledWith(account.id);
     expect(openUrl).toHaveBeenCalled();
   });
 

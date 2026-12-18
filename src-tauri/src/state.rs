@@ -17,8 +17,8 @@ use hearth_core::{
 };
 use hearth_draft::{sqlite_network_log_sink, DraftRouter};
 use hearth_mail_gmail::{
-    env_oauth_client, network::DatabaseNetworkLogSink as GmailDbNetworkLogSink, GmailConfig,
-    GmailProvider,
+    network::DatabaseNetworkLogSink as GmailDbNetworkLogSink, GmailConfig, GmailProvider,
+    LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY,
 };
 use hearth_mail_imap::{ImapConfig, ImapProvider};
 use hearth_mail_outlook::OutlookProvider;
@@ -55,6 +55,7 @@ pub fn is_protected_internal_secret_key(item_key: &str) -> bool {
         || lower.starts_with("hearth.db.")
         || lower == ACCOUNT_RECOVERY_MANIFEST_SECRET_KEY
         || lower.starts_with("hearth.accounts.")
+        || lower == LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -298,19 +299,8 @@ impl AppState {
         initial_storage_status: StorageStatus,
     ) -> hearth_core::Result<Self> {
         let initial_config = load_or_default_config(&config_path)?;
-        // The Keychain-imported OAuth client (Settings → Accounts & Connections) wins; the
-        // legacy HEARTH_GMAIL_CLIENT_ID / HEARTH_GMAIL_CLIENT_SECRET env vars are a fallback.
-        let env_client = env_oauth_client();
-        let gmail_cfg = GmailConfig {
-            client_id: env_client
-                .as_ref()
-                .map(|c| c.client_id.clone())
-                .unwrap_or_default(),
-            client_secret: env_client.and_then(|c| c.client_secret),
-            ..GmailConfig::default()
-        };
         let gmail_provider = Arc::new(GmailProvider::with_dependencies(
-            gmail_cfg,
+            GmailConfig::default(),
             Arc::clone(&secrets),
             Arc::new(GmailDbNetworkLogSink::new(db.clone())),
         ));
@@ -363,6 +353,11 @@ impl AppState {
         if is_ready {
             if demo_mode {
                 state.seed_demo_if_empty()?;
+            } else {
+                crate::onboarding::migrate_legacy_byo_oauth_accounts(
+                    &state.db,
+                    state.secrets.as_ref(),
+                );
             }
             let _ = storage::ensure_notification_baseline(&state.db, Utc::now());
             state.sync_account_recovery_manifest();
@@ -704,6 +699,12 @@ impl AppState {
                     crate::attachments::clear_memory_preview_cache();
                     let _ = crate::attachments::clear_preview_cache_at(preview_cache_root);
                     let _ = storage::ensure_notification_baseline(&self.db, Utc::now());
+                    if !self.demo_mode {
+                        crate::onboarding::migrate_legacy_byo_oauth_accounts(
+                            &self.db,
+                            self.secrets.as_ref(),
+                        );
+                    }
                     let status = StorageStatus::ready(encrypted);
                     self.set_storage_status(status.clone());
                     self.sync_account_recovery_manifest();
@@ -757,6 +758,12 @@ impl AppState {
                     crate::attachments::clear_memory_preview_cache();
                     let _ = crate::attachments::clear_preview_cache_at(preview_cache_root);
                     let _ = storage::ensure_notification_baseline(&self.db, Utc::now());
+                    if !self.demo_mode {
+                        crate::onboarding::migrate_legacy_byo_oauth_accounts(
+                            &self.db,
+                            self.secrets.as_ref(),
+                        );
+                    }
                     let status = StorageStatus::ready(encrypted);
                     self.set_storage_status(status.clone());
                     self.sync_account_recovery_manifest();
@@ -863,17 +870,8 @@ impl AppState {
         provider_override: Option<Arc<dyn MailProvider>>,
     ) -> hearth_core::Result<Self> {
         let initial_config = load_or_default_config(&config_path)?;
-        let env_client = env_oauth_client();
-        let gmail_cfg = GmailConfig {
-            client_id: env_client
-                .as_ref()
-                .map(|c| c.client_id.clone())
-                .unwrap_or_default(),
-            client_secret: env_client.and_then(|c| c.client_secret),
-            ..GmailConfig::default()
-        };
         let gmail_provider = Arc::new(GmailProvider::with_dependencies(
-            gmail_cfg,
+            GmailConfig::default(),
             Arc::clone(&secrets),
             Arc::new(GmailDbNetworkLogSink::new(db.clone())),
         ));

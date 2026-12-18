@@ -1588,11 +1588,7 @@ function MainApp() {
       if (account.provider === "gmail") {
         setReconnectingAccountId(account.id);
         try {
-          const start = await hearthApi.startOAuthLogin(
-            "gmail",
-            hearthOAuthAvailable ? "hearth" : undefined,
-            account.id,
-          );
+          const start = await hearthApi.startOAuthLogin("gmail", account.id);
           await hearthApi.openExternalUrl(start.authorize_url);
         } catch (err) {
           setReconnectingAccountId(null);

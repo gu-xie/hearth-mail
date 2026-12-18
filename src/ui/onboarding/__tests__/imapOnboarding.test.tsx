@@ -323,7 +323,7 @@ describe("AC 1, AC 3, AC 5, AC 13: No-setup onboarding wizard interactive flows"
     expect(document.querySelector("h1")?.textContent).toContain("Connect your mail");
     expect(document.querySelector('[data-provider-picker-slot="primary-auth"]')).not.toBeNull();
     expect(document.body.textContent).not.toContain("Google Cloud checklist");
-    expect(document.body.textContent).toContain("Use Google sign-in (Advanced)");
+    expect(document.body.textContent).not.toContain("Use Google sign-in (Advanced)");
 
     const tiles = [...document.querySelectorAll<HTMLButtonElement>("[data-provider-preset]")];
     expect(tiles.map((t) => t.dataset.providerPreset)).toEqual([
@@ -543,17 +543,11 @@ describe("AC 1, AC 3, AC 5, AC 13: No-setup onboarding wizard interactive flows"
       WORKSPACE_ADMIN_NOTE,
     );
 
-    // 2. Use Google sign-in (Advanced) opens bring-your-own OAuth flow with Internal client guidance
+    // 2. No BYO/Advanced Google OAuth button is offered
     const advancedBtn = [...fallback!.querySelectorAll("button")].find((b) =>
       b.textContent?.includes("Use Google sign-in (Advanced)"),
-    )!;
-    await act(async () => {
-      advancedBtn.click();
-    });
-    expect(document.querySelector("h1")?.textContent).toContain("Set up Google OAuth");
-    expect(
-      document.querySelector('[data-testid="workspace-internal-client-guidance"]')?.textContent,
-    ).toContain("Internal");
+    );
+    expect(advancedBtn).toBeUndefined();
   });
 
   it("Other IMAP skips Step 2 and enforces TLS/STARTTLS only (no plaintext option)", async () => {
@@ -687,7 +681,7 @@ describe("AC 11 & Settings: IMAP accounts, Reconnect UI, Switch to app password,
       ]),
     );
     expect(chips[0]).toMatchObject({ id: "mail", value: "1 account OK", tone: "ok" });
-    expect(chips[1]).toMatchObject({ id: "client", value: "Not set up", tone: "neutral" });
+    expect(chips[1]).toMatchObject({ id: "client", value: "Not included in this build", tone: "neutral" });
   });
 
   it("AC 11: shows Reconnect banner/button for revoked IMAP app password and submits reconnectImapAccount", async () => {
@@ -820,11 +814,7 @@ describe("AC 11 & Settings: IMAP accounts, Reconnect UI, Switch to app password,
           imapSetupApi={imapApi}
           connectionsApi={connectionsApi}
           initialHealth={health}
-          initialClientStatus={{
-            ...EMPTY_GMAIL_CLIENT_STATUS,
-            configured: true,
-            source: "keychain",
-          }}
+          initialClientStatus={{ hearth_oauth_available: true }}
           onAccountsChanged={onAccountsChanged}
         />,
       );

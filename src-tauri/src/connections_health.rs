@@ -12,7 +12,9 @@ use hearth_core::{
     PrivacyBadge, SecretStore,
 };
 use hearth_mail_gmail::oauth::load_tokens;
-use hearth_mail_gmail::{token_secret_key, GmailOAuthClientKind, GmailOAuthClientStatus};
+use hearth_mail_gmail::{
+    token_secret_key, GmailOAuthClientStatus, LEGACY_BYO_RECONNECT_MESSAGE,
+};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -78,8 +80,6 @@ pub struct AccountHealth {
     pub reconnect_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_source: Option<AccountTabSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oauth_client_kind: Option<GmailOAuthClientKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,15 +146,15 @@ fn token_health_snapshot(
     account_reconnect_required: bool,
     demo_mode: bool,
     now: DateTime<Utc>,
-) -> (TokenHealth, Option<DateTime<Utc>>, Option<GmailOAuthClientKind>) {
+) -> (TokenHealth, Option<DateTime<Utc>>, bool) {
     if demo_mode {
-        return (TokenHealth::Demo, None, None);
+        return (TokenHealth::Demo, None, false);
     }
     match account.provider {
-        MailProviderKind::Outlook => (TokenHealth::Unsupported, None, None),
+        MailProviderKind::Outlook => (TokenHealth::Unsupported, None, false),
         MailProviderKind::Imap => {
             if imap_cfg.is_some_and(|c| c.reconnect_required) {
-                return (TokenHealth::ReconnectRequired, None, None);
+                return (TokenHealth::ReconnectRequired, None, false);
             }
             let has_pw = secrets
                 .get_secret(&imap_password_secret_key(&account.id))
@@ -162,9 +162,9 @@ fn token_health_snapshot(
                 .flatten()
                 .is_some_and(|v| !v.trim().is_empty());
             if has_pw {
-                (TokenHealth::Valid, None, None)
+                (TokenHealth::Valid, None, false)
             } else {
-                (TokenHealth::Missing, None, None)
+                (TokenHealth::Missing, None, false)
             }
         }
         MailProviderKind::Gmail => {
@@ -176,16 +176,16 @@ fn token_health_snapshot(
             } else {
                 None
             };
-            let client_kind = loaded.as_ref().map(|t| t.client_kind);
-            if account_reconnect_required {
+            let is_legacy_byo = loaded.as_ref().is_some_and(|t| t.is_legacy_byo());
+            if is_legacy_byo || account_reconnect_required {
                 return (
                     TokenHealth::ReconnectRequired,
                     loaded.as_ref().and_then(|t| t.expires_at),
-                    client_kind,
+                    is_legacy_byo,
                 );
             }
             let Some(tokens) = loaded else {
-                return (TokenHealth::Missing, None, None);
+                return (TokenHealth::Missing, None, false);
             };
             let expired = tokens.expires_at.is_some_and(|at| at <= now);
             let health = match (expired, tokens.refresh_token.is_some()) {
@@ -193,7 +193,7 @@ fn token_health_snapshot(
                 (true, true) => TokenHealth::Refreshable,
                 (true, false) => TokenHealth::Expired,
             };
-            (health, tokens.expires_at, Some(tokens.client_kind))
+            (health, tokens.expires_at, false)
         }
     }
 }
@@ -234,7 +234,7 @@ pub fn account_health_with_reconnect(
     now: DateTime<Utc>,
 ) -> AccountHealth {
     let (gmail_reconnect_flag, gmail_reconnect_reason) = account_reconnect.unwrap_or((false, None));
-    let (token, token_expires_at, oauth_client_kind) = token_health_snapshot(
+    let (token, token_expires_at, is_legacy_byo) = token_health_snapshot(
         secrets,
         account,
         imap_cfg,
@@ -266,7 +266,9 @@ pub fn account_health_with_reconnect(
     let reconnect_reason = if reconnect_required {
         match account.provider {
             MailProviderKind::Imap => imap_cfg.and_then(|c| c.reconnect_reason.clone()),
-            MailProviderKind::Gmail => gmail_reconnect_reason,
+            MailProviderKind::Gmail => gmail_reconnect_reason.or_else(|| {
+                is_legacy_byo.then(|| LEGACY_BYO_RECONNECT_MESSAGE.to_string())
+            }),
             MailProviderKind::Outlook => None,
         }
     } else {
@@ -314,7 +316,6 @@ pub fn account_health_with_reconnect(
         reconnect_required,
         reconnect_reason,
         tab_source: None,
-        oauth_client_kind,
     }
 }
 
@@ -523,7 +524,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: Some(now() + Duration::minutes(expires_in_mins)),
-            client_kind: GmailOAuthClientKind::default(),
+            client_kind: hearth_mail_gmail::LegacyOAuthClientKind::Hearth,
         }
     }
 
@@ -760,12 +761,12 @@ mod tests {
     }
 
     #[test]
-    fn reports_oauth_client_kind_for_hearth_byo_and_omits_when_absent() {
+    fn flags_legacy_byo_tokens_as_reconnect_required_and_omits_client_kind() {
         let secrets = InMemorySecretStore::new();
-        let mut hearth_tokens = tokens(30, true);
-        hearth_tokens.client_kind = GmailOAuthClientKind::Hearth;
-        save_tokens(&secrets, "acc-hearth", &hearth_tokens).unwrap();
-        save_tokens(&secrets, "acc-byo", &tokens(30, true)).unwrap();
+        save_tokens(&secrets, "acc-hearth", &tokens(30, true)).unwrap();
+        let mut legacy_tokens = tokens(30, true);
+        legacy_tokens.client_kind = hearth_mail_gmail::LegacyOAuthClientKind::BringYourOwn;
+        save_tokens(&secrets, "acc-byo", &legacy_tokens).unwrap();
 
         let hearth = account_health(
             &secrets,
@@ -773,9 +774,10 @@ mod tests {
             false,
             now(),
         );
-        assert_eq!(hearth.oauth_client_kind, Some(GmailOAuthClientKind::Hearth));
+        assert_eq!(hearth.token, TokenHealth::Valid);
+        assert!(!hearth.reconnect_required);
         let hearth_json = serde_json::to_string(&hearth).unwrap();
-        assert!(hearth_json.contains(r#""oauth_client_kind":"hearth""#));
+        assert!(!hearth_json.contains("oauth_client_kind"));
 
         let byo = account_health(
             &secrets,
@@ -783,22 +785,14 @@ mod tests {
             false,
             now(),
         );
+        assert_eq!(byo.token, TokenHealth::ReconnectRequired);
+        assert!(byo.reconnect_required);
         assert_eq!(
-            byo.oauth_client_kind,
-            Some(GmailOAuthClientKind::BringYourOwn)
+            byo.reconnect_reason.as_deref(),
+            Some(LEGACY_BYO_RECONNECT_MESSAGE)
         );
         let byo_json = serde_json::to_string(&byo).unwrap();
-        assert!(byo_json.contains(r#""oauth_client_kind":"bring_your_own""#));
-
-        let missing = account_health(
-            &secrets,
-            &gmail_account("acc-none", "none@synthetic.example", None),
-            false,
-            now(),
-        );
-        assert_eq!(missing.oauth_client_kind, None);
-        let missing_json = serde_json::to_string(&missing).unwrap();
-        assert!(!missing_json.contains("oauth_client_kind"));
+        assert!(!byo_json.contains("oauth_client_kind"));
     }
 
     #[test]

@@ -15,7 +15,7 @@ import {
   getDraftProfilePrivacyBadge,
 } from "../privacy/privacyBadge";
 import { EMPTY_GMAIL_CLIENT_STATUS, isTauriRuntime } from "./gmailSetup";
-import { secretStoreShortName, staysOnDeviceLabel } from "../shared/platform";
+import { staysOnDeviceLabel } from "../shared/platform";
 
 export type HealthTone = "ok" | "warn" | "error" | "neutral";
 
@@ -104,7 +104,7 @@ function endpointChip(
   };
 }
 
-/** The four chips of the health bar: mail accounts, OAuth client, sorting, drafting. */
+/** The four chips of the health bar: mail accounts, Google sign-in, sorting, drafting. */
 export function summarizeHealth(health: ConnectionsHealth): HealthChip[] {
   const accounts = health.accounts;
   const attention = accounts.filter((a) => a.needs_attention).length;
@@ -138,21 +138,15 @@ export function summarizeHealth(health: ConnectionsHealth): HealthChip[] {
             };
 
   const c = health.gmail_client;
-  const hasByoGmailAccount = accounts.some(
-    (a) => a.provider === "gmail" && a.oauth_client_kind !== "hearth",
-  );
-  const client: HealthChip = c.configured
-    ? c.source === "env"
-      ? { id: "client", label: "OAuth client", value: "From environment", tone: "warn" }
-      : { id: "client", label: "OAuth client", value: `In ${secretStoreShortName()}`, tone: "ok" }
-    : c.hearth_oauth_available && !hasByoGmailAccount
-      ? { id: "client", label: "OAuth client", value: "Built-in Google sign-in", tone: "ok" }
-      : {
-          id: "client",
-          label: "OAuth client",
-          value: "Not set up",
-          tone: hasByoGmailAccount ? "error" : "neutral",
-        };
+  const hasGmailAccount = accounts.some((a) => a.provider === "gmail");
+  const client: HealthChip = c.hearth_oauth_available
+    ? { id: "client", label: "Google sign-in", value: "Ready", tone: "ok" }
+    : {
+        id: "client",
+        label: "Google sign-in",
+        value: "Not included in this build",
+        tone: hasGmailAccount ? "warn" : "neutral",
+      };
 
   return [
     mail,

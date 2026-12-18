@@ -38,7 +38,6 @@ import type {
   ExportedSettingsProfile,
   FetchedThread,
   ForgottenContact,
-  GmailOAuthClientKind,
   GmailOAuthClientStatus,
   ImapAccountConfig,
   ImapConnectionParams,
@@ -217,9 +216,6 @@ export const HEARTH_COMMANDS = {
   DISMISS_MOVE_TO_APPLICATIONS: "dismiss_move_to_applications",
   RELAUNCH_APP: "relaunch_app",
   GET_GMAIL_OAUTH_CLIENT_STATUS: "get_gmail_oauth_client_status",
-  IMPORT_GMAIL_OAUTH_CLIENT: "import_gmail_oauth_client",
-  SET_GMAIL_OAUTH_CLIENT: "set_gmail_oauth_client",
-  CLEAR_GMAIL_OAUTH_CLIENT: "clear_gmail_oauth_client",
   OPEN_EXTERNAL_URL: "open_external_url",
   OPEN_EMAIL_LINK: "open_email_link",
   UNSUBSCRIBE_THREAD: "unsubscribe_thread",
@@ -294,11 +290,9 @@ export const hearthApi = {
 
   startOAuthLogin: (
     provider: MailProviderKind,
-    clientKind?: GmailOAuthClientKind,
     accountId?: string,
   ): Promise<OAuthLoginStart> => {
     const payload: Record<string, unknown> = { provider };
-    if (clientKind) payload.clientKind = clientKind;
     if (accountId) payload.accountId = accountId;
     return invoke(HEARTH_COMMANDS.START_OAUTH_LOGIN, payload);
   },
@@ -588,24 +582,7 @@ export const hearthApi = {
   getGmailOAuthClientStatus: (): Promise<GmailOAuthClientStatus> =>
     invoke(HEARTH_COMMANDS.GET_GMAIL_OAUTH_CLIENT_STATUS),
 
-  /** Parses a Google Cloud `client_secret_*.json` (Desktop app) and stores it in Keychain. */
-  importGmailOAuthClient: (json: string): Promise<GmailOAuthClientStatus> =>
-    invoke(HEARTH_COMMANDS.IMPORT_GMAIL_OAUTH_CLIENT, { json }),
-
-  /** Stores a pasted Client ID (and optional secret) in Keychain. */
-  setGmailOAuthClient: (
-    clientId: string,
-    clientSecret?: string | null,
-  ): Promise<GmailOAuthClientStatus> =>
-    invoke(HEARTH_COMMANDS.SET_GMAIL_OAUTH_CLIENT, {
-      clientId,
-      clientSecret: clientSecret ?? null,
-    }),
-
-  clearGmailOAuthClient: (): Promise<GmailOAuthClientStatus> =>
-    invoke(HEARTH_COMMANDS.CLEAR_GMAIL_OAUTH_CLIENT),
-
-  /** Opens Google sign-in or a Google Cloud Console page in the browser (allow-listed). */
+  /** Opens an allow-listed provider setup, sign-in, or Hearth Mail page in the browser. */
   openExternalUrl: (url: string): Promise<void> =>
     invoke(HEARTH_COMMANDS.OPEN_EXTERNAL_URL, { url }),
 

@@ -255,12 +255,7 @@ describe("Phase 4 Draft Sync UI (ACs 74–86, 108–113)", () => {
           accounts: [],
           classifier: null,
           drafting: null,
-          gmail_client: {
-            configured: true,
-            source: "keychain",
-            has_client_secret: true,
-            hearth_oauth_available: true,
-          },
+          gmail_client: { hearth_oauth_available: true },
           demo_mode: false,
           checked_at: "2026-12-16T00:00:00Z",
         }}

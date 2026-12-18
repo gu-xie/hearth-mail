@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use hearth_core::*;
-use hearth_mail_gmail::{GmailConfig, GmailOAuthClientKind, GmailProvider, OAuthTokens};
+use hearth_mail_gmail::{GmailConfig, LegacyOAuthClientKind, GmailProvider, OAuthTokens};
 use tokio::net::TcpListener;
 
 use crate::fake_provider::DEMO_WORK_ACCOUNT_ID;
@@ -178,7 +178,7 @@ async fn check_send_intent_queries_gmail_and_updates_status() {
         token_type: "Bearer".to_string(),
         scope: None,
         expires_at: None,
-        client_kind: GmailOAuthClientKind::default(),
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail", &tokens).unwrap();
 

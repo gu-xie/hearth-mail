@@ -679,4 +679,60 @@ describe("Settings → Calendar & Direct CalDAV", () => {
       }),
     );
   });
+
+  it("shows Pending Google verification when can_connect is false while keeping connected account controls", async () => {
+    const statuses: GoogleCalendarAccountStatus[] = [
+      {
+        account_id: "gmail-connected",
+        email: "alex@example.com",
+        display_name: "Alex",
+        connected: true,
+        can_connect: true,
+        calendar_count: 1,
+        last_synced_at: "2026-12-17T15:00:00Z",
+        last_error: null,
+      },
+      {
+        account_id: "gmail-gated",
+        email: "sam@example.com",
+        display_name: "Sam",
+        connected: false,
+        can_connect: false,
+        calendar_count: 0,
+        last_synced_at: null,
+        last_error: null,
+      },
+    ];
+    const gcalApi: GoogleCalendarSettingsApi = {
+      listGoogleCalendarAccounts: vi.fn(async () => statuses),
+      connectGoogleCalendar: vi.fn(),
+      disconnectGoogleCalendar: vi.fn(),
+      syncGoogleCalendars: vi.fn(),
+    };
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarSettings
+          config={makeConfig()}
+          onChange={vi.fn()}
+          googleCalendarApi={gcalApi}
+        />,
+      );
+    });
+
+    // Connected account keeps Sync & Disconnect even when new connections are gated.
+    expect(container.querySelector('[data-testid="gcal-sync-btn-gmail-connected"]')).toBeTruthy();
+    expect(
+      container.querySelector('[data-testid="gcal-disconnect-btn-gmail-connected"]'),
+    ).toBeTruthy();
+
+    // Unconnected gated account shows Pending Google verification badge and no Connect button.
+    const gatedBadge = container.querySelector('[data-testid="gcal-connect-gated-gmail-gated"]');
+    expect(gatedBadge?.textContent).toContain("Pending Google verification");
+    expect(container.querySelector('[data-testid="gcal-connect-btn-gmail-gated"]')).toBeNull();
+  });
 });

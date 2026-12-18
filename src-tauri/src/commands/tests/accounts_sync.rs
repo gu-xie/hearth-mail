@@ -4,7 +4,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use hearth_core::*;
 use hearth_mail_gmail::{
-    token_secret_key, GmailConfig, GmailOAuthClientKind, GmailProvider, OAuthTokens,
+    token_secret_key, GmailConfig, LegacyOAuthClientKind, GmailProvider, OAuthTokens,
 };
 use tokio::net::TcpListener;
 
@@ -291,7 +291,7 @@ async fn disconnect_account_revokes_oauth_clears_keychain_db_and_previews() {
             token_type: "Bearer".to_string(),
             scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
             expires_at: None,
-            client_kind: GmailOAuthClientKind::default(),
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();
@@ -429,7 +429,7 @@ async fn disconnect_account_completes_local_cleanup_when_revoke_fails() {
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: None,
-            client_kind: GmailOAuthClientKind::default(),
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();
@@ -489,7 +489,6 @@ async fn disconnect_hearth_oauth_account_revokes_and_clears_keychain_db_and_prev
                 client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
                     .to_string(),
                 client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
-                project_id: None,
             }),
             ..Default::default()
         },
@@ -509,7 +508,7 @@ async fn disconnect_hearth_oauth_account_revokes_and_clears_keychain_db_and_prev
             token_type: "Bearer".to_string(),
             scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
             expires_at: None,
-            client_kind: GmailOAuthClientKind::Hearth,
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();
@@ -693,7 +692,7 @@ async fn gmail_rate_limit_and_dead_token_emit_structured_sync_and_preflight_stat
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
-            client_kind: GmailOAuthClientKind::BringYourOwn,
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();
@@ -748,8 +747,10 @@ async fn gmail_rate_limit_and_dead_token_emit_structured_sync_and_preflight_stat
         GmailConfig {
             api_base_url: format!("http://{dead_addr}/gmail/v1"),
             oauth_token_url: format!("http://{dead_addr}/token"),
-            client_id: "synthetic-client-id".to_string(),
-            client_secret: Some("synthetic-client-secret".to_string()),
+            hearth_oauth_client: Some(hearth_mail_gmail::GmailOAuthClient {
+                client_id: "000000000000-synthetic.apps.googleusercontent.com".to_string(),
+                client_secret: Some("synthetic-client-secret".to_string()),
+            }),
             ..Default::default()
         },
         secrets.clone(),
@@ -767,7 +768,7 @@ async fn gmail_rate_limit_and_dead_token_emit_structured_sync_and_preflight_stat
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: Some(Utc::now() - chrono::Duration::minutes(10)),
-            client_kind: GmailOAuthClientKind::BringYourOwn,
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();
@@ -815,10 +816,8 @@ async fn gmail_rate_limit_and_dead_token_emit_structured_sync_and_preflight_stat
     assert_eq!(dead_probe.error_kind, Some(ProviderErrorKind::AuthDeadToken));
     assert!(dead_probe.reconnect_required);
 
-    // In-place reconnect context uses account email as login_hint and preserves local threads.
-    let (kind, hint) =
-        resolve_gmail_oauth_reconnect_context(&state, None, Some("acc-1")).unwrap();
-    assert_eq!(kind, GmailOAuthClientKind::BringYourOwn);
+    // In-place reconnect hint uses account email as login_hint and preserves local threads.
+    let hint = resolve_gmail_oauth_reconnect_hint(&state, Some("acc-1")).unwrap();
     assert_eq!(hint.as_deref(), Some("user@example.com"));
 
     // Enqueue a local archive op while paused, then finalize reconnect -> op resumes & clears flag.
@@ -975,7 +974,7 @@ async fn one_time_archive_repair_is_one_way_resumable_after_rate_limit_and_idemp
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
-            client_kind: GmailOAuthClientKind::BringYourOwn,
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();
@@ -1166,7 +1165,7 @@ async fn get_thread_hydrates_metadata_only_messages_on_demand() {
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
-            client_kind: GmailOAuthClientKind::BringYourOwn,
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();
@@ -1358,7 +1357,7 @@ async fn trigger_sync_runs_archive_repair_before_sync_and_never_pulls_archived_b
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: Some(now + chrono::Duration::hours(1)),
-            client_kind: GmailOAuthClientKind::BringYourOwn,
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();

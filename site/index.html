@@ -211,7 +211,7 @@
             </article>
             <article class="card">
               <h3>Google Calendar &amp; Direct CalDAV</h3>
-              <p>Works completely offline with encrypted SQLCipher storage and local-only Private Notes. Connect Google Calendar via opt-in incremental OAuth for two-way sync (edits never email attendees automatically), or add iCloud, Fastmail, Nextcloud, or custom HTTPS CalDAV in Settings &rarr; Calendar&mdash;credentials stay in Keychain / Credential Manager and every request is logged.</p>
+              <p>Works completely offline with encrypted SQLCipher storage and local-only Private Notes. Optional two-way Google Calendar sync uses standalone Google OAuth with tokens isolated in Keychain / Credential Manager (edits never email attendees automatically; new Google Calendar connections are temporarily paused in public releases pending Google verification while existing connections remain active). You can also connect iCloud, Fastmail, Nextcloud, or custom HTTPS CalDAV in Settings &rarr; Calendar&mdash;every request is logged.</p>
             </article>
           </div>
         </div>
@@ -228,7 +228,7 @@
         <div class="whats-new-grid">
           <article class="card">
             <h3>Synced Calendar, Google Calendar &amp; CalDAV</h3>
-            <p>Switch between Mail and Calendar right from the sidebar (<kbd>⌘2</kbd> on macOS or <kbd>G C</kbd> everywhere), or toggle the right-hand Calendar Peek rail (<kbd>P</kbd>) while triaging mail. Includes Day, 3-Day, Week, Month, Agenda, and 1&ndash;7 day views, dual timezones, on-device natural-language Quick Add (<kbd>C</kbd>), privacy-first Share Times (<kbd>S</kbd>), inline <kbd>.ics</kbd> invite cards with conflict checks, on-device Private Notes, on-demand local Meeting Prep, native two-way Google Calendar sync via opt-in incremental OAuth, and direct CalDAV sync (iCloud, Fastmail, Nextcloud, or custom HTTPS servers) with a configurable default calendar managed in Settings &rarr; Calendar&mdash;cached in the same encrypted SQLCipher database.</p>
+            <p>Switch between Mail and Calendar right from the sidebar (<kbd>⌘2</kbd> on macOS or <kbd>G C</kbd> everywhere), or toggle the right-hand Calendar Peek rail (<kbd>P</kbd>) while triaging mail. Includes Day, 3-Day, Week, Month, Agenda, and 1&ndash;7 day views, dual timezones, on-device natural-language Quick Add (<kbd>C</kbd>), privacy-first Share Times (<kbd>S</kbd>), inline <kbd>.ics</kbd> invite cards with conflict checks, on-device Private Notes, on-demand local Meeting Prep, optional native two-way Google Calendar sync (new connections temporarily paused pending Google verification), and direct CalDAV sync (iCloud, Fastmail, Nextcloud, or custom HTTPS servers) with a configurable default calendar managed in Settings &rarr; Calendar&mdash;cached in the same encrypted SQLCipher database.</p>
           </article>
           <article class="card">
             <h3>Spaces</h3>
@@ -368,7 +368,7 @@
         <ol class="step-rail">
           <li class="card"><span class="step-num">01</span><h3>Download for Mac or Windows</h3><p>Get the latest release from GitHub.</p></li>
           <li class="card"><span class="step-num">02</span><h3>Install it</h3><p>On Mac, drag Hearth Mail to Applications. On Windows, run the installer. Both are signed.</p></li>
-          <li class="card"><span class="step-num">03</span><h3>Connect your mail</h3><p>Sign in with Google for Gmail, or pick your provider and paste an app password.</p></li>
+          <li class="card"><span class="step-num">03</span><h3>Connect your mail</h3><p>Use Sign in with Google for Gmail (no Google Cloud project required), or pick your provider and paste an app password.</p></li>
         </ol>
       </div>
     </section>
@@ -397,7 +397,7 @@
           </details>
           <details>
             <summary>How do I connect my email account?</summary>
-            <p>For Gmail, use Sign in with Google or an app password. For iCloud, Fastmail, Yahoo and other IMAP providers, pick your provider and paste an app password.</p>
+            <p>For Gmail, use Sign in with Google (no Google Cloud project required) or an app password. For iCloud, Fastmail, Yahoo and other IMAP providers, pick your provider and paste an app password. Google Contacts and Google Calendar are optional.</p>
           </details>
           <details>
             <summary>Which computers does it run on?</summary>
@@ -432,11 +432,14 @@
         <div class="card gmail-disclosure-card">
           <p>
             <strong>Works with Gmail.</strong> Sign in with Google to read, organize and send Gmail
-            from Hearth Mail on your Mac or Windows PC. Hearth Mail asks Google for Gmail access
-            (read, label, archive, trash and send) and, optionally, read-only access to your
-            contacts for recipient autocomplete. Your mail and contacts stay on your device. Hearth
-            runs no servers. Hearth Mail's use of information received from Google APIs adheres to
-            the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+            directly from Hearth Mail on your Mac or Windows PC&mdash;no Google Cloud project
+            required. Hearth Mail asks Google for Gmail access (read, organize, manage drafts and
+            send) and, optionally, read-only access to your contacts for recipient autocomplete, plus
+            optional Google Calendar sync when you choose to connect it (new Calendar connections are
+            temporarily paused in public releases pending Google verification). Your mail and
+            contacts are stored encrypted on your device; Hearth runs no servers. Hearth Mail's use
+            of information received from Google APIs adheres to the
+            <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
             including the Limited Use requirements. Read the <a href="/privacy.html">Privacy Policy</a>.
           </p>
         </div>

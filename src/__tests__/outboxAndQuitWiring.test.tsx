@@ -127,20 +127,10 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     vi.spyOn(hearthApi, "listUnresolvedOps").mockResolvedValue([]);
     vi.spyOn(hearthApi, "setZoom").mockResolvedValue(1);
     vi.spyOn(hearthApi, "setContactSelfAliases").mockResolvedValue([]);
-    vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({
-      configured: true,
-      source: "keychain",
-      has_client_secret: true,
-      hearth_oauth_available: true,
-    });
+    vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({ hearth_oauth_available: true });
     vi.spyOn(hearthApi, "getConnectionsHealth").mockResolvedValue({
       accounts: [],
-      gmail_client: {
-        configured: true,
-        source: "keychain",
-        has_client_secret: true,
-        hearth_oauth_available: true,
-      },
+      gmail_client: { hearth_oauth_available: true },
       demo_mode: false,
       checked_at: "2026-12-15T12:00:00Z",
     });

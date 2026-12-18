@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use url::Url;
 
-use crate::client_config::GmailOAuthClientKind;
+use crate::client_config::{LegacyOAuthClientKind, LEGACY_BYO_RECONNECT_MESSAGE};
 use crate::crypto::{generate_oauth_state, generate_pkce_s256};
 use crate::network::{execute_logged_request, LoggedRequest, NetworkLogSink};
 
@@ -19,53 +19,75 @@ pub const DEFAULT_GOOGLE_OAUTH_AUTH_URL: &str = "https://accounts.google.com/o/o
 pub const DEFAULT_GOOGLE_OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const DEFAULT_GOOGLE_OAUTH_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 pub const GMAIL_MODIFY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
-/// Default scopes requested by bring-your-own Google OAuth clients at sign-in.
-pub const DEFAULT_GMAIL_SCOPES: &[&str] = &[
-    GMAIL_MODIFY_SCOPE,
-    "https://www.googleapis.com/auth/gmail.send",
-    GOOGLE_PEOPLE_CONTACTS_SCOPE,
-    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
-];
-/// Scopes requested by the built-in official Hearth Google OAuth client at sign-in:
-/// Gmail access plus read-only saved contacts and Other contacts.
-pub const HEARTH_GMAIL_SCOPES: &[&str] = &[
-    GMAIL_MODIFY_SCOPE,
-    GOOGLE_PEOPLE_CONTACTS_SCOPE,
-    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
-];
 /// Read-only Google People scope for saved contacts.
 pub const GOOGLE_PEOPLE_CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/contacts.readonly";
 /// Read-only Google People scope for "Other contacts".
 pub const GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE: &str =
     "https://www.googleapis.com/auth/contacts.other.readonly";
-/// Read-only Google People contacts scopes requested at sign-in and via incremental consent.
-pub const GOOGLE_PEOPLE_SCOPES: &[&str] = &[
-    GOOGLE_PEOPLE_CONTACTS_SCOPE,
-    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
-];
 /// Read-only Google Calendar scope for listing the user's calendars.
 pub const GOOGLE_CALENDAR_LIST_READONLY_SCOPE: &str =
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 /// Read/write Google Calendar scope for syncing, creating, editing, and RSVPing to events.
 pub const GOOGLE_CALENDAR_EVENTS_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
-/// Google Calendar scopes requested exclusively via incremental opt-in consent.
+
+/// Single authoritative allowlist of Google OAuth 2.0 scopes registered for Hearth Mail's
+/// official desktop client. Any attempt to request a scope outside this list is rejected.
+pub const APPROVED_GOOGLE_OAUTH_SCOPES: &[&str] = &[
+    GMAIL_MODIFY_SCOPE,
+    GOOGLE_PEOPLE_CONTACTS_SCOPE,
+    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
+    GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
+    GOOGLE_CALENDAR_EVENTS_SCOPE,
+];
+
+/// Scopes requested by the official Hearth Google OAuth client at sign-in:
+/// Gmail access (`gmail.modify`, which also covers sending and drafts) plus optional
+/// read-only saved contacts and Other contacts. Calendar is never requested here.
+pub const HEARTH_GMAIL_SCOPES: &[&str] = &[
+    GMAIL_MODIFY_SCOPE,
+    GOOGLE_PEOPLE_CONTACTS_SCOPE,
+    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
+];
+/// Read-only Google People contacts scopes requested when connecting or reconnecting Contacts.
+pub const GOOGLE_PEOPLE_SCOPES: &[&str] = &[
+    GOOGLE_PEOPLE_CONTACTS_SCOPE,
+    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
+];
+/// Google Calendar scopes requested exclusively when the user explicitly connects Google Calendar.
 pub const GOOGLE_CALENDAR_SCOPES: &[&str] = &[
     GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
     GOOGLE_CALENDAR_EVENTS_SCOPE,
 ];
+
+/// Validates that `scopes` is non-empty and contains only scopes from [`APPROVED_GOOGLE_OAUTH_SCOPES`].
+pub fn validate_requested_scopes(scopes: &[String]) -> Result<()> {
+    if scopes.is_empty() {
+        return Err(HearthError::Config(
+            "At least one approved Google OAuth scope is required".to_string(),
+        ));
+    }
+    for scope in scopes {
+        if !APPROVED_GOOGLE_OAUTH_SCOPES.contains(&scope.as_str()) {
+            return Err(HearthError::Config(format!(
+                "Google OAuth scope '{scope}' is not in Hearth Mail's approved scope inventory"
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// Returns the `SecretStore` key used to store OAuth tokens for a Gmail account.
 pub fn token_secret_key(account_id: &str) -> String {
     format!("hearth.gmail.{account_id}.tokens")
 }
 
-/// Returns the isolated `SecretStore` key used to store incremental-consent Google People tokens
+/// Returns the isolated `SecretStore` key used to store standalone Google People OAuth tokens
 /// for `account_id` without ever overwriting or revoking the account's Gmail mail tokens.
 pub fn people_token_secret_key(account_id: &str) -> String {
     format!("hearth.gmail.{account_id}.people_tokens")
 }
 
-/// Returns the isolated `SecretStore` key used to store incremental-consent Google Calendar tokens
+/// Returns the isolated `SecretStore` key used to store standalone Google Calendar OAuth tokens
 /// for `account_id` without ever overwriting or revoking the account's Gmail mail tokens.
 pub fn calendar_token_secret_key(account_id: &str) -> String {
     format!("hearth.gmail.{account_id}.calendar_tokens")
@@ -131,12 +153,9 @@ pub fn token_has_any_people_scope(tokens: &OAuthTokens) -> bool {
         .any(|scope| token_has_scope(tokens, scope))
 }
 
-/// Returns `true` when `tokens` explicitly includes Google Calendar list and events scopes
-/// (or the umbrella `https://www.googleapis.com/auth/calendar` scope).
+/// Returns `true` when `tokens` explicitly includes both required Google Calendar scopes
+/// (`calendar.calendarlist.readonly` and `calendar.events`).
 pub fn token_has_calendar_scopes(tokens: &OAuthTokens) -> bool {
-    if token_has_scope(tokens, "https://www.googleapis.com/auth/calendar") {
-        return true;
-    }
     token_has_scope(tokens, GOOGLE_CALENDAR_LIST_READONLY_SCOPE)
         && token_has_scope(tokens, GOOGLE_CALENDAR_EVENTS_SCOPE)
 }
@@ -154,8 +173,22 @@ pub struct OAuthTokens {
     pub token_type: String,
     pub scope: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
+    /// Legacy issuer tag retained strictly to detect and migrate pre-existing BYO tokens.
     #[serde(default)]
-    pub client_kind: GmailOAuthClientKind,
+    pub client_kind: LegacyOAuthClientKind,
+}
+
+impl OAuthTokens {
+    /// Returns `true` when these tokens were issued by Hearth Mail's official OAuth client.
+    pub fn is_official(&self) -> bool {
+        self.client_kind.is_official()
+    }
+
+    /// Returns `true` when these tokens came from a legacy bring-your-own OAuth client and must
+    /// never be refreshed against the official client.
+    pub fn is_legacy_byo(&self) -> bool {
+        self.client_kind.is_legacy_byo()
+    }
 }
 
 impl fmt::Debug for OAuthTokens {
@@ -376,57 +409,39 @@ pub async fn start_oauth_flow_with_hint(
     scopes: &[String],
     login_hint: Option<&str>,
 ) -> Result<OAuthFlowSession> {
-    if client_id.trim().is_empty() {
-        return Err(HearthError::Config(
-            "Gmail OAuth client_id cannot be empty".to_string(),
-        ));
-    }
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let loopback_redirect_uri = format!("http://127.0.0.1:{}/oauth/callback", addr.port());
-
-    let pkce = generate_pkce_s256();
-    let state = generate_oauth_state();
-    let authorize_url = build_authorize_url_with_hint(
+    start_oauth_flow_with_options(
         oauth_auth_url,
         client_id,
-        &loopback_redirect_uri,
         scopes,
-        &state,
-        &pkce.code_challenge,
         login_hint,
-    )?;
-
-    Ok(OAuthFlowSession {
-        authorize_url,
-        loopback_redirect_uri,
-        state,
-        code_verifier: pkce.code_verifier,
-        code_challenge: pkce.code_challenge,
-        listener,
-    })
+        "select_account consent",
+    )
+    .await
 }
 
-/// Binds a local `127.0.0.1:0` loopback listener and constructs an incremental-consent PKCE S256
-/// authorization URL (`include_granted_scopes=true`, optional `login_hint`).
-pub async fn start_incremental_oauth_flow(
+/// Binds a local `127.0.0.1:0` loopback listener and constructs a standalone PKCE S256
+/// authorization URL without `include_granted_scopes` (unsupported by Google for installed
+/// desktop apps).
+pub async fn start_oauth_flow_with_options(
     oauth_auth_url: &str,
     client_id: &str,
     scopes: &[String],
     login_hint: Option<&str>,
+    prompt: &str,
 ) -> Result<OAuthFlowSession> {
     if client_id.trim().is_empty() {
         return Err(HearthError::Config(
             "Gmail OAuth client_id cannot be empty".to_string(),
         ));
     }
+    validate_requested_scopes(scopes)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let loopback_redirect_uri = format!("http://127.0.0.1:{}/oauth/callback", addr.port());
 
     let pkce = generate_pkce_s256();
     let state = generate_oauth_state();
-    let authorize_url = build_incremental_authorize_url(
+    let authorize_url = build_authorize_url_with_options(
         oauth_auth_url,
         client_id,
         &loopback_redirect_uri,
@@ -434,6 +449,7 @@ pub async fn start_incremental_oauth_flow(
         &state,
         &pkce.code_challenge,
         login_hint,
+        prompt,
     )?;
 
     Ok(OAuthFlowSession {
@@ -476,31 +492,23 @@ pub fn build_authorize_url_with_hint(
     code_challenge: &str,
     login_hint: Option<&str>,
 ) -> Result<String> {
-    let mut url = Url::parse(oauth_auth_url)
-        .map_err(|e| HearthError::InvalidUrl(format!("invalid oauth_auth_url: {e}")))?;
-    let scope_str = scopes.join(" ");
-    {
-        let mut pairs = url.query_pairs_mut();
-        pairs
-            .append_pair("client_id", client_id)
-            .append_pair("redirect_uri", redirect_uri)
-            .append_pair("response_type", "code")
-            .append_pair("scope", &scope_str)
-            .append_pair("state", state)
-            .append_pair("code_challenge", code_challenge)
-            .append_pair("code_challenge_method", "S256")
-            .append_pair("access_type", "offline")
-            .append_pair("prompt", "select_account consent");
-        if let Some(hint) = login_hint.map(str::trim).filter(|s| !s.is_empty()) {
-            pairs.append_pair("login_hint", hint);
-        }
-    }
-    Ok(url.into())
+    build_authorize_url_with_options(
+        oauth_auth_url,
+        client_id,
+        redirect_uri,
+        scopes,
+        state,
+        code_challenge,
+        login_hint,
+        "select_account consent",
+    )
 }
 
-/// Builds a Google OAuth 2.0 incremental-consent authorization URL with PKCE S256,
-/// `include_granted_scopes=true`, and optional `login_hint` for the target mailbox.
-pub fn build_incremental_authorize_url(
+/// Builds a standalone Google OAuth 2.0 authorization URL with PKCE S256, optional `login_hint`,
+/// and explicit `prompt`. Never emits `include_granted_scopes` and rejects any scope outside
+/// [`APPROVED_GOOGLE_OAUTH_SCOPES`].
+#[allow(clippy::too_many_arguments)]
+pub fn build_authorize_url_with_options(
     oauth_auth_url: &str,
     client_id: &str,
     redirect_uri: &str,
@@ -508,7 +516,9 @@ pub fn build_incremental_authorize_url(
     state: &str,
     code_challenge: &str,
     login_hint: Option<&str>,
+    prompt: &str,
 ) -> Result<String> {
+    validate_requested_scopes(scopes)?;
     let mut url = Url::parse(oauth_auth_url)
         .map_err(|e| HearthError::InvalidUrl(format!("invalid oauth_auth_url: {e}")))?;
     let scope_str = scopes.join(" ");
@@ -523,8 +533,7 @@ pub fn build_incremental_authorize_url(
             .append_pair("code_challenge", code_challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("access_type", "offline")
-            .append_pair("include_granted_scopes", "true")
-            .append_pair("prompt", "consent");
+            .append_pair("prompt", prompt);
         if let Some(hint) = login_hint.map(str::trim).filter(|s| !s.is_empty()) {
             pairs.append_pair("login_hint", hint);
         }
@@ -532,8 +541,8 @@ pub fn build_incremental_authorize_url(
     Ok(url.into())
 }
 
-/// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens and stores them in `SecretStore`
-/// tagged as `GmailOAuthClientKind::BringYourOwn`.
+/// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens using the official
+/// Hearth Mail OAuth client and stores them in `SecretStore`.
 #[allow(clippy::too_many_arguments)]
 pub async fn exchange_code(
     client: &reqwest::Client,
@@ -548,40 +557,6 @@ pub async fn exchange_code(
     code_verifier: &str,
     redirect_uri: &str,
 ) -> Result<OAuthTokens> {
-    exchange_code_for_kind(
-        client,
-        sink,
-        secrets,
-        provider_id,
-        oauth_token_url,
-        client_id,
-        client_secret,
-        account_id,
-        code,
-        code_verifier,
-        redirect_uri,
-        GmailOAuthClientKind::BringYourOwn,
-    )
-    .await
-}
-
-/// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens and stores them in `SecretStore`
-/// with the specified `client_kind`.
-#[allow(clippy::too_many_arguments)]
-pub async fn exchange_code_for_kind(
-    client: &reqwest::Client,
-    sink: &dyn NetworkLogSink,
-    secrets: &dyn SecretStore,
-    provider_id: &str,
-    oauth_token_url: &str,
-    client_id: &str,
-    client_secret: Option<&str>,
-    account_id: &str,
-    code: &str,
-    code_verifier: &str,
-    redirect_uri: &str,
-    client_kind: GmailOAuthClientKind,
-) -> Result<OAuthTokens> {
     let key = token_secret_key(account_id);
     exchange_code_to_secret_key(
         client,
@@ -595,13 +570,12 @@ pub async fn exchange_code_for_kind(
         code,
         code_verifier,
         redirect_uri,
-        client_kind,
     )
     .await
 }
 
 /// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens without persisting
-/// them to `SecretStore`.
+/// them to `SecretStore`. Newly issued tokens are always tagged as [`LegacyOAuthClientKind::Hearth`].
 #[allow(clippy::too_many_arguments)]
 pub async fn exchange_code_without_saving(
     client: &reqwest::Client,
@@ -613,7 +587,6 @@ pub async fn exchange_code_without_saving(
     code: &str,
     code_verifier: &str,
     redirect_uri: &str,
-    client_kind: GmailOAuthClientKind,
 ) -> Result<OAuthTokens> {
     let form_body = {
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
@@ -665,7 +638,7 @@ pub async fn exchange_code_without_saving(
         expires_at: parsed
             .expires_in
             .map(|secs| Utc::now() + ChronoDuration::seconds(secs)),
-        client_kind,
+        client_kind: LegacyOAuthClientKind::Hearth,
     })
 }
 
@@ -684,7 +657,6 @@ pub async fn exchange_code_to_secret_key(
     code: &str,
     code_verifier: &str,
     redirect_uri: &str,
-    client_kind: GmailOAuthClientKind,
 ) -> Result<OAuthTokens> {
     let tokens = exchange_code_without_saving(
         client,
@@ -696,7 +668,6 @@ pub async fn exchange_code_to_secret_key(
         code,
         code_verifier,
         redirect_uri,
-        client_kind,
     )
     .await?;
 
@@ -744,6 +715,12 @@ pub async fn refresh_access_token_at_key(
     secret_key: &str,
 ) -> Result<OAuthTokens> {
     let existing = load_tokens_at_key(secrets, secret_key)?;
+    if existing.is_legacy_byo() {
+        return Err(HearthError::AuthDeadToken {
+            provider: provider_id.to_string(),
+            reason: LEGACY_BYO_RECONNECT_MESSAGE.to_string(),
+        });
+    }
     let refresh_token = existing.refresh_token.clone().ok_or_else(|| {
         HearthError::AuthDeadToken {
             provider: provider_id.to_string(),
@@ -961,5 +938,133 @@ fn parse_oauth_error(
     HearthError::Provider {
         provider: provider_id.to_string(),
         message: detail,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::InMemoryNetworkLogSink;
+    use hearth_core::InMemorySecretStore;
+
+    #[test]
+    fn approved_scope_inventory_is_exact_five_scopes() {
+        assert_eq!(
+            APPROVED_GOOGLE_OAUTH_SCOPES,
+            &[
+                "https://www.googleapis.com/auth/gmail.modify",
+                "https://www.googleapis.com/auth/contacts.readonly",
+                "https://www.googleapis.com/auth/contacts.other.readonly",
+                "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+                "https://www.googleapis.com/auth/calendar.events",
+            ]
+        );
+        // Official Gmail sign-in excludes Calendar and gmail.send.
+        assert_eq!(
+            HEARTH_GMAIL_SCOPES,
+            &[
+                GMAIL_MODIFY_SCOPE,
+                GOOGLE_PEOPLE_CONTACTS_SCOPE,
+                GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
+            ]
+        );
+        for subset in [
+            HEARTH_GMAIL_SCOPES,
+            GOOGLE_PEOPLE_SCOPES,
+            GOOGLE_CALENDAR_SCOPES,
+        ] {
+            let list: Vec<String> = subset.iter().map(|s| (*s).to_string()).collect();
+            validate_requested_scopes(&list).expect("subset must be approved");
+        }
+        assert!(validate_requested_scopes(&[]).is_err());
+        for forbidden in [
+            "https://www.googleapis.com/auth/gmail.send",
+            "https://mail.google.com/",
+            "https://www.googleapis.com/auth/contacts",
+            "https://www.googleapis.com/auth/calendar",
+            "https://www.googleapis.com/auth/userinfo.email",
+            "openid",
+            "https://www.googleapis.com/auth/gmail.compose",
+        ] {
+            assert!(
+                validate_requested_scopes(&[forbidden.to_string()]).is_err(),
+                "forbidden scope must be rejected: {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn authorize_url_omits_include_granted_scopes_and_rejects_unapproved_scopes() {
+        let scopes = vec![GMAIL_MODIFY_SCOPE.to_string()];
+        let url = build_authorize_url_with_options(
+            DEFAULT_GOOGLE_OAUTH_AUTH_URL,
+            "0000-synthetic.apps.googleusercontent.com",
+            "http://127.0.0.1:12345/oauth/callback",
+            &scopes,
+            "st",
+            "ch",
+            Some("user@example.com"),
+            "consent",
+        )
+        .unwrap();
+        let parsed = Url::parse(&url).unwrap();
+        let params: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+        assert!(!params.contains_key("include_granted_scopes"));
+        assert_eq!(params.get("code_challenge_method").map(String::as_str), Some("S256"));
+        assert_eq!(params.get("access_type").map(String::as_str), Some("offline"));
+        assert_eq!(params.get("prompt").map(String::as_str), Some("consent"));
+
+        let bad = build_authorize_url(
+            DEFAULT_GOOGLE_OAUTH_AUTH_URL,
+            "0000-synthetic.apps.googleusercontent.com",
+            "http://127.0.0.1:12345/oauth/callback",
+            &["https://www.googleapis.com/auth/gmail.send".to_string()],
+            "st",
+            "ch",
+        );
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn calendar_scope_check_requires_both_exact_scopes_and_rejects_umbrella() {
+        let make = |scope: &str| OAuthTokens {
+            access_token: "a".to_string(),
+            refresh_token: Some("r".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some(scope.to_string()),
+            expires_at: None,
+            client_kind: LegacyOAuthClientKind::Hearth,
+        };
+        assert!(!token_has_calendar_scopes(&make("https://www.googleapis.com/auth/calendar")));
+        assert!(!token_has_calendar_scopes(&make(GOOGLE_CALENDAR_LIST_READONLY_SCOPE)));
+        assert!(!token_has_calendar_scopes(&make(GOOGLE_CALENDAR_EVENTS_SCOPE)));
+        assert!(token_has_calendar_scopes(&make(&format!(
+            "{GOOGLE_CALENDAR_LIST_READONLY_SCOPE} {GOOGLE_CALENDAR_EVENTS_SCOPE}"
+        ))));
+    }
+
+    #[tokio::test]
+    async fn refresh_refuses_legacy_byo_tokens_without_network_call() {
+        let secrets = InMemorySecretStore::new();
+        let sink = InMemoryNetworkLogSink::new();
+        let legacy_json = r#"{"access_token":"old","refresh_token":"old-r","token_type":"Bearer"}"#;
+        secrets
+            .set_secret(&token_secret_key("acc-legacy"), legacy_json)
+            .unwrap();
+        let err = refresh_access_token(
+            &reqwest::Client::new(),
+            &sink,
+            &secrets,
+            "gmail",
+            "http://127.0.0.1:1/never-called",
+            "0000-official.apps.googleusercontent.com",
+            None,
+            "acc-legacy",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, HearthError::AuthDeadToken { .. }));
+        assert!(err.to_string().contains("simplified Google sign-in"));
+        assert!(sink.entries().is_empty());
     }
 }

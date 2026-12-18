@@ -375,7 +375,7 @@ describe("SettingsPanel SSR smoke tests", () => {
         onRerunSetup: async () => "opened" as const,
       }),
     );
-    expect(unconfiguredHtml).toContain('<details class="hearth-embedded-disclosure" open="">');
+    expect(unconfiguredHtml).not.toContain("hearth-embedded-disclosure");
     expect(unconfiguredHtml).not.toContain("hearth-checklist-steps");
     expect(unconfiguredHtml).toContain("Connection diagnostics");
     expect(unconfiguredHtml).toContain("Re-run first-run setup");
@@ -384,17 +384,12 @@ describe("SettingsPanel SSR smoke tests", () => {
       createElement(AccountsConnectionsSettings, {
         accounts: [],
         gmailSetupApi: browserGmailSetupApi,
-        initialClientStatus: {
-          ...EMPTY_GMAIL_CLIENT_STATUS,
-          configured: true,
-          source: "keychain",
-        },
+        initialClientStatus: { hearth_oauth_available: true },
         aliasesSection: createElement(SelfAliasesSettings),
       }),
     );
-    expect(configuredHtml).toContain('<details class="hearth-embedded-disclosure">');
-    expect(configuredHtml).toContain("Stored in Keychain");
-    expect(configuredHtml).toContain("Manage");
+    expect(configuredHtml).toContain("Sign in with Google");
+    expect(configuredHtml).not.toContain("Custom Google OAuth");
     expect(configuredHtml).toContain('<details class="hearth-disclosure-card">');
     expect(configuredHtml).toContain("Your other email addresses");
   });

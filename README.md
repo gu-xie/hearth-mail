@@ -49,7 +49,7 @@ Hearth Mail is a desktop email and calendar client built with Tauri 2, Rust, SQL
 
 - **Split inbox.** Gmail's own tabs (Primary, Social, Promotions, Updates, Forums), with Updates split into Receipts, Shipping, Security and Notifications. **Needs Reply** collects threads waiting on you from every category, clears automatically once you reply (or when you click the reader badge to dismiss it), and re-flags if the other person writes back. New mail appears at the top of the list and pushes older mail down.
 - **Spaces.** Group connected accounts into focused workspaces (such as Personal or Work) in **Settings → Spaces**, each with a name, a preset color dot, a thin topbar accent line, and its own unread count. Cycle Spaces with `⌃\`` (`Ctrl+\`` on Windows), switch from the sidebar or command palette (`⌘K` / `Ctrl+K`), scope the list, categories, folders and local search to the active Space, and default new messages to that Space's first account. Notifications still alert per account and category regardless of the active Space.
-- **Synced Calendar, Mail bridges, Google Calendar & CalDAV sync.** Switch between **Mail** and **Calendar** directly in the sidebar (`⌘1` / `⌘2` on macOS, or `G I` / `G C` on macOS and Windows) with matching Smoked Glass & Graphite / Frosted Glass & Mist Grey and High Contrast styling. Includes **Day**, **3-Day**, **Week**, **Month**, **Agenda**, and custom `1`–`7`-day views, a dual-timezone gutter, natural-language Quick Add (`C`), **Share Times** (`S`) slot painting with optional tentative holds and clean copy/Compose insertion, an **Up-Next** join pill (`⌘J`), encrypted on-device **Private Notes**, RFC 5545 `.ics` import/export, a collapsible **Calendar Peek** rail inside Mail (`P`), inline `.ics` **Invite Cards** with local conflict checks and explicit RSVP confirmation, on-demand local **Meeting Prep** from recent mail, and **Settings → Calendar** for default calendar, default view, Monday/Sunday week start, working hours, secondary timezones, **native two-way Google Calendar sync** (opt-in incremental OAuth with isolated tokens in macOS Keychain / Windows Credential Manager, `sendUpdates=none` so edits never email attendees automatically, and Private Notes kept strictly on device), plus optional direct **CalDAV sync** (iCloud, Fastmail, Nextcloud, or custom HTTPS CalDAV servers — app passwords stored only in Keychain / Credential Manager and every request logged in What Left My Mac / PC).
+- **Synced Calendar, Mail bridges, Google Calendar & CalDAV sync.** Switch between **Mail** and **Calendar** directly in the sidebar (`⌘1` / `⌘2` on macOS, or `G I` / `G C` on macOS and Windows) with matching Smoked Glass & Graphite / Frosted Glass & Mist Grey and High Contrast styling. Includes **Day**, **3-Day**, **Week**, **Month**, **Agenda**, and custom `1`–`7`-day views, a dual-timezone gutter, natural-language Quick Add (`C`), **Share Times** (`S`) slot painting with optional tentative holds and clean copy/Compose insertion, an **Up-Next** join pill (`⌘J`), encrypted on-device **Private Notes**, RFC 5545 `.ics` import/export, a collapsible **Calendar Peek** rail inside Mail (`P`), inline `.ics` **Invite Cards** with local conflict checks and explicit RSVP confirmation, on-demand local **Meeting Prep** from recent mail, and **Settings → Calendar** for default calendar, default view, Monday/Sunday week start, working hours, secondary timezones, **native two-way Google Calendar sync** (optional standalone OAuth with isolated tokens in macOS Keychain / Windows Credential Manager, `sendUpdates=none` so edits never email attendees automatically, and Private Notes kept strictly on device; new connections temporarily paused in public releases pending Google verification), plus optional direct **CalDAV sync** (iCloud, Fastmail, Nextcloud, or custom HTTPS CalDAV servers — app passwords stored only in Keychain / Credential Manager and every request logged in What Left My Mac / PC).
 - **Keyboard-first & instant local search.** Single keys for triage (including **Snooze** with `B` and **Go to Snoozed** with `G B`, plus automatic wake-up when a snoozed thread is due or receives a reply; **Sweep Inbox** with `⇧E` / `Shift+E` for on-demand, local-only batch archiving with grouped buckets, built-in *Daily* / *Weekly* / *Clean Slate* recipes, safety rails for starred/Needs Reply/drafts/snoozed/security alerts/recent unread Primary, atomic single-`Z` undo, and persistent Sweep History), a command palette (`⌘K` / `Ctrl+K`), multi-select, **One-click Unsubscribe** (RFC 8058 `List-Unsubscribe-Post`, browser link, or review-only `mailto:` draft—always confirmed by you and logged in What Left My Mac / PC), pop-out windows for threads and compose, and encrypted local FTS5 full-text search (`/` or `Ctrl+F` on Windows) supporting multi-term queries, `"quoted phrases"`, `-negation`, and filters (`from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:read`, `is:starred`, `in:`, `category:`, `after:`, `before:`, `newer_than:`, `older_than:`).
 - **Write and reply.** Rich-text compose with a `/` slash menu (AI, Format and Insert commands), per-account signatures, recipient suggestions from your synced mail and Google contacts, and a **Drafts** view. Forwarded originals and quoted replies start folded so you can focus on what you're writing, and forwards carry over the original attachments and inline images.
 - **Attachments and inline images.** Add file attachments and inline images in New Message, inline replies, and pop-out compose windows via the paperclip button (`⌘⇧A` / `Ctrl+Shift+A`), drag-and-drop, paste, or the `/` menu. Inline images support resize presets (**Small**, **Medium**, **Large**, **Original**) and drag handles, alt text, automatic HEIC-to-JPEG conversion, EXIF and location metadata stripping, and zero remote image fetches. Messages support up to **25 MB encoded total** and **50 items**, and block executable file types (including inside `.zip` archives).
@@ -85,12 +85,34 @@ Once installed, Hearth Mail checks for updates on its own. You can also use **Ch
 
 ## Connect your accounts
 
-Setup starts by asking for your mail provider. Hearth Mail connects directly to your provider; there is no Hearth server in between.
+Hearth Mail connects directly from your computer to your mail and calendar providers; there is no Hearth server in between.
 
-- **Gmail and Google Workspace:** **Sign in with Google**, or **Use an app password**. Your own Google OAuth client is available under **Advanced**.
-- **iCloud, Fastmail, Yahoo and other IMAP providers:** IMAP/SMTP with an app password. Hearth Mail shows the steps to create one and tests the connection before saving.
+### Connect your Google account
 
-**About the Google sign-in warning:** Google has not yet verified Hearth Mail, so Google shows an "unverified app" warning when you sign in with Google. You can continue past it, or connect Gmail with an app password instead. Builds made from source don't include the built-in Google sign-in and use an app password or your own OAuth client. Forks must use their own Google OAuth client; see [`TRADEMARKS.md`](TRADEMARKS.md).
+1. Open Hearth Mail.
+2. Select **Sign in with Google**.
+3. Choose your Google account.
+4. Review and grant the requested permissions.
+5. Optionally enable Google Contacts and Google Calendar.
+
+You do not need to create a Google Cloud project or provide Google OAuth credentials. Official Hearth Mail releases use Hearth Mail's official Google OAuth desktop application, and OAuth tokens are stored exclusively in **macOS Keychain** or **Windows Credential Manager**.
+
+You can also connect Gmail or Google Workspace using **IMAP/SMTP with an app password**, or connect iCloud, Fastmail, Yahoo, and other IMAP providers with an app password.
+
+### Google permissions
+
+| Scope | Required or optional | Purpose |
+|---|---|---|
+| `https://www.googleapis.com/auth/gmail.modify` | Required | Synchronize and display messages and attachments, organize conversations, manage drafts, and send messages you explicitly send or schedule. (Never permanently deletes received or sent messages.) |
+| `https://www.googleapis.com/auth/contacts.readonly` | Optional | Suggest saved Google Contacts (names and email addresses only) when composing email. Also used to verify your account email when reconnecting Contacts. |
+| `https://www.googleapis.com/auth/contacts.other.readonly` | Optional | Suggest previously contacted recipients ("Other contacts", names and email addresses only) when composing email. |
+| `https://www.googleapis.com/auth/calendar.calendarlist.readonly` | Optional | Discover your subscribed Google Calendars (names, colors, and access roles). Requested only when you explicitly connect Google Calendar. |
+| `https://www.googleapis.com/auth/calendar.events` | Optional | Synchronize, create, edit, respond to, and delete events on calendars you own or can edit (`sendUpdates=none`). Requested only when you explicitly connect Google Calendar. |
+
+- **Optional integrations:** You can decline Google Contacts permissions during sign-in and still use Gmail. Google Calendar is never requested during Gmail sign-in; it is authorized separately when you click **Connect Google Calendar** in **Settings → Calendar** (new Google Calendar connections are temporarily disabled in public releases pending Google OAuth verification; existing connections and CalDAV continue to work).
+- **Disconnecting and revoking:** Removing an account in **Settings → Accounts & Connections** attempts to revoke Hearth Mail's OAuth token with Google, deletes its tokens from your OS credential store, and removes its synced local data. You can also revoke access directly in your [Google Account third-party access settings](https://myaccount.google.com/permissions). Disabling Google Contacts removes imported contact records from the local database. Disconnecting Google Calendar removes its isolated calendar tokens and lets you choose whether to keep or delete synced local calendars and events.
+- **Upgrading from an older version with a custom (BYO) Google OAuth client:** Bring-your-own Google OAuth has been removed. Existing official Google accounts stay signed in. Any account previously connected with a custom Google OAuth client is marked **Reconnect required** while keeping all local mail, drafts, scheduled sends, attachments, labels, contacts, calendars, events, and private notes intact. Click **Reconnect** to sign in with Hearth Mail's official Google sign-in; your obsolete custom OAuth client credentials are automatically removed once no legacy accounts remain.
+- **About the Google sign-in warning:** While Google OAuth verification is in progress, Google may show an "unverified app" warning when you sign in with Google. You can continue past it, or connect Gmail with an app password instead.
 
 ## Privacy
 
@@ -163,6 +185,18 @@ cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
 ```
 
 On macOS this produces `target/release/bundle/macos/Hearth Mail.app`. On Windows it produces the NSIS installer under `target/release/bundle/nsis/`.
+
+### Developer Google OAuth configuration
+
+Builds compiled from source without `HEARTH_GOOGLE_CLIENT_ID` compile cleanly with **Sign in with Google** hidden and support IMAP/SMTP + app passwords and demo mode (`HEARTH_DEMO_MODE=1`).
+
+To test Google sign-in locally in your own development build, set your own Google OAuth Desktop app client credentials at **compile time** (never in end-user settings or committed files):
+
+- `HEARTH_GOOGLE_CLIENT_ID` — your development OAuth client ID
+- `HEARTH_GOOGLE_CLIENT_SECRET` — your development OAuth client secret (if applicable)
+- `HEARTH_ENABLE_GOOGLE_CALENDAR_OAUTH` — optional (`1`/`true` or `0`/`false`); defaults to enabled in debug/test builds and disabled in release builds until Google Calendar verification completes
+
+Third-party forks and redistributions must use their own Google OAuth client credentials and must not reuse, extract, or redistribute Hearth Mail's official production OAuth credentials. See [`TRADEMARKS.md`](TRADEMARKS.md).
 
 ### Test
 

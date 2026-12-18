@@ -732,6 +732,8 @@ export interface CalDavAccountConfig {
   enabled: boolean;
   last_synced_at?: string | null;
   last_error?: string | null;
+  /** True when new Google Calendar OAuth connections are enabled in this build. */
+  can_connect?: boolean;
 }
 
 export interface CalendarConfig {
@@ -819,10 +821,6 @@ export interface InstallLocationStatus {
   read_only_location: boolean;
 }
 
-export type GmailOAuthClientSource = "keychain" | "env" | "none";
-
-export type GmailOAuthClientKind = "hearth" | "bring_your_own";
-
 export type AiServerKind =
   | "ollama"
   | "lm_studio"
@@ -882,7 +880,6 @@ export interface AccountHealth {
   reconnect_required: boolean;
   reconnect_reason?: string | null;
   tab_source?: AccountTabSource;
-  oauth_client_kind?: GmailOAuthClientKind | null;
 }
 
 export interface AiEndpointHealth {
@@ -910,16 +907,12 @@ export interface ConnectionsHealth {
   checked_at: string;
 }
 
-/** Non-secret summary of the Gmail OAuth client (the client itself lives only in Keychain). */
+/** Non-secret availability summary for Hearth Mail's official Google OAuth integration. */
 export interface GmailOAuthClientStatus {
-  configured: boolean;
-  source: GmailOAuthClientSource;
-  /** Masked Client ID such as `1234…apps.googleusercontent.com`. */
-  client_id_hint?: string | null;
-  has_client_secret: boolean;
-  project_id?: string | null;
   /** True only when an official Hearth Google OAuth client was embedded at build time. */
-  hearth_oauth_available?: boolean;
+  hearth_oauth_available: boolean;
+  /** True when new Google Calendar OAuth connections are enabled in this build. */
+  google_calendar_oauth_enabled?: boolean;
 }
 
 export interface OAuthLoginStart {
@@ -1770,6 +1763,8 @@ export interface CalDavAccountSummary {
   has_password: boolean;
   last_synced_at?: string | null;
   last_error?: string | null;
+  /** True when new Google Calendar OAuth connections are enabled in this build. */
+  can_connect?: boolean;
 }
 
 export interface CalDavSyncResult {
@@ -1788,6 +1783,8 @@ export interface GoogleCalendarAccountStatus {
   calendar_count: number;
   last_synced_at?: string | null;
   last_error?: string | null;
+  /** True when new Google Calendar OAuth connections are enabled in this build. */
+  can_connect?: boolean;
 }
 
 export interface GoogleCalendarSyncResult {

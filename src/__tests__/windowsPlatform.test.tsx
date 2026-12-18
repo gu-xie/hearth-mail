@@ -50,7 +50,6 @@ import {
   PrivacyControlsSettings,
   SettingsPanel,
 } from "../ui/settings";
-import { GmailClientSetup } from "../ui/onboarding/GmailClientSetup";
 import * as popoutModule from "../ui/popout/popout";
 
 const windowHandlers = vi.hoisted(
@@ -132,23 +131,11 @@ function stubTauriApis(
   });
   vi.spyOn(hearthApi, "getConnectionsHealth").mockResolvedValue({
     accounts: [],
-    gmail_client: {
-      configured: false,
-      source: "none",
-      client_id_hint: null,
-      has_client_secret: false,
-      project_id: null,
-      hearth_oauth_available: true,
-    },
+    gmail_client: { hearth_oauth_available: true },
     demo_mode: false,
     checked_at: "2026-12-15T12:00:00Z",
   });
   vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({
-    configured: false,
-    source: "none",
-    client_id_hint: null,
-    has_client_secret: false,
-    project_id: null,
     hearth_oauth_available: true,
   });
   vi.spyOn(hearthApi, "listImapAccountConfigs").mockResolvedValue([]);
@@ -1103,24 +1090,6 @@ describe("Windows platform support", () => {
     expect(winKeychain).toContain("Stored in Credential Manager");
     expect(winKeychain).toContain("Save to Credential Manager");
     expect(winKeychain).not.toContain("Keychain");
-
-    const winGmailSetup = renderToStaticMarkup(
-      <GmailClientSetup
-        initialStatus={{
-          configured: false,
-          source: "none",
-          client_id_hint: null,
-          has_client_secret: false,
-          project_id: null,
-          hearth_oauth_available: true,
-        }}
-        checklistOpen={true}
-      />,
-    );
-    expect(winGmailSetup).toContain("straight to Credential Manager");
-    expect(winGmailSetup).toContain("directly from this PC");
-    expect(winGmailSetup).not.toContain("Keychain");
-    expect(winGmailSetup).not.toContain("this Mac");
 
     const winNotif = renderToStaticMarkup(
       <NotificationsSettings config={BROWSER_DEMO_CONFIG} onChange={() => {}} />,
