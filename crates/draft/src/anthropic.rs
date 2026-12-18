@@ -252,16 +252,34 @@ impl AnthropicDraftProvider {
             });
         }
 
-        let resp_bytes = response.bytes().await.map_err(|err| {
-            HearthError::Provider {
-                provider: self.provider_id.clone(),
-                message: summarize_reqwest_error(&err),
+        let resp_bytes = match response.bytes().await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let duration_ms = start.elapsed().as_millis() as u64;
+                let summary = summarize_reqwest_error(&err);
+                self.network_log.record(build_draft_network_log_entry(
+                    &self.provider_id,
+                    "POST",
+                    &self.privacy_badge.host,
+                    &path,
+                    Some(status.as_u16()),
+                    bytes_sent,
+                    0,
+                    duration_ms,
+                    true,
+                    Some(summary.clone()),
+                ))?;
+                return Err(HearthError::Provider {
+                    provider: self.provider_id.clone(),
+                    message: summary,
+                });
             }
-        })?;
+        };
         let duration_ms = start.elapsed().as_millis() as u64;
         let bytes_received = resp_bytes.len() as u64;
 
         if !status.is_success() {
+            let log_msg = format!("HTTP {}", status.as_u16());
             let detail = extract_safe_openai_error_detail(&resp_bytes);
             let msg = match detail {
                 Some(reason) => format!("HTTP {} from Anthropic: {reason}", status.as_u16()),
@@ -277,7 +295,7 @@ impl AnthropicDraftProvider {
                 bytes_received,
                 duration_ms,
                 true,
-                Some(msg.clone()),
+                Some(log_msg),
             ))?;
             return Err(HearthError::Provider {
                 provider: self.provider_id.clone(),
@@ -285,12 +303,28 @@ impl AnthropicDraftProvider {
             });
         }
 
-        let parsed: AnthropicMessagesResponse = serde_json::from_slice(&resp_bytes).map_err(|e| {
-            HearthError::Provider {
-                provider: self.provider_id.clone(),
-                message: format!("invalid Anthropic response JSON: {e}"),
+        let parsed: AnthropicMessagesResponse = match serde_json::from_slice(&resp_bytes) {
+            Ok(p) => p,
+            Err(e) => {
+                let err_msg = format!("invalid Anthropic response JSON: {e}");
+                self.network_log.record(build_draft_network_log_entry(
+                    &self.provider_id,
+                    "POST",
+                    &self.privacy_badge.host,
+                    &path,
+                    Some(status.as_u16()),
+                    bytes_sent,
+                    bytes_received,
+                    duration_ms,
+                    true,
+                    Some(err_msg.clone()),
+                ))?;
+                return Err(HearthError::Provider {
+                    provider: self.provider_id.clone(),
+                    message: err_msg,
+                });
             }
-        })?;
+        };
         let raw_text = parsed
             .content
             .iter()
@@ -305,9 +339,22 @@ impl AnthropicDraftProvider {
             typed_prefix,
             kind == DraftSuggestionKind::ContinuationGhost,
         ) else {
+            let err_msg = "Anthropic response contained no text".to_string();
+            self.network_log.record(build_draft_network_log_entry(
+                &self.provider_id,
+                "POST",
+                &self.privacy_badge.host,
+                &path,
+                Some(status.as_u16()),
+                bytes_sent,
+                bytes_received,
+                duration_ms,
+                true,
+                Some(err_msg.clone()),
+            ))?;
             return Err(HearthError::Provider {
                 provider: self.provider_id.clone(),
-                message: "Anthropic response contained no text".to_string(),
+                message: err_msg,
             });
         };
 
@@ -411,12 +458,35 @@ impl DraftProvider for AnthropicDraftProvider {
                 })
             }
             Ok(r) => {
-                let code = r.status().as_u16();
+                let status = r.status();
+                let code = status.as_u16();
+                if let Some(redirect_msg) = hearth_core::ai_http::redirect_error(status) {
+                    let _ = self.network_log.record(build_draft_network_log_entry(
+                        &self.provider_id,
+                        "GET",
+                        &self.privacy_badge.host,
+                        &path,
+                        Some(code),
+                        0,
+                        0,
+                        duration_ms,
+                        true,
+                        Some(redirect_msg.clone()),
+                    ));
+                    return Ok(ProviderHealth {
+                        provider_id: self.provider_id.clone(),
+                        status: HealthStatus::Unavailable,
+                        latency_ms: Some(duration_ms),
+                        message: Some(redirect_msg),
+                        checked_at: Utc::now(),
+                    });
+                }
                 let body = r.bytes().await.unwrap_or_default();
+                let log_msg = format!("HTTP {code}");
                 let detail = extract_safe_openai_error_detail(&body);
                 let msg = match detail {
                     Some(d) => format!("HTTP {code}: {d}"),
-                    None => format!("HTTP {code}"),
+                    None => log_msg.clone(),
                 };
                 let _ = self.network_log.record(build_draft_network_log_entry(
                     &self.provider_id,
@@ -428,11 +498,11 @@ impl DraftProvider for AnthropicDraftProvider {
                     body.len() as u64,
                     duration_ms,
                     true,
-                    Some(msg.clone()),
+                    Some(log_msg),
                 ));
                 Ok(ProviderHealth {
                     provider_id: self.provider_id.clone(),
-                    status: if code == 429 {
+                    status: if matches!(code, 401 | 403 | 429) {
                         HealthStatus::Degraded
                     } else {
                         HealthStatus::Unavailable

@@ -1934,6 +1934,7 @@ function MainApp() {
         onEventsChanged={() => void refreshEvents()}
         showWindowControls={view === "calendar"}
         draftingEnabled={draftingEnabled}
+        autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}
         onGenerateDraft={handleGenerateDraft}
         onCancelDraftRequest={handleCancelDraftRequest}
         defaultAccountId={accounts[0]?.id ?? ""}

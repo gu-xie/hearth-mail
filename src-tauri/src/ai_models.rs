@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use hearth_core::{
-    classify_endpoint_privacy, NetworkLogEntry, NetworkLogPurpose, DEFAULT_ANTHROPIC_BASE_URL,
-    DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_DECISION_MODEL, DEFAULT_OPENAI_API_V1_BASE_URL,
-    DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_DECISION_MODEL,
+    classifier_profile_effective_url, classify_endpoint_privacy, draft_profile_effective_url,
+    AppConfig, ClassifierProfileKind, NetworkLogEntry, NetworkLogPurpose,
+    DEFAULT_ANTHROPIC_BASE_URL, DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_DECISION_MODEL,
+    DEFAULT_OPENAI_API_V1_BASE_URL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_DECISION_MODEL,
 };
 use hearth_core::config::DEFAULT_JEV_BASE_URL;
 use hearth_draft::ANTHROPIC_API_VERSION;
@@ -28,8 +29,9 @@ use crate::events::NetworkLoggedEvent;
 use crate::state::AppState;
 
 const FETCH_MODELS_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_ERROR_DETAIL_CHARS: usize = 240;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct FetchAiProviderModelsRequest {
     pub role: String,
     pub kind: String,
@@ -41,6 +43,86 @@ pub struct FetchAiProviderModelsRequest {
     /// Never persisted or logged.
     #[serde(default)]
     pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for FetchAiProviderModelsRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FetchAiProviderModelsRequest")
+            .field("role", &self.role)
+            .field("kind", &self.kind)
+            .field("base_url", &self.base_url)
+            .field("keychain_item", &self.keychain_item)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+fn is_disallowed_stored_secret_key(item_key: &str) -> bool {
+    if crate::state::is_protected_internal_secret_key(item_key) {
+        return true;
+    }
+    let lower = item_key.trim().to_ascii_lowercase();
+    lower.starts_with("hearth.gmail.")
+        || lower.starts_with("hearth.imap.")
+        || lower.starts_with("hearth.caldav.")
+        || lower.starts_with("gmail_token:")
+}
+
+fn stored_keychain_item_matches_host(cfg: &AppConfig, item_key: &str, target_host: &str) -> bool {
+    let normalized_host = target_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    for profile in cfg.classifier.profiles.values() {
+        let profile_item = profile
+            .keychain_item
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(match profile.kind {
+                ClassifierProfileKind::Jev => Some("hearth.jev"),
+                ClassifierProfileKind::GeminiDecision => Some("hearth.gemini"),
+                ClassifierProfileKind::OpenaiDecision => Some("hearth.openai"),
+                _ => None,
+            });
+        if profile_item == Some(item_key) {
+            if let Ok(Some(eff_url)) = classifier_profile_effective_url(profile) {
+                if let Ok(parsed) = Url::parse(&eff_url) {
+                    if let Some(h) = parsed.host_str() {
+                        if h.trim_start_matches('[')
+                            .trim_end_matches(']')
+                            .eq_ignore_ascii_case(&normalized_host)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for profile in cfg.drafting.profiles.values() {
+        let profile_item = profile
+            .keychain_item
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if profile_item == Some(item_key) {
+            if let Ok(Some(eff_url)) = draft_profile_effective_url(profile) {
+                if let Ok(parsed) = Url::parse(&eff_url) {
+                    if let Some(h) = parsed.host_str() {
+                        if h.trim_start_matches('[')
+                            .trim_end_matches(']')
+                            .eq_ignore_ascii_case(&normalized_host)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,8 +227,16 @@ fn extract_error_detail(body: &[u8]) -> Option<String> {
         })
         .or_else(|| val.get("message").and_then(Value::as_str).map(ToString::to_string))
         .or_else(|| val.get("detail").and_then(Value::as_str).map(ToString::to_string))
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim().replace(['\r', '\n'], " "))
         .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.chars().count() > MAX_ERROR_DETAIL_CHARS {
+                let truncated: String = s.chars().take(MAX_ERROR_DETAIL_CHARS).collect();
+                format!("{truncated}…")
+            } else {
+                s
+            }
+        })
 }
 
 fn parse_model_ids(body: &[u8], style: ModelsResponseStyle, kind: &str) -> Vec<String> {
@@ -241,12 +331,16 @@ pub async fn fetch_ai_provider_models_with_sink(
     }
 
     let badge = classify_endpoint_privacy(&url_str).map_err(|e| e.to_string())?;
-    let local_only = state
-        .config
-        .read()
-        .map(|cfg| cfg.privacy.local_only_mode)
-        .unwrap_or(false);
-    if local_only && badge.is_cloud {
+    if badge.is_cloud && parsed_url.scheme() != "https" {
+        return Ok(FetchAiProviderModelsResult {
+            ok: false,
+            models: Vec::new(),
+            latency_ms: None,
+            message: "Cloud AI endpoints must use https://.".to_string(),
+        });
+    }
+    let cfg = state.read_config()?;
+    if cfg.privacy.local_only_mode && badge.is_cloud {
         return Ok(FetchAiProviderModelsResult {
             ok: false,
             models: Vec::new(),
@@ -262,13 +356,29 @@ pub async fn fetch_ai_provider_models_with_sink(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
     let stored_key = if inline_key.is_none() {
-        req.keychain_item
+        if let Some(item) = req
+            .keychain_item
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|item| state.secrets.get_secret(item).ok().flatten())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+        {
+            if is_disallowed_stored_secret_key(item) {
+                return Err("Access to internal or account credentials is not permitted.".to_string());
+            }
+            if stored_keychain_item_matches_host(&cfg, item, &badge.host) {
+                state
+                    .secrets
+                    .get_secret(item)
+                    .ok()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -382,7 +492,12 @@ pub async fn fetch_ai_provider_models_with_sink(
     let body = response.bytes().await.unwrap_or_default();
     let duration_ms = started.elapsed().as_millis() as u64;
     let ok = status.is_success();
-    let error_msg = if ok {
+    let log_error = if ok {
+        None
+    } else {
+        Some(format!("HTTP {status_code}"))
+    };
+    let ui_error = if ok {
         None
     } else {
         Some(match extract_error_detail(&body) {
@@ -403,7 +518,7 @@ pub async fn fetch_ai_provider_models_with_sink(
         bytes_received: body.len() as u64,
         duration_ms,
         user_approved: true,
-        error: error_msg.clone(),
+        error: log_error,
         throttled: status_code == 429,
         retry_attempt: None,
         repair_count: None,
@@ -417,7 +532,7 @@ pub async fn fetch_ai_provider_models_with_sink(
             ok: false,
             models: Vec::new(),
             latency_ms: Some(duration_ms),
-            message: error_msg.unwrap_or_else(|| format!("HTTP {status_code}")),
+            message: ui_error.unwrap_or_else(|| format!("HTTP {status_code}")),
         });
     }
 
@@ -483,5 +598,34 @@ mod tests {
         let anthropic_body = br#"{"data":[{"id":"claude-sonnet-4-20250514"}]}"#;
         let models = parse_model_ids(anthropic_body, ModelsResponseStyle::OpenAiData, "anthropic");
         assert_eq!(models, vec!["claude-sonnet-4-20250514"]);
+    }
+
+    #[test]
+    fn guards_disallowed_keys_and_binds_stored_keys_to_profile_host() {
+        assert!(is_disallowed_stored_secret_key("hearth.db.encryption_key"));
+        assert!(is_disallowed_stored_secret_key("hearth.gmail.acc1.tokens"));
+        assert!(is_disallowed_stored_secret_key("hearth.imap.acc1.password"));
+        assert!(is_disallowed_stored_secret_key("hearth.caldav.c1.password"));
+        assert!(is_disallowed_stored_secret_key("gmail_token:acc1"));
+        assert!(!is_disallowed_stored_secret_key("hearth.jev"));
+
+        let cfg = AppConfig::default();
+        assert!(stored_keychain_item_matches_host(&cfg, "hearth.jev", "api.typesafe.ai"));
+        assert!(!stored_keychain_item_matches_host(&cfg, "hearth.jev", "evil.example.com"));
+        assert!(!stored_keychain_item_matches_host(&cfg, "hearth.unknown", "api.typesafe.ai"));
+    }
+
+    #[test]
+    fn debug_redacts_api_key() {
+        let req = FetchAiProviderModelsRequest {
+            role: "drafting".into(),
+            kind: "openai".into(),
+            base_url: None,
+            keychain_item: None,
+            api_key: Some("sk-secret-value".into()),
+        };
+        let rendered = format!("{req:?}");
+        assert!(!rendered.contains("sk-secret-value"));
+        assert!(rendered.contains("[REDACTED]"));
     }
 }

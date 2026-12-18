@@ -13,8 +13,6 @@ export interface KeychainSecretControlProps {
   initialHasSecret?: boolean;
   /** Called whenever Keychain secret presence is loaded or updated. */
   onSecretStatusChange?: (itemKey: string, hasSecret: boolean) => void;
-  /** Called right after the user saves a new secret to Keychain. */
-  onSecretSaved?: (itemKey: string) => void;
 }
 
 export function KeychainSecretControl({
@@ -23,7 +21,6 @@ export function KeychainSecretControl({
   onAssignItemKey,
   initialHasSecret,
   onSecretStatusChange,
-  onSecretSaved,
 }: KeychainSecretControlProps) {
   const effectiveKey = itemKey?.trim() || suggestedItemKey;
   const [hasSecret, setHasSecret] = useState<boolean>(
@@ -79,7 +76,6 @@ export function KeychainSecretControl({
       if (!itemKey?.trim() && onAssignItemKey) {
         onAssignItemKey(effectiveKey);
       }
-      onSecretSaved?.(effectiveKey);
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : String(err));
     } finally {

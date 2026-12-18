@@ -120,8 +120,10 @@ export interface CalendarWorkspaceProps {
   onCalendarsChanged?: () => void;
   onEventsChanged?: () => void;
   showWindowControls?: boolean;
-  /** Enables AI autocomplete suggestions inside the event description field. */
+  /** Enables manual AI description suggest/complete when a drafting profile is active. */
   draftingEnabled?: boolean;
+  /** Enables automatic debounced inline ghost autocomplete while typing a description. */
+  autoDraftOnReply?: boolean;
   onGenerateDraft?: (req: DraftRequest) => Promise<DraftResponse>;
   onCancelDraftRequest?: (requestId: string) => Promise<void>;
   defaultAccountId?: string;
@@ -219,6 +221,7 @@ export function CalendarWorkspace({
   onEventsChanged,
   showWindowControls = true,
   draftingEnabled = false,
+  autoDraftOnReply = false,
   onGenerateDraft,
   onCancelDraftRequest,
   defaultAccountId = "",
@@ -592,6 +595,16 @@ export function CalendarWorkspace({
     if (selectedEvent?.id === DRAFT_EVENT_ID) {
       return;
     }
+    if (descGhostTimerRef.current !== null) {
+      window.clearTimeout(descGhostTimerRef.current);
+      descGhostTimerRef.current = null;
+    }
+    if (descGhostReqIdRef.current) {
+      const prevId = descGhostReqIdRef.current;
+      descGhostReqIdRef.current = null;
+      void onCancelDraftRequest?.(prevId)?.catch(() => {});
+    }
+    setDescGhostLoading(false);
     setEditingTitle(selectedEvent?.title ?? "");
     setEditingLocation(selectedEvent?.location ?? "");
     setEditingDescription(selectedEvent?.description ?? "");
@@ -1206,6 +1219,7 @@ export function CalendarWorkspace({
       if (
         caretAtEnd &&
         draftingEnabled &&
+        autoDraftOnReply &&
         onGenerateDraft &&
         !(selectedEvent && calendarById.get(selectedEvent.calendar_id)?.is_read_only) &&
         nextValue.trim().length >= 3
@@ -1215,7 +1229,7 @@ export function CalendarWorkspace({
         }, 650);
       }
     },
-    [draftingEnabled, onGenerateDraft, selectedEvent, calendarById, cancelDescriptionGhost, requestDescriptionGhost],
+    [draftingEnabled, autoDraftOnReply, onGenerateDraft, selectedEvent, calendarById, cancelDescriptionGhost, requestDescriptionGhost],
   );
 
   const handleSaveLocation = useCallback(async () => {
@@ -4149,7 +4163,7 @@ export function CalendarWorkspace({
                           placeholder={
                             selectedCal?.is_read_only
                               ? "No description"
-                              : draftingEnabled && onGenerateDraft
+                              : draftingEnabled && autoDraftOnReply && onGenerateDraft
                                 ? "Add description… (AI autocomplete enabled, Tab to accept)"
                                 : "Add description…"
                           }
