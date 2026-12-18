@@ -2,10 +2,10 @@ import "./triageMotion.css";
 import { stepCriticallyDampedSpring } from "./navigationMotion";
 
 export const RAPID_BURST_WINDOW_MS = 150;
-export const EXIT_DURATION_NORMAL_MS = 120;
-export const EXIT_DURATION_BURST_MS = 90;
+export const EXIT_DURATION_NORMAL_MS = 160;
+export const EXIT_DURATION_BURST_MS = 95;
 export const EXIT_DURATION_REDUCED_MS = 90;
-export const GLIDE_DURATION_NORMAL_MS = 155;
+export const GLIDE_DURATION_NORMAL_MS = 160;
 export const GLIDE_DURATION_BURST_MS = 95;
 export const RETURN_DURATION_MS = 165;
 export const RETURN_DURATION_REDUCED_MS = 100;
@@ -38,6 +38,37 @@ interface ActiveRowGlide {
   offsetY: number;
   velocity: number;
   omega: number;
+}
+
+interface ActiveRowGhost {
+  id: string;
+  list: HTMLElement;
+  clip: HTMLElement;
+  ghost: HTMLElement;
+  leftOffsetFromList: number;
+  topOffsetFromList: number;
+  initialScrollTop: number;
+  width: number;
+  initialHeight: number;
+  remainingHeight: number;
+  velocity: number;
+  omega: number;
+  cleanup: () => void;
+}
+
+const SHIFTABLE_SELECTOR =
+  "[data-thread-id], [data-bundle-id], .thread-list-end, .thread-list-loading-more, .thread-list-load-more, .thread-list-load-error";
+
+function shiftableKey(el: HTMLElement): string | null {
+  const threadId = el.dataset.threadId;
+  if (threadId) return `thread:${threadId}`;
+  const bundleId = el.dataset.bundleId;
+  if (bundleId) return `bundle:${bundleId}`;
+  if (el.classList.contains("thread-list-end")) return "footer:end";
+  if (el.classList.contains("thread-list-loading-more")) return "footer:loading-more";
+  if (el.classList.contains("thread-list-load-more")) return "footer:load-more";
+  if (el.classList.contains("thread-list-load-error")) return "footer:load-error";
+  return null;
 }
 
 function nowMs(): number {
@@ -223,6 +254,7 @@ function engageHoverLock(list: HTMLElement, source: TriageInputSource): void {
 // ---------------------------------------------------------------------------
 
 const activeGlides = new Map<HTMLElement, ActiveRowGlide>();
+const activeGhosts = new Set<ActiveRowGhost>();
 const returnCleanupTimers = new WeakMap<HTMLElement, number>();
 let glideRafId: number | null = null;
 let lastGlideTimestampMs: number | null = null;
@@ -249,9 +281,24 @@ function finishGlideForElement(el: HTMLElement): void {
   el.style.removeProperty("--triage-offset");
 }
 
+function layoutGhostClip(g: ActiveRowGhost, bounds: DOMRect): void {
+  const scrollDelta = g.list.scrollTop - g.initialScrollTop;
+  const slotTop = bounds.top + g.topOffsetFromList - scrollDelta;
+  const slotBottom = slotTop + Math.max(0, g.remainingHeight);
+  const visibleTop = Math.max(bounds.top, slotTop);
+  const visibleBottom = Math.min(bounds.bottom, slotBottom);
+  const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+  g.clip.style.left = `${roundPx(bounds.left)}px`;
+  g.clip.style.top = `${roundPx(visibleTop)}px`;
+  g.clip.style.width = `${roundPx(bounds.width)}px`;
+  g.clip.style.height = `${roundPx(visibleHeight)}px`;
+  g.ghost.style.left = `${roundPx(g.leftOffsetFromList)}px`;
+  g.ghost.style.top = `${roundPx(slotTop - visibleTop)}px`;
+}
+
 function tickGlides(timestampMs: number): void {
   glideRafId = null;
-  if (activeGlides.size === 0) {
+  if (activeGlides.size === 0 && activeGhosts.size === 0) {
     lastGlideTimestampMs = null;
     if (hoverLockMode === "shifting") {
       releaseTriageHoverLock();
@@ -275,6 +322,9 @@ function tickGlides(timestampMs: number): void {
     if (isReentrant && dtSeconds === 0) {
       for (const el of Array.from(activeGlides.keys())) {
         finishGlideForElement(el);
+      }
+      for (const ghost of Array.from(activeGhosts)) {
+        ghost.cleanup();
       }
       lastGlideTimestampMs = null;
       if (hoverLockMode === "shifting") {
@@ -310,7 +360,58 @@ function tickGlides(timestampMs: number): void {
       }
     }
 
-    if (activeGlides.size > 0 && typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    if (activeGhosts.size > 0) {
+      const sortedGhosts = Array.from(activeGhosts).sort(
+        (a, b) => a.topOffsetFromList - b.topOffsetFromList,
+      );
+      const collapseAboveByList = new Map<HTMLElement, number>();
+      const boundsByList = new Map<HTMLElement, DOMRect>();
+      for (const ghost of sortedGhosts) {
+        if (!ghost.clip.isConnected || !ghost.list.isConnected) {
+          ghost.cleanup();
+          continue;
+        }
+        const collapseAbove = collapseAboveByList.get(ghost.list) ?? 0;
+        if (collapseAbove > 0) {
+          ghost.topOffsetFromList -= collapseAbove;
+        }
+        const prevHeight = ghost.remainingHeight;
+        if (dtSeconds > 0) {
+          const next = stepCriticallyDampedSpring(
+            ghost.remainingHeight,
+            ghost.velocity,
+            0,
+            ghost.omega,
+            dtSeconds,
+          );
+          ghost.remainingHeight = Math.max(0, next.value);
+          ghost.velocity = next.velocity;
+        }
+        const deltaCollapse = Math.max(0, prevHeight - ghost.remainingHeight);
+        if (deltaCollapse > 0) {
+          collapseAboveByList.set(ghost.list, collapseAbove + deltaCollapse);
+        }
+        if (
+          ghost.remainingHeight <= GLIDE_SETTLE_EPSILON_PX &&
+          Math.abs(ghost.velocity) <= GLIDE_SETTLE_VELOCITY_PX_S
+        ) {
+          ghost.cleanup();
+        } else {
+          let bounds = boundsByList.get(ghost.list);
+          if (!bounds) {
+            bounds = ghost.list.getBoundingClientRect();
+            boundsByList.set(ghost.list, bounds);
+          }
+          layoutGhostClip(ghost, bounds);
+        }
+      }
+    }
+
+    if (
+      (activeGlides.size > 0 || activeGhosts.size > 0) &&
+      typeof window !== "undefined" &&
+      typeof window.requestAnimationFrame === "function"
+    ) {
       glideRafId = window.requestAnimationFrame(tickGlides);
     } else {
       lastGlideTimestampMs = null;
@@ -324,21 +425,121 @@ function tickGlides(timestampMs: number): void {
 }
 
 function ensureGlideLoop(): void {
-  if (activeGlides.size === 0) return;
+  if (activeGlides.size === 0 && activeGhosts.size === 0) return;
   if (glideRafId === null && typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
     glideRafId = window.requestAnimationFrame(tickGlides);
   }
 }
 
+export function isTriageMotionActive(): boolean {
+  return activeGlides.size > 0 || activeGhosts.size > 0 || pendingFlipFrame !== null;
+}
+
 function captureLayoutTops(list: HTMLElement): Map<string, number> {
   const tops = new Map<string, number>();
-  for (const el of list.querySelectorAll<HTMLElement>("[data-thread-id]")) {
-    const id = el.dataset.threadId;
-    if (!id) continue;
+  for (const el of list.querySelectorAll<HTMLElement>(SHIFTABLE_SELECTOR)) {
+    const key = shiftableKey(el);
+    if (!key) continue;
     const trackedOffset = activeGlides.get(el)?.offsetY ?? 0;
-    tops.set(id, el.getBoundingClientRect().top - trackedOffset);
+    tops.set(key, el.getBoundingClientRect().top - trackedOffset);
   }
   return tops;
+}
+
+function applyPendingRowShift(): void {
+  const targetList = pendingFlipList;
+  const before = pendingFlipBefore;
+  const targetOmega = pendingFlipOmega;
+  pendingFlipList = null;
+  pendingFlipBefore = null;
+  pendingFlipFrame = null;
+  pendingFlipOmega = GLIDE_OMEGA_NORMAL;
+
+  if (!targetList || !before || !targetList.isConnected) return;
+
+  // Prune any disconnected elements from activeGlides.
+  for (const el of Array.from(activeGlides.keys())) {
+    if (!el.isConnected) activeGlides.delete(el);
+  }
+
+  const rows = Array.from(targetList.querySelectorAll<HTMLElement>(SHIFTABLE_SELECTOR));
+  const measurements: Array<{
+    el: HTMLElement;
+    id: string;
+    newLayoutTop: number;
+    oldLayoutTop: number | undefined;
+    layoutDelta: number;
+  }> = [];
+
+  let firstPositiveMovedTop = Number.POSITIVE_INFINITY;
+  let inferredTailDelta = 0;
+
+  for (const el of rows) {
+    const key = shiftableKey(el);
+    if (!key) continue;
+    const existing = activeGlides.get(el);
+    const currentOffset = existing?.offsetY ?? 0;
+    const newLayoutTop = el.getBoundingClientRect().top - currentOffset;
+    const oldLayoutTop = before.get(key);
+    const layoutDelta = oldLayoutTop === undefined ? 0 : oldLayoutTop - newLayoutTop;
+    if (layoutDelta > 0.5) {
+      if (newLayoutTop < firstPositiveMovedTop) {
+        firstPositiveMovedTop = newLayoutTop;
+      }
+      inferredTailDelta = layoutDelta;
+    }
+    measurements.push({ el, id: key, newLayoutTop, oldLayoutTop, layoutDelta });
+  }
+
+  let anyGliding = false;
+  for (const m of measurements) {
+    let effectiveDelta = m.layoutDelta;
+    // Newly virtualized rows or footers entering at the bottom of the list during upward shift
+    // inherit the sibling column's delta so they glide smoothly without overlapping.
+    if (
+      m.oldLayoutTop === undefined &&
+      inferredTailDelta > 0.5 &&
+      m.newLayoutTop > firstPositiveMovedTop
+    ) {
+      effectiveDelta = inferredTailDelta;
+    }
+
+    if (Math.abs(effectiveDelta) < 0.5) continue;
+
+    const existing = activeGlides.get(m.el);
+    const nextOffset = (existing?.offsetY ?? 0) + effectiveDelta;
+    const nextVelocity = existing?.velocity ?? 0;
+    activeGlides.set(m.el, {
+      id: m.id,
+      el: m.el,
+      offsetY: nextOffset,
+      velocity: nextVelocity,
+      omega: targetOmega,
+    });
+    m.el.classList.add("triage-shift");
+    m.el.style.transform = `translateY(${roundPx(nextOffset)}px)`;
+    anyGliding = true;
+  }
+
+  if (anyGliding) {
+    ensureGlideLoop();
+  } else if (hoverLockMode === "shifting" && activeGlides.size === 0 && activeGhosts.size === 0) {
+    releaseTriageHoverLock(targetList);
+  }
+}
+
+/**
+ * Applies any queued FLIP row-shift measurement immediately (intended to run
+ * from `useLayoutEffect` right after React commits so rows never snap for one
+ * frame before `requestAnimationFrame`).
+ */
+export function flushPendingRowShift(list?: HTMLElement | null): void {
+  if (!pendingFlipBefore || !pendingFlipList) return;
+  if (list && pendingFlipList !== list) return;
+  if (pendingFlipFrame !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+    window.cancelAnimationFrame(pendingFlipFrame);
+  }
+  applyPendingRowShift();
 }
 
 function scheduleRowShift(list: HTMLElement, omega: number, source: TriageInputSource): void {
@@ -354,87 +555,7 @@ function scheduleRowShift(list: HTMLElement, omega: number, source: TriageInputS
   }
 
   if (pendingFlipFrame !== null || typeof window === "undefined") return;
-  pendingFlipFrame = window.requestAnimationFrame(() => {
-    const targetList = pendingFlipList;
-    const before = pendingFlipBefore;
-    const targetOmega = pendingFlipOmega;
-    pendingFlipList = null;
-    pendingFlipBefore = null;
-    pendingFlipFrame = null;
-    pendingFlipOmega = GLIDE_OMEGA_NORMAL;
-
-    if (!targetList || !before || !targetList.isConnected) return;
-
-    // Prune any disconnected elements from activeGlides.
-    for (const el of Array.from(activeGlides.keys())) {
-      if (!el.isConnected) activeGlides.delete(el);
-    }
-
-    const rows = Array.from(targetList.querySelectorAll<HTMLElement>("[data-thread-id]"));
-    const measurements: Array<{
-      el: HTMLElement;
-      id: string;
-      newLayoutTop: number;
-      oldLayoutTop: number | undefined;
-      layoutDelta: number;
-    }> = [];
-
-    let firstPositiveMovedTop = Number.POSITIVE_INFINITY;
-    let inferredTailDelta = 0;
-
-    for (const el of rows) {
-      const id = el.dataset.threadId;
-      if (!id) continue;
-      const existing = activeGlides.get(el);
-      const currentOffset = existing?.offsetY ?? 0;
-      const newLayoutTop = el.getBoundingClientRect().top - currentOffset;
-      const oldLayoutTop = before.get(id);
-      const layoutDelta = oldLayoutTop === undefined ? 0 : oldLayoutTop - newLayoutTop;
-      if (layoutDelta > 0.5) {
-        if (newLayoutTop < firstPositiveMovedTop) {
-          firstPositiveMovedTop = newLayoutTop;
-        }
-        inferredTailDelta = layoutDelta;
-      }
-      measurements.push({ el, id, newLayoutTop, oldLayoutTop, layoutDelta });
-    }
-
-    let anyGliding = false;
-    for (const m of measurements) {
-      let effectiveDelta = m.layoutDelta;
-      // Newly virtualized rows entering at the bottom of the list during upward shift
-      // inherit the sibling column's delta so they glide smoothly without overlapping.
-      if (
-        m.oldLayoutTop === undefined &&
-        inferredTailDelta > 0.5 &&
-        m.newLayoutTop > firstPositiveMovedTop
-      ) {
-        effectiveDelta = inferredTailDelta;
-      }
-
-      if (Math.abs(effectiveDelta) < 0.5) continue;
-
-      const existing = activeGlides.get(m.el);
-      const nextOffset = (existing?.offsetY ?? 0) + effectiveDelta;
-      const nextVelocity = existing?.velocity ?? 0;
-      activeGlides.set(m.el, {
-        id: m.id,
-        el: m.el,
-        offsetY: nextOffset,
-        velocity: nextVelocity,
-        omega: targetOmega,
-      });
-      m.el.classList.add("triage-shift");
-      m.el.style.transform = `translateY(${roundPx(nextOffset)}px)`;
-      anyGliding = true;
-    }
-
-    if (anyGliding) {
-      ensureGlideLoop();
-    } else if (hoverLockMode === "shifting" && activeGlides.size === 0) {
-      releaseTriageHoverLock(targetList);
-    }
-  });
+  pendingFlipFrame = window.requestAnimationFrame(applyPendingRowShift);
 }
 
 export function getActiveRowGlideOffset(id: string): number {
@@ -468,6 +589,10 @@ export function clearTriageMotion(list?: HTMLElement | null): void {
     finishGlideForElement(el);
   }
   activeGlides.clear();
+  for (const ghost of Array.from(activeGhosts)) {
+    ghost.cleanup();
+  }
+  activeGhosts.clear();
 
   if (target) {
     if (target instanceof HTMLElement) {
@@ -475,7 +600,7 @@ export function clearTriageMotion(list?: HTMLElement | null): void {
     } else {
       releaseTriageHoverLock();
     }
-    for (const el of target.querySelectorAll<HTMLElement>("[data-thread-id]")) {
+    for (const el of target.querySelectorAll<HTMLElement>(SHIFTABLE_SELECTOR)) {
       const timer = returnCleanupTimers.get(el);
       if (timer !== undefined && typeof window !== "undefined") {
         window.clearTimeout(timer);
@@ -532,6 +657,7 @@ export function animateArchive(id: string, options: AnimateArchiveOptions = {}):
 
   const isReduced = reducedMotion();
   const burst = options.burst ?? noteTriageBurst();
+  const omega = burst.rapid ? GLIDE_OMEGA_BURST : GLIDE_OMEGA_NORMAL;
 
   if (isReduced) {
     // Under reduced motion no rows glide, so only suppress hover for keyboard triage
@@ -540,11 +666,7 @@ export function animateArchive(id: string, options: AnimateArchiveOptions = {}):
       engageHoverLock(list, source);
     }
   } else {
-    scheduleRowShift(
-      list,
-      burst.rapid ? GLIDE_OMEGA_BURST : GLIDE_OMEGA_NORMAL,
-      source,
-    );
+    scheduleRowShift(list, omega, source);
   }
 
   // Departing row is leaving the DOM; stop tracking it in activeGlides.
@@ -553,14 +675,12 @@ export function animateArchive(id: string, options: AnimateArchiveOptions = {}):
   const clip = document.createElement("div");
   clip.className = "triage-ghost-clip";
   clip.dataset.archiveId = id;
+  const scopedTheme = row.closest<HTMLElement>("[data-theme]")?.dataset.theme;
+  if (scopedTheme) {
+    clip.dataset.theme = scopedTheme;
+  }
   clip.setAttribute("aria-hidden", "true");
   clip.setAttribute("inert", "");
-  Object.assign(clip.style, {
-    left: `${bounds.left}px`,
-    top: `${bounds.top}px`,
-    width: `${bounds.width}px`,
-    height: `${bounds.height}px`,
-  });
 
   const ghost = row.cloneNode(true) as HTMLElement;
   ghost.removeAttribute("data-thread-id");
@@ -574,24 +694,75 @@ export function animateArchive(id: string, options: AnimateArchiveOptions = {}):
   ghost.style.setProperty("--triage-exit-duration", `${exitDurationMs}ms`);
   Object.assign(ghost.style, {
     position: "absolute",
-    left: `${rect.left - bounds.left}px`,
-    top: `${rect.top - bounds.top}px`,
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
+    left: `${roundPx(rect.left - bounds.left)}px`,
+    width: `${roundPx(rect.width)}px`,
+    height: `${roundPx(rect.height)}px`,
   });
+
+  if (isReduced) {
+    const visibleTop = Math.max(bounds.top, rect.top);
+    const visibleBottom = Math.min(bounds.bottom, rect.bottom);
+    Object.assign(clip.style, {
+      left: `${roundPx(bounds.left)}px`,
+      top: `${roundPx(visibleTop)}px`,
+      width: `${roundPx(bounds.width)}px`,
+      height: `${roundPx(Math.max(0, visibleBottom - visibleTop))}px`,
+    });
+    ghost.style.top = `${roundPx(rect.top - visibleTop)}px`;
+  }
 
   clip.appendChild(ghost);
   document.body.appendChild(clip);
 
   let cleaned = false;
+  let fallbackTimer: number | null = null;
+  let activeGhost: ActiveRowGhost | null = null;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    if (fallbackTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (activeGhost) {
+      activeGhosts.delete(activeGhost);
+      activeGhost = null;
+    }
     clip.remove();
+    if (hoverLockMode === "shifting" && activeGlides.size === 0 && activeGhosts.size === 0) {
+      releaseTriageHoverLock();
+    }
   };
+
+  if (!isReduced) {
+    for (const existing of activeGhosts) {
+      if (existing.list === list) {
+        existing.omega = Math.max(existing.omega, omega);
+      }
+    }
+    activeGhost = {
+      id,
+      list,
+      clip,
+      ghost,
+      leftOffsetFromList: rect.left - bounds.left,
+      topOffsetFromList: rect.top - bounds.top,
+      initialScrollTop: list.scrollTop,
+      width: rect.width,
+      initialHeight: rect.height,
+      remainingHeight: rect.height,
+      velocity: 0,
+      omega,
+      cleanup,
+    };
+    layoutGhostClip(activeGhost, bounds);
+    activeGhosts.add(activeGhost);
+    ensureGlideLoop();
+  }
+
   ghost.addEventListener("animationend", cleanup, { once: true });
   ghost.addEventListener("animationcancel", cleanup, { once: true });
-  window.setTimeout(cleanup, exitDurationMs + 120);
+  fallbackTimer = window.setTimeout(cleanup, exitDurationMs + 140);
 }
 
 export function animateUndo(id: string): void {
@@ -604,6 +775,9 @@ export function animateUndo(id: string): void {
   const style = ghost && typeof getComputedStyle === "function" ? getComputedStyle(ghost) : null;
   const transform = style?.transform;
   const opacity = style?.opacity;
+  for (const active of Array.from(activeGhosts)) {
+    if (active.id === id) active.cleanup();
+  }
   clip?.remove();
 
   const isReduced = reducedMotion();

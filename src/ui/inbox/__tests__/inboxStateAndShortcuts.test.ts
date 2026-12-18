@@ -259,6 +259,28 @@ describe("Inbox filtering & optimistic archive/undo reducer", () => {
     state = inboxReducer(state, { type: "SET_THREADS", threads: [] });
     expect(state.threads).toEqual([]);
   });
+
+  it("advances selection to the next remaining neighbor when SET_THREADS removes the selected thread", () => {
+    const t0 = { ...SAMPLE_THREADS[0], id: "t-top", is_archived: false, is_trashed: false };
+    const t1 = { ...SAMPLE_THREADS[0], id: "t-mid", is_archived: false, is_trashed: false };
+    const t2 = { ...SAMPLE_THREADS[0], id: "t-below", is_archived: false, is_trashed: false };
+    let state = createInitialInboxState({ threads: [t0, t1, t2], initialCategoryId: ALL_CATEGORY_ID });
+    state = inboxReducer(state, { type: "SELECT_THREAD", threadId: "t-mid" });
+
+    // Removing the middle thread advances downward to t-below (never jumping up to t-top).
+    state = inboxReducer(state, {
+      type: "SET_THREADS",
+      threads: [t0, { ...t1, is_archived: true }, t2],
+    });
+    expect(state.selectedThreadId).toBe("t-below");
+
+    // Removing the last remaining thread below falls back to t-top.
+    state = inboxReducer(state, {
+      type: "SET_THREADS",
+      threads: [t0, { ...t1, is_archived: true }, { ...t2, is_archived: true }],
+    });
+    expect(state.selectedThreadId).toBe("t-top");
+  });
 });
 
 describe("useInboxShortcuts resolver", () => {

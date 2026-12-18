@@ -225,6 +225,13 @@ function installVirtualRowGeometry(container: HTMLElement): () => void {
       const top = Math.max(0, index) * DEFAULT_ROW_HEIGHT + offsetY;
       return new DOMRect(0, top, 380, DEFAULT_ROW_HEIGHT);
     }
+    if (this.classList.contains("thread-list-end")) {
+      const list = this.closest(".thread-list");
+      const rowCount = list ? list.querySelectorAll("[data-thread-id]").length : 0;
+      const transformMatch = /translateY\((-?\d+(?:\.\d+)?)px\)/.exec(this.style.transform || "");
+      const offsetY = transformMatch ? Number(transformMatch[1]) : 0;
+      return new DOMRect(0, rowCount * DEFAULT_ROW_HEIGHT + offsetY, 380, 40);
+    }
     return original.call(this);
   };
   return () => {
@@ -403,21 +410,26 @@ describe("Rapid-archive motion, coalescing, and state sync", () => {
 
     // Archive #1 (normal cadence)
     await pressKey("e");
-    const firstGhost = document.body.querySelector<HTMLElement>('.triage-ghost-clip[data-archive-id="t-0"] .triage-ghost')!;
+    const firstClip = document.body.querySelector<HTMLElement>('.triage-ghost-clip[data-archive-id="t-0"]')!;
+    const firstGhost = firstClip.querySelector<HTMLElement>(".triage-ghost")!;
     expect(firstGhost).not.toBeNull();
     expect(firstGhost.style.getPropertyValue("--triage-exit-duration")).toBe(`${EXIT_DURATION_NORMAL_MS}ms`);
 
-    // Measure post-commit FLIP frame + advance 2 frames (~33ms) so t-2 is mid-flight.
-    raf.step(16.6667); // pendingFlipFrame applies initial +76px offset
+    // FLIP inversion flushes synchronously in useLayoutEffect (zero 1-frame snap before rAF),
+    // and the ghost clip starts at the exact row height matching the sibling glide offset.
     expect(getActiveRowGlideOffset("t-2")).toBeCloseTo(DEFAULT_ROW_HEIGHT, 1);
+    expect(Number.parseFloat(firstClip.style.height)).toBeCloseTo(DEFAULT_ROW_HEIGHT, 1);
 
+    // First rAF seeds the clock; subsequent frames collapse the ghost clip and glide siblings in lockstep.
     raf.step(16.6667); // seed rAF clock
+    expect(getActiveRowGlideOffset("t-2")).toBeCloseTo(DEFAULT_ROW_HEIGHT, 1);
     raf.step(16.6667); // advance 16.7ms
     raf.step(16.6667); // advance another 16.7ms (~33ms total elapsed)
 
     const midFlightOffset = getActiveRowGlideOffset("t-2");
     expect(midFlightOffset).toBeGreaterThan(20);
     expect(midFlightOffset).toBeLessThan(DEFAULT_ROW_HEIGHT);
+    expect(Number.parseFloat(firstClip.style.height)).toBeCloseTo(midFlightOffset, 0);
 
     // Archive #2 arrives mid-flight (< 150ms since Archive #1 -> rapid burst!)
     await pressKey("e");
@@ -425,11 +437,10 @@ describe("Rapid-archive motion, coalescing, and state sync", () => {
     expect(secondGhost).not.toBeNull();
     expect(secondGhost.style.getPropertyValue("--triage-exit-duration")).toBe(`${EXIT_DURATION_BURST_MS}ms`);
 
-    // Next frame measures layout shift: t-2's offset should seamlessly add +76px
-    // on top of its current mid-flight visual offset (never snapping to 0 or 76).
-    raf.step(16.6667);
+    // Layout shift flushes immediately: t-2's offset seamlessly adds +76px on top of its
+    // current mid-flight visual offset (never snapping to 0 or 76).
     const retargetedOffset = getActiveRowGlideOffset("t-2");
-    expect(retargetedOffset).toBeGreaterThan(DEFAULT_ROW_HEIGHT + 5);
+    expect(retargetedOffset).toBeCloseTo(midFlightOffset + DEFAULT_ROW_HEIGHT, 1);
 
     // Step frames to completion: offset decreases monotonically to 0 with zero overshoot.
     let prev = retargetedOffset;
@@ -674,14 +685,16 @@ describe("Rapid-archive motion, coalescing, and state sync", () => {
     await pressKey("e");
     raf.step(16.6667);
 
-    // Departing ghost uses reduced opacity-only class with 90ms duration.
-    const reducedGhost = document.body.querySelector<HTMLElement>(
-      '.triage-ghost-clip[data-archive-id="t-0"] .triage-ghost-reduced',
+    // Departing ghost uses reduced opacity-only class with 90ms duration and static clip height.
+    const reducedClip = document.body.querySelector<HTMLElement>(
+      '.triage-ghost-clip[data-archive-id="t-0"]',
     );
+    const reducedGhost = reducedClip?.querySelector<HTMLElement>(".triage-ghost-reduced") ?? null;
     expect(reducedGhost).not.toBeNull();
     expect(reducedGhost?.style.getPropertyValue("--triage-exit-duration")).toBe(
       `${EXIT_DURATION_REDUCED_MS}ms`,
     );
+    expect(Number.parseFloat(reducedClip!.style.height)).toBeCloseTo(DEFAULT_ROW_HEIGHT, 1);
 
     // Zero sibling vertical translation under reduced motion.
     expect(getActiveRowGlideOffset("t-1")).toBe(0);
@@ -839,5 +852,158 @@ describe("Rapid-archive motion, coalescing, and state sync", () => {
       .mocked(api.enqueueOp)
       .mock.calls.filter(([req]) => req.kind === "unarchive" && req.thread_id === "t-0");
     expect(unarchiveCalls).toHaveLength(1);
+  });
+
+  it("glides the end-of-list footer in sync with sibling rows instead of snapping on archive", async () => {
+    const raf = installControlledRaf();
+    restoreGeometry = installVirtualRowGeometry(container);
+    const threads = makeThreads(3);
+    const api = createMockApi();
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          fetchedThreadsById={makeFetchedMap(threads)}
+          initialCategoryId="primary"
+          hasOlderThreads={false}
+          api={api}
+        />,
+      );
+    });
+
+    const footer = container.querySelector<HTMLElement>('[data-testid="thread-list-end"]')!;
+    expect(footer).not.toBeNull();
+    expect(footer.textContent).toContain("No older mail");
+
+    await pressKey("e");
+
+    // Immediately after commit (before rAF), footer carries the same +rowHeight FLIP offset as t-2.
+    expect(footer.classList.contains("triage-shift")).toBe(true);
+    expect(footer.style.transform).toBe(`translateY(${DEFAULT_ROW_HEIGHT}px)`);
+
+    // After stepping to completion, footer settles cleanly with transform cleared.
+    raf.stepAll(60, 16.6667);
+    expect(footer.classList.contains("triage-shift")).toBe(false);
+    expect(footer.style.transform).toBe("");
+  });
+
+  it("suppresses the Loading thread flash for fast local loads and shows it only after the grace window", async () => {
+    vi.useFakeTimers();
+    const threads = makeThreads(3);
+    const fetchedMap = makeFetchedMap(threads);
+    const resolvers = new Map<string, (value: FetchedThread) => void>();
+    const api: InboxApiAdapter = {
+      ...createMockApi(),
+      getThread: vi.fn(
+        (threadId: string) =>
+          new Promise<FetchedThread>((resolve) => {
+            resolvers.set(threadId, resolve);
+          }),
+      ),
+    };
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="primary"
+          api={api}
+        />,
+      );
+    });
+
+    // Resolve initial thread t-0.
+    await act(async () => {
+      resolvers.get("t-0")?.(fetchedMap["t-0"]);
+      await Promise.resolve();
+    });
+    expect(container.querySelector(".thread-subject-title")?.textContent).toBe("Conversation 0");
+
+    // Archive t-0 -> advances to t-1; while t-1 is fetching within the 140ms grace window,
+    // keep Conversation 0 anchored instead of flashing "Loading thread…".
+    await pressKey("e");
+    expect(container.querySelector('[data-thread-id="t-1"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector('[data-testid="thread-loading-skeleton"]')).toBeNull();
+    expect(container.textContent).not.toContain("Loading thread");
+    expect(container.querySelector(".thread-subject-title")?.textContent).toBe("Conversation 0");
+
+    // Resolve t-1 quickly (40ms): transitions directly to Conversation 1 with no skeleton flash.
+    await act(async () => {
+      vi.advanceTimersByTime(40);
+      resolvers.get("t-1")?.(fetchedMap["t-1"]);
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="thread-loading-skeleton"]')).toBeNull();
+    expect(container.querySelector(".thread-subject-title")?.textContent).toBe("Conversation 1");
+
+    // Wait past the rapid-burst window so the next archive is a normal-cadence transition.
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+
+    // Archive t-1 -> advances to t-2; if t-2 takes longer than 140ms, show the loading skeleton.
+    await pressKey("e");
+    expect(container.querySelector('[data-testid="thread-loading-skeleton"]')).toBeNull();
+    await act(async () => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(container.querySelector('[data-testid="thread-loading-skeleton"]')).not.toBeNull();
+
+    // Resolving t-2 clears the skeleton and shows Conversation 2.
+    await act(async () => {
+      resolvers.get("t-2")?.(fetchedMap["t-2"]);
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="thread-loading-skeleton"]')).toBeNull();
+    expect(container.querySelector(".thread-subject-title")?.textContent).toBe("Conversation 2");
+  });
+
+  it("defers passive thread snapshot updates until an active archive collapse settles", async () => {
+    vi.useFakeTimers();
+    const raf = installControlledRaf();
+    restoreGeometry = installVirtualRowGeometry(container);
+    const threads = makeThreads(4);
+    const fetchedMap = makeFetchedMap(threads);
+    const api = createMockApi();
+
+    const renderWith = (nextThreads: Thread[]) =>
+      act(async () => {
+        root.render(
+          <SplitInboxView
+            categories={DEFAULT_SPLIT_CATEGORIES}
+            threads={nextThreads}
+            accounts={ACCOUNTS}
+            fetchedThreadsById={fetchedMap}
+            initialCategoryId="primary"
+            api={api}
+          />,
+        );
+      });
+
+    await renderWith(threads);
+    await pressKey("e");
+
+    // A passive refresh arriving mid-collapse appends an older thread at the bottom.
+    const extra: Thread = {
+      ...threads[3],
+      id: "t-older",
+      subject: "Older conversation",
+      last_message_at: "2026-12-14T10:00:00Z",
+      updated_at: "2026-12-14T10:00:00Z",
+    };
+    await renderWith([...threads.slice(1), extra]);
+    expect(container.querySelector('[data-thread-id="t-older"]')).toBeNull();
+
+    // Once the collapse settle window finishes, the queued snapshot applies in one pass.
+    raf.stepAll(60, 16.6667);
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(container.querySelector('[data-thread-id="t-older"]')).not.toBeNull();
   });
 });
