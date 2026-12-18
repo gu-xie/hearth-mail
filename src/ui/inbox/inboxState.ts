@@ -1510,6 +1510,27 @@ function pickNextSelectionAfterRemoval(
   return null;
 }
 
+function pickNextSelectionAfterListChange(
+  visibleBefore: Thread[],
+  visibleAfter: Thread[],
+  previousSelectedId: string | null,
+): string | null {
+  if (visibleAfter.length === 0) return null;
+  if (!previousSelectedId) return visibleAfter[0].id;
+  const afterIds = new Set(visibleAfter.map((t) => t.id));
+  if (afterIds.has(previousSelectedId)) return previousSelectedId;
+  const prevIdx = visibleBefore.findIndex((t) => t.id === previousSelectedId);
+  if (prevIdx !== -1) {
+    for (let i = prevIdx + 1; i < visibleBefore.length; i += 1) {
+      if (afterIds.has(visibleBefore[i].id)) return visibleBefore[i].id;
+    }
+    for (let i = prevIdx - 1; i >= 0; i -= 1) {
+      if (afterIds.has(visibleBefore[i].id)) return visibleBefore[i].id;
+    }
+  }
+  return visibleAfter[0].id;
+}
+
 export function createInitialInboxState(options: {
   threads: Thread[];
   categories?: Category[];
@@ -1682,15 +1703,33 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         threads.some((t) => t.id === state.selectedThreadId && !t.is_archived && !t.is_trashed && !isSpamThread(t) &&
           matchesAccountScope(t.account_id, state.accountId, state.scopedAccountIds) &&
           !matchesCategory(t, categoryId, cats, subCategoryId));
+      const sameView =
+        !state.landingPending &&
+        categoryId === state.categoryId &&
+        subCategoryId === state.subCategoryId;
+      const nextSelectedId = stillVisible || moved
+        ? state.selectedThreadId
+        : sameView && state.selectedThreadId
+          ? pickNextSelectionAfterListChange(
+              filterInboxThreads(state.threads, {
+                accountId: state.accountId,
+                scopedAccountIds: state.scopedAccountIds,
+                categoryId: state.categoryId,
+                subCategoryId: state.subCategoryId,
+                categories: cats,
+                folder: state.folder,
+              }),
+              visible,
+              state.selectedThreadId,
+            )
+          : (visible[0]?.id ?? null);
       return {
         ...state,
         threads,
         categoryId,
         subCategoryId,
         landingPending: state.landingPending && threads.length === 0,
-        selectedThreadId: stillVisible || moved
-          ? state.selectedThreadId
-          : (visible[0]?.id ?? null),
+        selectedThreadId: nextSelectedId,
       };
     }
 
@@ -2047,10 +2086,26 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
 
       let nextSelected = state.selectedThreadId;
       if (hidesThread && state.selectedThreadId === action.threadId) {
-        nextSelected = pickNextSelectionAfterRemoval(
-          visibleBefore,
-          action.threadId,
-        );
+        if (siblingRestores && siblingRestores.length > 0) {
+          const visibleAfter = filterInboxThreads(nextThreads, {
+            accountId: state.accountId,
+            scopedAccountIds: state.scopedAccountIds,
+            categoryId: state.categoryId,
+            subCategoryId: state.subCategoryId,
+            categories: cats,
+            folder: state.folder,
+          });
+          nextSelected = pickNextSelectionAfterListChange(
+            visibleBefore,
+            visibleAfter,
+            action.threadId,
+          );
+        } else {
+          nextSelected = pickNextSelectionAfterRemoval(
+            visibleBefore,
+            action.threadId,
+          );
+        }
       }
 
       const needsReplyLabel =

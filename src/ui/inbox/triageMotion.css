@@ -3,12 +3,13 @@
   overflow: hidden;
   pointer-events: none;
   z-index: 20;
+  will-change: height;
 }
 
 .triage-ghost {
   pointer-events: none;
   will-change: transform, opacity;
-  animation: triage-exit var(--triage-exit-duration, 120ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: triage-exit var(--triage-exit-duration, 160ms) var(--ease-out, cubic-bezier(0, 0, 0.2, 1)) both;
 }
 
 .triage-ghost-reduced {
@@ -40,11 +41,11 @@
 
 @keyframes triage-exit {
   from {
-    transform: translateX(0) scale(1);
+    transform: translateY(0) scale(1);
     opacity: 1;
   }
   to {
-    transform: translateX(-14px) scale(0.985);
+    transform: translateY(-6px) scale(0.99);
     opacity: 0;
   }
 }
@@ -60,11 +61,11 @@
 
 @keyframes triage-return {
   from {
-    transform: var(--return-transform, translateX(-14px) scale(0.985));
+    transform: var(--return-transform, translateY(-6px) scale(0.99));
     opacity: var(--return-opacity, 0);
   }
   to {
-    transform: translateX(0) scale(1);
+    transform: translateY(0) scale(1);
     opacity: 1;
   }
 }
@@ -123,6 +124,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .triage-ghost-clip {
+    will-change: auto;
+  }
+
   .triage-ghost {
     animation: triage-exit-reduced 90ms ease-out both;
   }

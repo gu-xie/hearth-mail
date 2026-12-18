@@ -11,7 +11,11 @@ import {
   type SelectionBarController,
 } from "./navigationMotion";
 import { ThreadContextMenu } from "./ThreadContextMenu";
-import { clearTriageMotion, noteThreadListPointerPosition } from "./triageMotion";
+import {
+  clearTriageMotion,
+  flushPendingRowShift,
+  noteThreadListPointerPosition,
+} from "./triageMotion";
 import { isEditableEventTarget, isModalOrPopoverTarget } from "./useInboxShortcuts";
 import "./navigationMotion.css";
 import "./mailArrivals.css";
@@ -811,6 +815,11 @@ export function VirtualizedThreadList({
     }
     setScrollTop((prev) => (prev > max ? max : prev));
   }, [listItems.length, rowHeight, viewportHeight]);
+
+  useLayoutEffect(() => {
+    if (isLoading || isHoldingThisRender) return;
+    flushPendingRowShift(containerRef.current);
+  }, [listItems, rowHeight, isLoading, isHoldingThisRender]);
 
   const categoryById = useMemo(() => {
     const map = new Map<string, Category>();

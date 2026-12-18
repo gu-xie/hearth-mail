@@ -62,6 +62,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -135,8 +136,10 @@ import { UndoToast } from "./UndoToast";
 import { TriageOperations } from "./triageOperations";
 import { openTriageChannel, triageId, type TriageMessage } from "./triageChannel";
 import {
+  GLIDE_DURATION_NORMAL_MS,
   animateArchive,
   animateUndo,
+  isTriageMotionActive,
   noteTriageBurst,
   prepareUndoShift,
   resetTriageBurst,
@@ -351,7 +354,10 @@ function handlePaneButtonKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
 const AUTO_CLASSIFY_BATCH_SIZE = 16;
 const AUTO_CLASSIFY_DEBOUNCE_MS = 300;
 const READER_BURST_SETTLE_MS = 140;
+const READER_LOADING_DELAY_MS = 140;
+const TRIAGE_SNAPSHOT_SETTLE_MS = GLIDE_DURATION_NORMAL_MS + 60;
 const EMPTY_OUTBOX_ITEMS: OutboxItem[] = [];
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 function getAccountMonogram(account: Account): string {
   if (account.provider === "gmail") return "G";
@@ -760,6 +766,12 @@ export function SplitInboxView({
   const selectedThreadIdRef = useRef<string | null>(null);
   const [heldReaderThread, setHeldReaderThread] = useState<Thread | null>(null);
   const [readerBurstTransition, setReaderBurstTransition] = useState(false);
+  const [loadingFallbackThreadId, setLoadingFallbackThreadId] = useState<string | null>(null);
+  const lastReadyReaderRef = useRef<{
+    folder: AccountFolder;
+    thread: Thread;
+    fetched: FetchedThread;
+  } | null>(null);
   const readerBurstTimerRef = useRef<number | null>(null);
   const displayedReaderThreadRef = useRef<Thread | null>(null);
   const triageChannelRef = useRef<BroadcastChannel | null>(null);
@@ -778,10 +790,27 @@ export function SplitInboxView({
   const [renderedVisibleThreads, setRenderedVisibleThreads] = useState<Thread[]>([]);
   const attemptedAutoClassifyRef = useRef<Set<string>>(new Set());
   const navigationTimer = useRef<number | null>(null);
+  const triageTransitionTimer = useRef<number | null>(null);
   const queuedSnapshot = useRef<(() => void) | null>(null);
+  const flushQueuedSnapshotIfIdle = useCallback(() => {
+    if (navigationTimer.current !== null || triageTransitionTimer.current !== null) return;
+    const pending = queuedSnapshot.current;
+    queuedSnapshot.current = null;
+    pending?.();
+  }, []);
+  const deferSnapshotsForTriageMotion = useCallback(() => {
+    if (!isTriageMotionActive() || typeof window === "undefined") return;
+    if (triageTransitionTimer.current !== null) window.clearTimeout(triageTransitionTimer.current);
+    triageTransitionTimer.current = window.setTimeout(() => {
+      triageTransitionTimer.current = null;
+      flushQueuedSnapshotIfIdle();
+    }, TRIAGE_SNAPSHOT_SETTLE_MS);
+  }, [flushQueuedSnapshotIfIdle]);
   useEffect(() => () => {
     if (navigationTimer.current !== null) window.clearTimeout(navigationTimer.current);
     navigationTimer.current = null;
+    if (triageTransitionTimer.current !== null) window.clearTimeout(triageTransitionTimer.current);
+    triageTransitionTimer.current = null;
     queuedSnapshot.current = null;
     if (readerBurstTimerRef.current !== null) window.clearTimeout(readerBurstTimerRef.current);
     readerBurstTimerRef.current = null;
@@ -804,9 +833,16 @@ export function SplitInboxView({
       lastSnapshot.current = isLoadingList ? null : threads;
       dispatch({ type: "SET_THREADS", threads, categories: resolvedCategories });
     };
-    if (navigationTimer.current !== null && !isLoadingList) {
+    if (
+      (navigationTimer.current !== null || triageTransitionTimer.current !== null) &&
+      !isLoadingList
+    ) {
       queuedSnapshot.current = apply;
     } else {
+      if (isLoadingList && triageTransitionTimer.current !== null) {
+        window.clearTimeout(triageTransitionTimer.current);
+        triageTransitionTimer.current = null;
+      }
       queuedSnapshot.current = null;
       apply();
     }
@@ -1089,15 +1125,57 @@ export function SplitInboxView({
     [selectedFetchedThread, fetchedThreadsById, loadedFetchedMap, failedThreadIds, api],
   );
 
+  const isSelectedThreadResolved = Boolean(
+    selectedThread &&
+      (!api.getThread ||
+        Boolean(failedThreadIds[selectedThread.id]) ||
+        selectedFetchedThread?.thread.id === selectedThread.id ||
+        Boolean(fetchedThreadsById?.[selectedThread.id]) ||
+        Boolean(loadedFetchedMap[selectedThread.id])),
+  );
+  const prevReadyReader = lastReadyReaderRef.current;
+  const isHoldingForFastLoad = Boolean(
+    !isLoadingThread &&
+      !heldReaderThread &&
+      selectedThread &&
+      !isSelectedThreadResolved &&
+      prevReadyReader &&
+      prevReadyReader.folder === state.folder &&
+      prevReadyReader.thread.id !== selectedThread.id &&
+      loadingFallbackThreadId !== selectedThread.id,
+  );
+
   const readerThread = useMemo(() => {
     if (!selectedThread) return null;
     if (heldReaderThread) return heldReaderThread;
+    if (isHoldingForFastLoad && prevReadyReader) return prevReadyReader.thread;
     return selectedThread;
-  }, [selectedThread, heldReaderThread]);
+  }, [selectedThread, heldReaderThread, isHoldingForFastLoad, prevReadyReader]);
   displayedReaderThreadRef.current = readerThread;
   const readerBurstSettling = Boolean(
     heldReaderThread && selectedThread && heldReaderThread.id !== selectedThread.id,
   );
+  const readerSettling = readerBurstSettling || isHoldingForFastLoad;
+
+  useEffect(() => {
+    if (!isHoldingForFastLoad || !selectedThread) return;
+    const targetId = selectedThread.id;
+    const timer = window.setTimeout(() => {
+      setLoadingFallbackThreadId(targetId);
+    }, READER_LOADING_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [isHoldingForFastLoad, selectedThread]);
+
+  useEffect(() => {
+    if (
+      loadingFallbackThreadId &&
+      (!selectedThread ||
+        selectedThread.id !== loadingFallbackThreadId ||
+        isSelectedThreadResolved)
+    ) {
+      setLoadingFallbackThreadId(null);
+    }
+  }, [loadingFallbackThreadId, selectedThread, isSelectedThreadResolved]);
 
   useEffect(() => {
     if (!selectedThread && heldReaderThread !== null) {
@@ -1191,6 +1269,7 @@ export function SplitInboxView({
           source: options?.source ?? "keyboard",
           burst,
         });
+        deferSnapshotsForTriageMotion();
 
         // Rapid-burst coalescing for the reading pane: on consecutive removals within
         // < 150ms, keep the current reader view calm instead of strobing through
@@ -1280,7 +1359,7 @@ export function SplitInboxView({
         triageChannelRef.current?.postMessage({ type: "settled", id: localId, threadId: liveThread.id } satisfies TriageMessage);
       });
     },
-    [operations, allCategories, selfEmails, accountTabSources, state.folder, state.categoryId, onSenderRulesChanged, flushReaderBurst],
+    [operations, allCategories, selfEmails, accountTabSources, state.folder, state.categoryId, onSenderRulesChanged, flushReaderBurst, deferSnapshotsForTriageMotion],
   );
 
   const handleArchive = useCallback(
@@ -1406,6 +1485,7 @@ export function SplitInboxView({
             is_unread: prev ? prev.is_unread : thread.is_unread,
           };
         }),
+        categories: allCategories,
       });
     }
     dispatch({
@@ -1419,7 +1499,7 @@ export function SplitInboxView({
         canUndo: false,
       },
     });
-  }, []);
+  }, [allCategories]);
 
   const handleUndoSweepRun = useCallback(
     async (runId: string) => {
@@ -1477,6 +1557,7 @@ export function SplitInboxView({
       top.kind === "move_category";
     if (restoresRowToList) {
       prepareUndoShift();
+      deferSnapshotsForTriageMotion();
     }
     triageChannelRef.current?.postMessage({ type: "removed", id: top.localId } satisfies TriageMessage);
     dispatch({ type: "APPLY_UNDO", localId: top.localId });
@@ -1506,7 +1587,7 @@ export function SplitInboxView({
       triageChannelRef.current?.postMessage({ type: "retry", id: top.localId } satisfies TriageMessage);
       dispatch({ type: "UNDO_FAILED", entry: top });
     });
-  }, [operations, api, onSenderRulesChanged, flushReaderBurst, handleUndoSweepRun]);
+  }, [operations, api, onSenderRulesChanged, flushReaderBurst, handleUndoSweepRun, deferSnapshotsForTriageMotion]);
 
   const handleToggleAlwaysForSender = useCallback(
     (meta: MoveRuleToastMeta) => {
@@ -2154,8 +2235,7 @@ export function SplitInboxView({
       if (navigationTimer.current !== null) window.clearTimeout(navigationTimer.current);
       navigationTimer.current = window.setTimeout(() => {
         navigationTimer.current = null;
-        queuedSnapshot.current?.();
-        queuedSnapshot.current = null;
+        flushQueuedSnapshotIfIdle();
       }, 140);
       const hasBundleRows =
         isNotificationsCategory &&
@@ -2225,6 +2305,7 @@ export function SplitInboxView({
       listItems,
       focusedItemId,
       flushReaderBurst,
+      flushQueuedSnapshotIfIdle,
     ],
   );
 
@@ -2912,6 +2993,7 @@ export function SplitInboxView({
                 }
               : thread,
           ),
+          categories: allCategories,
         });
         setSelectedThreadIds((prev) => {
           const next = new Set(prev);
@@ -2932,7 +3014,7 @@ export function SplitInboxView({
         },
       });
     },
-    [],
+    [allCategories],
   );
 
   useInboxShortcuts({
@@ -3297,12 +3379,45 @@ export function SplitInboxView({
     if (fromLoaded) {
       return { ...fromLoaded, thread: readerThread };
     }
+    if (isHoldingForFastLoad && prevReadyReader?.fetched.thread.id === readerThread.id) {
+      return prevReadyReader.fetched;
+    }
     return synthesizeFetchedThread(readerThread);
   }, [
     readerThread,
     selectedFetchedThread,
     fetchedThreadsById,
     loadedFetchedMap,
+    isHoldingForFastLoad,
+    prevReadyReader,
+  ]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!selectedThread) {
+      lastReadyReaderRef.current = null;
+      return;
+    }
+    if (
+      !readerSettling &&
+      !isLoadingThread &&
+      isSelectedThreadResolved &&
+      activeFetchedThread &&
+      readerThread?.id === selectedThread.id
+    ) {
+      lastReadyReaderRef.current = {
+        folder: state.folder,
+        thread: readerThread,
+        fetched: activeFetchedThread,
+      };
+    }
+  }, [
+    selectedThread,
+    readerSettling,
+    isLoadingThread,
+    isSelectedThreadResolved,
+    activeFetchedThread,
+    readerThread,
+    state.folder,
   ]);
 
   const selectedThreadAccount = readerThread
@@ -4777,8 +4892,8 @@ export function SplitInboxView({
           onRetry={readerThread && api.getThread ? () => loadThreadDetails(readerThread, true) : undefined}
           isLoading={
             isLoadingThread ||
-            (!readerBurstSettling && Boolean(readerThread) && fetchingThreadId === readerThread?.id) ||
-            (!readerBurstSettling && Boolean(readerThread && api.getThread && !failedThreadIds[readerThread.id] && !selectedFetchedThread && !fetchedThreadsById?.[readerThread.id] && !loadedFetchedMap[readerThread.id]))
+            (!readerSettling && Boolean(readerThread) && fetchingThreadId === readerThread?.id) ||
+            (!readerSettling && Boolean(readerThread && api.getThread && !failedThreadIds[readerThread.id] && selectedFetchedThread?.thread.id !== readerThread.id && !fetchedThreadsById?.[readerThread.id] && !loadedFetchedMap[readerThread.id]))
           }
           leadingToolbar={
             layout.listHidden || (narrow && reading) ? (
@@ -4824,11 +4939,11 @@ export function SplitInboxView({
           onUseQuickReply={onUseQuickReply}
           summaryPrivacyBadge={draftPrivacyBadge}
           onActiveDarkEmailStateChange={handleActiveDarkEmailStateChange}
-          onArchive={(thread) => handleArchive(readerBurstSettling && selectedThread ? selectedThread : thread, "pointer")}
-          onSnooze={(thread) => handleOpenSnoozePicker([readerBurstSettling && selectedThread ? selectedThread : thread])}
-          onUnsnooze={(thread) => handleUnsnoozeTargets([readerBurstSettling && selectedThread ? selectedThread : thread])}
+          onArchive={(thread) => handleArchive(readerSettling && selectedThread ? selectedThread : thread, "pointer")}
+          onSnooze={(thread) => handleOpenSnoozePicker([readerSettling && selectedThread ? selectedThread : thread])}
+          onUnsnooze={(thread) => handleUnsnoozeTargets([readerSettling && selectedThread ? selectedThread : thread])}
           onUnsubscribe={onUnsubscribeThread ? handleThreadUnsubscribe : undefined}
-          onTrash={(thread) => handleTrash(readerBurstSettling && selectedThread ? selectedThread : thread, "pointer")}
+          onTrash={(thread) => handleTrash(readerSettling && selectedThread ? selectedThread : thread, "pointer")}
           onMarkSpam={handleMarkSpam}
           onUnmarkSpam={handleUnmarkSpam}
           onReply={handleReply}
@@ -4838,7 +4953,7 @@ export function SplitInboxView({
           onToggleStar={handleToggleStar}
           onToggleUnread={handleToggleUnread}
           onToggleNeedsReply={(thread) => {
-            const target = readerBurstSettling && selectedThread ? selectedThread : thread;
+            const target = readerSettling && selectedThread ? selectedThread : thread;
             handleBulkToggleNeedsReply(resolveOriginalThreads([target]), !isThreadNeedsReply(target));
           }}
           renderReplySlot={renderReplySlot}
