@@ -314,23 +314,23 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
     const gmailApi = makeGmailApi(OFFICIAL_CLIENT_STATUS);
     await mountWizard({ gmailApi, initialClientStatus: OFFICIAL_CLIENT_STATUS });
 
-    // Pick Google Workspace -> side-by-side choice screen
+    // Pick unified Google tile -> side-by-side choice screen (covers Gmail & Google Workspace)
     await act(async () => {
       document
-        .querySelector<HTMLButtonElement>('[data-provider-preset="google_workspace"]')!
+        .querySelector<HTMLButtonElement>('[data-provider-preset="gmail"]')!
         .click();
     });
-    expect(document.querySelector("h1")?.textContent).toContain("Connect Google Workspace");
+    expect(document.querySelector("h1")?.textContent).toContain("Connect Google");
     expect(document.querySelector('[data-testid="hearth-google-signin-btn"]')).not.toBeNull();
 
-    // Choose Use an app password -> opens #110 3-step guide for Google Workspace
+    // Choose Use an app password -> opens #110 3-step guide for Google
     await act(async () => {
       document
         .querySelector<HTMLButtonElement>('[data-testid="google-choice-app-password-btn"]')!
         .click();
     });
     expect(document.querySelector("h1")?.textContent).toContain(
-      "Get an app password for Google Workspace",
+      "Get an app password for Google",
     );
 
     // Back returns to Google choice screen
@@ -397,7 +397,7 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
         .querySelector<HTMLButtonElement>('[data-testid="google-signin-fallback-app-password"]')!
         .click();
     });
-    expect(document.querySelector("h1")?.textContent).toContain("Get an app password for Gmail");
+    expect(document.querySelector("h1")?.textContent).toContain("Get an app password for Google");
   });
 
   it("handles immediate startGmailLogin network error with app-password fallback", async () => {
@@ -435,7 +435,7 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
     });
 
     expect(document.querySelector('[data-testid="google-signin-choice"]')).toBeNull();
-    expect(document.querySelector("h1")?.textContent).toContain("Get an app password for Gmail");
+    expect(document.querySelector("h1")?.textContent).toContain("Get an app password for Google");
     expect(document.body.textContent).not.toContain("Sign in with Google");
   });
 });
@@ -530,7 +530,7 @@ describe("Settings AccountsConnectionsSettings: official Hearth 'Sign in with Go
       switchToAppPwBtn.click();
     });
     expect(document.querySelector('[data-testid="settings-add-imap-panel"]')).not.toBeNull();
-    expect(document.body.textContent).toContain("Get an app password for Gmail");
+    expect(document.body.textContent).toContain("Get an app password for Google");
   });
 
   it("hides 'Sign in with Google' when hearth_oauth_available is false", async () => {

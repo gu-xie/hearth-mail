@@ -15,7 +15,7 @@ import {
 } from "../../contracts";
 import { browserFallbackDraftSyncApi } from "../../demoFallback";
 import { clearAccountLocalDrafts } from "../compose/localDraftStore";
-import { Icon } from "../shared/Icon";
+import { Icon, ProviderLogo } from "../shared/Icon";
 import {
   deviceNoun,
   secretStoreName,
@@ -30,7 +30,7 @@ import {
   GoogleSignInButton,
   GoogleSignInDisclosure,
   GoogleWorkspaceAuthFallback,
-  IMAP_PROVIDER_PRESETS,
+  PROVIDER_PICKER_PRESETS,
   ImapAccountForm,
   accountHealthById,
   classifyGoogleSignInError,
@@ -614,7 +614,7 @@ export function AccountsConnectionsSettings({
                   </span>
                 </div>
                 <div className="hearth-provider-grid" role="group" aria-label="Mail providers">
-                  {IMAP_PROVIDER_PRESETS.map((provider) => (
+                  {PROVIDER_PICKER_PRESETS.map((provider) => (
                     <button
                       key={provider.preset}
                       type="button"
@@ -629,7 +629,7 @@ export function AccountsConnectionsSettings({
                     >
                       <span className="hearth-provider-tile-head">
                         <span className="hearth-provider-tile-badge" aria-hidden="true">
-                          {provider.shortBadge}
+                          <ProviderLogo preset={provider.preset} />
                         </span>
                         <Icon name="forward" size={14} />
                       </span>

@@ -22,7 +22,9 @@
   :root[data-platform="windows"][data-theme="dark"],
   :root[data-platform="windows"][data-theme="light"],
   [data-platform="windows"] [data-theme="dark"],
-  [data-platform="windows"] [data-theme="light"] {
+  [data-platform="windows"] [data-theme="light"],
+  :root[data-accent-custom="true"] [data-theme="dark"],
+  :root[data-accent-custom="true"] [data-theme="light"] {
     /* Opaque surfaces — replace translucent glass & backdrop gradients */
     --bg-canvas: Canvas;
     --bg-canvas-backdrop: Canvas;
@@ -1533,7 +1535,9 @@
     scrollbar-color: CanvasText Canvas;
   }
 
-  ::-webkit-scrollbar {
+  ::-webkit-scrollbar,
+  .thread-list::-webkit-scrollbar {
+    display: block;
     width: 10px;
     height: 10px;
   }
@@ -1963,8 +1967,10 @@
 
   :root .cal-peek-rail {
     background: Canvas !important;
-    border-left: 1px solid CanvasText !important;
+    border: 1px solid CanvasText !important;
     box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 
   :root .cal-rsvp-btn.is-accepted,

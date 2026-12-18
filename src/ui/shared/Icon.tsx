@@ -473,3 +473,62 @@ export function GoogleGLogo() {
     </svg>
   );
 }
+
+/**
+ * Inline SVG provider icons (zero external requests) for mail provider tiles
+ * in onboarding and Settings → Accounts & Connections.
+ */
+export function ProviderLogo({ preset }: { preset: string }) {
+  switch (preset) {
+    case "gmail":
+    case "google_workspace":
+      return <GoogleGLogo />;
+    case "icloud":
+      return (
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <path
+            fill="#38A1F3"
+            d="M17.5 19H7a4.5 4.5 0 0 1-.82-8.92A5.75 5.75 0 0 1 17.3 8.35 4.25 4.25 0 0 1 17.5 19z"
+          />
+        </svg>
+      );
+    case "fastmail":
+      return (
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#3B66F5" />
+          <path
+            fill="#FFFFFF"
+            d="M7.5 7h9v2.6h-6.1v2.2h5.2v2.4h-5.2V17H7.5V7z"
+          />
+        </svg>
+      );
+    case "yahoo":
+      return (
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#720E9E" />
+          <path
+            fill="#FFFFFF"
+            d="M6.4 7.5h2.6l2.1 4.4 2.1-4.4h2.5l-3.4 6.7V17H9.9v-2.8L6.4 7.5zm10.2 5.4h2l-.3-5.4h-1.4l-.3 5.4zm1 3.9a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4z"
+          />
+        </svg>
+      );
+    default:
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          width="18"
+          height="18"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <rect x="3" y="5" width="18" height="14" rx="2.5" />
+          <path d="m3.5 7 8.5 6 8.5-6" />
+        </svg>
+      );
+  }
+}

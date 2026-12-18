@@ -1,10 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Calendar, CalendarEvent } from "../../contracts";
 import { Icon } from "../shared/Icon";
-import {
-  startWindowDragOnMouseDown,
-  toggleWindowMaximizeOnDoubleClick,
-} from "../shared/windowDrag";
 import {
   addDays,
   calendarColorClass,
@@ -104,26 +100,38 @@ export function CalendarPeekRail({
       peekDay,
     );
 
+  const railRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (railRef.current?.contains(target)) return;
+      if (target.closest('[data-testid="reader-calendar-peek-btn"]')) return;
+      onClose();
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose]);
+
   return (
     <aside
+      ref={railRef}
       className="cal-peek-rail"
       aria-label="Calendar Peek"
       data-testid="calendar-peek-rail"
     >
-      <div
-        className="cal-peek-win-caption-bar"
-        data-tauri-drag-region
-        onMouseDown={startWindowDragOnMouseDown}
-        onDoubleClick={toggleWindowMaximizeOnDoubleClick}
-      >
-        <span className="cal-peek-win-label">Calendar</span>
-      </div>
-      <header
-        className="cal-peek-topbar"
-        data-tauri-drag-region
-        onMouseDown={startWindowDragOnMouseDown}
-        onDoubleClick={toggleWindowMaximizeOnDoubleClick}
-      >
+      <header className="cal-peek-topbar">
         <div className="cal-topbar-group">
           <button
             type="button"

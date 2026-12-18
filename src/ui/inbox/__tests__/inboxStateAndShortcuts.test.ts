@@ -418,10 +418,12 @@ describe("useInboxShortcuts resolver", () => {
       type: "switch_category",
       categoryId: "cat-spam",
     });
-    expect(resolveInboxShortcut({ key: "0" }, ctx)).toEqual({
+    expect(resolveInboxShortcut({ key: "`", code: "Backquote" }, ctx)).toEqual({
       type: "switch_category",
       categoryId: "all",
     });
+    expect(resolveInboxShortcut({ key: "0" }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "~", code: "Backquote", shiftKey: true }, ctx)).toBeNull();
 
     // When Forums is omitted (hidden because empty), 1-5 have no gap (5 opens Needs Reply) and 6 is a no-op
     const withoutForums = {
@@ -608,11 +610,12 @@ describe("useInboxShortcuts resolver", () => {
     }
   });
 
-  it("supports Superhuman-style Ctrl+0 and Ctrl+1..Ctrl+9 account switching", () => {
-    expect(resolveInboxShortcut({ key: "0", ctrlKey: true }, ctx)).toEqual({
+  it("supports Ctrl+` and Ctrl+1..Ctrl+9 account switching", () => {
+    expect(resolveInboxShortcut({ key: "`", code: "Backquote", ctrlKey: true }, ctx)).toEqual({
       type: "switch_account",
       accountId: "all",
     });
+    expect(resolveInboxShortcut({ key: "0", ctrlKey: true }, ctx)).toBeNull();
     expect(resolveInboxShortcut({ key: "1", ctrlKey: true }, ctx)).toEqual({
       type: "switch_account",
       accountId: "acc-personal",

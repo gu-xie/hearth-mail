@@ -1069,18 +1069,29 @@ export function applyAppearanceToDocument(
     theme,
     appearance.custom_accent_hue,
   );
+  setOrRemoveAttr(root, "data-accent-custom", accent ? "true" : null);
   if (accent) {
     setOrRemoveProp(style, "--accent", accent.accent);
     setOrRemoveProp(style, "--accent-hover", accent.accentHover);
     setOrRemoveProp(style, "--accent-text", accent.accentText);
     setOrRemoveProp(style, "--accent-soft", accent.accentSoft);
     setOrRemoveProp(style, "--text-on-accent", accent.textOnAccent);
+    setOrRemoveProp(style, "--atmo-accent", accent.accent);
+    setOrRemoveProp(style, "--atmo-accent-hover", accent.accentHover);
+    setOrRemoveProp(style, "--atmo-accent-text", accent.accentText);
+    setOrRemoveProp(style, "--atmo-accent-soft", accent.accentSoft);
+    setOrRemoveProp(style, "--atmo-text-on-accent", accent.textOnAccent);
   } else {
     setOrRemoveProp(style, "--accent", null);
     setOrRemoveProp(style, "--accent-hover", null);
     setOrRemoveProp(style, "--accent-text", null);
     setOrRemoveProp(style, "--accent-soft", null);
     setOrRemoveProp(style, "--text-on-accent", null);
+    setOrRemoveProp(style, "--atmo-accent", null);
+    setOrRemoveProp(style, "--atmo-accent-hover", null);
+    setOrRemoveProp(style, "--atmo-accent-text", null);
+    setOrRemoveProp(style, "--atmo-accent-soft", null);
+    setOrRemoveProp(style, "--atmo-text-on-accent", null);
   }
 
   // Email paper overrides
