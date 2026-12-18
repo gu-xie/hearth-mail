@@ -384,6 +384,10 @@ impl GmailProvider {
         let client = self.require_official_oauth_client()?;
         let scopes: Vec<String> = HEARTH_GMAIL_SCOPES
             .iter()
+            .filter(|s| {
+                self.config.google_calendar_oauth_enabled
+                    || !GOOGLE_CALENDAR_SCOPES.contains(s)
+            })
             .map(|s| (*s).to_string())
             .collect();
         oauth::start_oauth_flow_with_hint(
@@ -758,40 +762,46 @@ impl GmailProvider {
         Ok(tokens)
     }
 
-    /// Returns `true` when `account_id` has an isolated official Google Calendar token with both
-    /// required scopes. Legacy BYO tokens return `false`.
-    pub fn has_calendar_authorization(&self, account_id: &str) -> bool {
-        let key = calendar_token_secret_key(account_id);
-        oauth::load_tokens_at_key(self.secrets.as_ref(), &key)
-            .map(|t| t.is_official() && token_has_calendar_scopes(&t))
-            .unwrap_or(false)
+    fn resolve_calendar_token_key(&self, account_id: &str) -> Option<(String, OAuthTokens)> {
+        let main_key = token_secret_key(account_id);
+        let main = oauth::load_tokens_at_key(self.secrets.as_ref(), &main_key)
+            .ok()
+            .filter(|t| t.is_official() && token_has_calendar_scopes(t))
+            .map(|tokens| (main_key, tokens));
+        if main.is_some() {
+            return main;
+        }
+        let dedicated_key = calendar_token_secret_key(account_id);
+        oauth::load_tokens_at_key(self.secrets.as_ref(), &dedicated_key)
+            .ok()
+            .filter(|t| t.is_official() && token_has_calendar_scopes(t))
+            .map(|tokens| (dedicated_key, tokens))
     }
 
-    /// Deletes only the isolated Google Calendar token bundle for `account_id`, leaving Gmail
-    /// mail and Contacts tokens completely untouched.
+    /// Returns `true` when `account_id` has an official Google OAuth token (either the main
+    /// sign-in token or a legacy isolated calendar token) with both required Calendar scopes.
+    /// Legacy BYO tokens return `false`.
+    pub fn has_calendar_authorization(&self, account_id: &str) -> bool {
+        self.resolve_calendar_token_key(account_id).is_some()
+    }
+
+    /// Deletes the isolated Google Calendar token bundle for `account_id`, leaving Gmail
+    /// mail and Contacts tokens untouched.
     pub fn delete_calendar_tokens(&self, account_id: &str) -> Result<()> {
         self.secrets
             .delete_secret(&calendar_token_secret_key(account_id))
     }
 
     /// Returns a fresh OAuth access token for Google Calendar for `account_id`, refreshing the
-    /// isolated official token bundle if expired or expiring within 60 seconds. Refuses legacy BYO
+    /// official token bundle if expired or expiring within 60 seconds. Refuses legacy BYO
     /// tokens without making any network request.
     pub async fn get_valid_calendar_access_token(&self, account_id: &str) -> Result<String> {
-        let key = calendar_token_secret_key(account_id);
-        let tokens = oauth::load_tokens_at_key(self.secrets.as_ref(), &key)?;
-        if tokens.is_legacy_byo() {
-            return Err(HearthError::AuthDeadToken {
-                provider: "google_calendar".to_string(),
-                reason: LEGACY_BYO_RECONNECT_MESSAGE.to_string(),
-            });
-        }
-        if !token_has_calendar_scopes(&tokens) {
+        let Some((key, tokens)) = self.resolve_calendar_token_key(account_id) else {
             return Err(HearthError::AuthDeadToken {
                 provider: "google_calendar".to_string(),
                 reason: "Google Calendar permission missing; reconnect required".to_string(),
             });
-        }
+        };
         let needs_refresh = tokens
             .expires_at
             .map(|exp| exp <= Utc::now() + ChronoDuration::seconds(60))

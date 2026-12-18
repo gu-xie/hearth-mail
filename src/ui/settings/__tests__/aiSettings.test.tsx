@@ -125,8 +125,8 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
       container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
     );
     expect(tabs.map((t) => t.querySelector("span")?.textContent)).toEqual([
-      "Classifier",
-      "General Intelligence",
+      "Sorter",
+      "Drafting",
     ]);
 
     const classifierTab = tabs[0];

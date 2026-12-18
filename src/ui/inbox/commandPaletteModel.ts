@@ -616,7 +616,7 @@ export function buildCommandPaletteItems(
           },
           {
             id: "settings-ai-classifier",
-            label: "Settings: AI Classifier & Test Area",
+            label: "Settings: AI Sorter & Test Area",
             group: "App" as const,
             keywords:
               "ai classifier sorting categories rules fallback test area compare",
@@ -624,9 +624,9 @@ export function buildCommandPaletteItems(
           },
           {
             id: "settings-ai-drafting",
-            label: "Settings: AI Drafting & General Intelligence",
+            label: "Settings: AI Drafting",
             group: "App" as const,
-            keywords: "ai drafting ghost replies summary rewrite fallback",
+            keywords: "ai drafting general intelligence ghost replies summary rewrite fallback",
             run: () => opts.onOpenSettingsTab?.("drafting"),
           },
           {

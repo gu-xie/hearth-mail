@@ -86,7 +86,7 @@ export function getSettingsSearchItems(
     {
       id: "calendar-google",
       title: "Google Calendar sync (two-way)",
-      description: `Connect Google Calendar via optional Google OAuth with tokens isolated in ${p.store}.`,
+      description: `Optional two-way Google Calendar sync included in Sign in with Google, with tokens stored in ${p.store}.`,
       tab: "calendar",
       sectionLabel: "Calendar",
       keywords: "google calendar sync oauth two-way meet events rsvp gmail",
@@ -205,7 +205,7 @@ export function getSettingsSearchItems(
         "Choose your sorting model, request timeout, and confidence threshold.",
       tab: "ai",
       aiSubtab: "classifier",
-      sectionLabel: "AI · Classifier",
+      sectionLabel: "AI · Sorter",
       keywords: "triage sorting active model timeout min confidence threshold",
     },
     {
@@ -215,7 +215,7 @@ export function getSettingsSearchItems(
         "Run classification on uncategorized messages or re-classify the inbox.",
       tab: "ai",
       aiSubtab: "classifier",
-      sectionLabel: "AI · Classifier",
+      sectionLabel: "AI · Sorter",
       keywords: "backfill reclassify batch inbox sorting",
     },
     {
@@ -224,7 +224,7 @@ export function getSettingsSearchItems(
       description: "Inspect read-only category sources without Gmail write-back.",
       tab: "ai",
       aiSubtab: "classifier",
-      sectionLabel: "AI · Classifier",
+      sectionLabel: "AI · Sorter",
       keywords: "gmail tabs local read-only sources",
     },
     {
@@ -233,7 +233,7 @@ export function getSettingsSearchItems(
       description: "Manage sender overrides created when moving threads between tabs.",
       tab: "ai",
       aiSubtab: "classifier",
-      sectionLabel: "AI · Classifier",
+      sectionLabel: "AI · Sorter",
       keywords: "sender override rules delete move category",
     },
     {
@@ -243,7 +243,7 @@ export function getSettingsSearchItems(
         "Review Primary, Transactions, Promotions, Updates, and sub-labels.",
       tab: "ai",
       aiSubtab: "classifier",
-      sectionLabel: "AI · Classifier",
+      sectionLabel: "AI · Sorter",
       keywords: "primary transactions updates receipts shipping newsletters forums",
     },
     {
@@ -252,7 +252,7 @@ export function getSettingsSearchItems(
       description: `Add, test, duplicate, or store ${p.storeShort} API keys for sorting profiles.`,
       tab: "ai",
       aiSubtab: "classifier",
-      sectionLabel: "AI · Classifier",
+      sectionLabel: "AI · Sorter",
       keywords: `profiles jev clef ollama api key ${p.storeShort.toLowerCase()} test connection`,
     },
     {
@@ -261,7 +261,7 @@ export function getSettingsSearchItems(
       description: "Reorder backup classifiers when the primary model is unavailable.",
       tab: "ai",
       aiSubtab: "classifier",
-      sectionLabel: "AI · Classifier",
+      sectionLabel: "AI · Sorter",
       keywords: "fallback order chain backup priority",
     },
     {
@@ -271,7 +271,7 @@ export function getSettingsSearchItems(
         "Test built-in samples or pasted text against one or two profiles side by side.",
       tab: "ai",
       aiSubtab: "classifier",
-      sectionLabel: "AI · Classifier",
+      sectionLabel: "AI · Sorter",
       keywords: "test lab benchmark sample compare side-by-side latency",
     },
     {
@@ -281,7 +281,7 @@ export function getSettingsSearchItems(
         "Run a secondary classifier quietly alongside your primary profile.",
       tab: "ai",
       aiSubtab: "classifier",
-      sectionLabel: "AI · Classifier",
+      sectionLabel: "AI · Sorter",
       keywords: "shadow compare primary secondary benchmark",
     },
 
@@ -292,7 +292,7 @@ export function getSettingsSearchItems(
       description: "Choose the model used for replies, summaries, and rewrites.",
       tab: "ai",
       aiSubtab: "general",
-      sectionLabel: "AI · General Intelligence",
+      sectionLabel: "AI · Drafting",
       keywords: "drafting model summary rewrite slash timeout manual send",
     },
     {
@@ -302,7 +302,7 @@ export function getSettingsSearchItems(
         "Show inline continuation suggestions and automatic reply drafts (local/LAN only).",
       tab: "ai",
       aiSubtab: "general",
-      sectionLabel: "AI · General Intelligence",
+      sectionLabel: "AI · Drafting",
       keywords: "ghost text autocomplete tab dismiss auto draft reply",
     },
     {
@@ -311,7 +311,7 @@ export function getSettingsSearchItems(
       description: `Manage OpenAI-compatible endpoints and ${p.storeShort} API keys.`,
       tab: "ai",
       aiSubtab: "general",
-      sectionLabel: "AI · General Intelligence",
+      sectionLabel: "AI · Drafting",
       keywords: `draft profiles openai endpoint ${p.storeShort.toLowerCase()} test connection`,
     },
     {
@@ -320,7 +320,7 @@ export function getSettingsSearchItems(
       description: "Set backup models if your active drafting model is unreachable.",
       tab: "ai",
       aiSubtab: "general",
-      sectionLabel: "AI · General Intelligence",
+      sectionLabel: "AI · Drafting",
       keywords: "drafting fallback order backup chain",
     },
 

@@ -47,7 +47,7 @@ pub fn sent_backfill_metadata_key(account_id: &str) -> String {
 }
 
 /// Highest SQLite migration version supported by this build of `hearth-core`.
-pub const LATEST_MIGRATION_VERSION: i64 = 20;
+pub const LATEST_MIGRATION_VERSION: i64 = 21;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -446,6 +446,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 20,
         name: "0020_remove_orphaned_calendars",
         sql: include_str!("../migrations/0020_remove_orphaned_calendars.sql"),
+    },
+    Migration {
+        version: 21,
+        name: "0021_remove_orphaned_account_data",
+        sql: include_str!("../migrations/0021_remove_orphaned_account_data.sql"),
     },
 ];
 
@@ -4162,7 +4167,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open in-memory db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
         assert!(!db.needs_v4_reclassify().unwrap());
         assert!(!db.needs_v6_reclassify().unwrap());
@@ -4208,7 +4213,7 @@ mod tests {
         db.run_migrations().expect("re-run migrations idempotently");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
 
         let categories = db.list_categories().unwrap();
@@ -4663,7 +4668,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
         assert!(db.needs_v4_reclassify().unwrap());
         assert!(db.needs_v6_reclassify().unwrap());
@@ -4971,7 +4976,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
 
         // Existing Gmail OAuth account and child rows survive intact.
@@ -5241,7 +5246,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v5 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
         assert!(db.needs_v6_reclassify().unwrap());
 
@@ -5733,7 +5738,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open fresh db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
 
         let allowlist_count: i64 = db
@@ -5872,7 +5877,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v7 -> v8 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
 
         // 1. Zero allowlist rows remain (seeded + user-added all deleted).
@@ -5942,7 +5947,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent run_migrations on reopen");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
         assert_eq!(reopened.list_sender_rules(None, None).unwrap(), rules);
         assert_eq!(read_nr(&reopened, "thr-allow-1"), (false, None));
@@ -6297,7 +6302,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v9 -> v10 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
         assert!(db.table_names().unwrap().contains(&"send_queue".to_string()));
 
@@ -6362,7 +6367,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent migrations");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -6632,7 +6637,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v11 -> v12 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
 
         let row = crate::send_queue::get_queued_send(&db, "sq-v11")
@@ -6770,7 +6775,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v12 -> v13 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
         assert!(!crate::draft_sync::is_draft_sync_disclosure_shown(&db).unwrap());
 
@@ -7053,7 +7058,7 @@ mod tests {
         let db = Database::open_file(&db_path).unwrap();
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
 
         // Backfilled sort_seconds matches 2026-06-01T10:00:00Z (1780308000).
@@ -7140,7 +7145,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v14 -> v15 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
         );
         assert!(db.list_spaces().unwrap().is_empty());
         assert_eq!(db.get_active_space_id().unwrap(), None);

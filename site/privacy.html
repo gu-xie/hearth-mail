@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy Policy — Hearth Mail</title>
-  <meta name="description" content="Privacy Policy for Hearth Mail, explaining how Hearth Mail accesses, uses, stores, shares, and deletes Google user data.">
+  <meta name="description" content="Privacy Policy for Hearth Mail, explaining how Hearth Mail accesses, uses, stores, shares, and deletes your email, contacts, and calendar data.">
   <meta name="color-scheme" content="dark light">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
   <link rel="apple-touch-icon" href="/assets/hearth-icon.png">
@@ -37,12 +37,11 @@
 
       <p>
         Hearth Mail is a local-first, open-source macOS and Windows email client. It connects
-        directly from your computer to Google's APIs (and to any IMAP/SMTP mail providers you
-        configure, such as iCloud, Fastmail, Yahoo, or custom servers) so you can read, organize,
-        search, and send email locally.
-        <strong>Hearth operates no servers that receive, proxy, store, or process your email,
-        contacts, passwords, or OAuth tokens, and hosts no AI classifier.</strong> We do not
-        collect telemetry, run analytics, show ads, or sell user data.
+        directly from your computer to your mail, contacts, and calendar providers—such as Google
+        or IMAP/SMTP and CalDAV servers you configure—so you can read, organize, search, and send
+        locally. <strong>Hearth operates no backend servers that receive, proxy, store, or process
+        your data, and hosts no AI service.</strong> We do not collect telemetry, run analytics,
+        show ads, or sell or rent user data.
       </p>
 
       <div class="callout callout-limited-use" id="google-limited-use">
@@ -56,284 +55,209 @@
         <ul>
           <li><a href="#google-data">Google user data accessed</a></li>
           <li><a href="#how-used">How data is used</a></li>
-          <li><a href="#storage">Where data is stored</a></li>
-          <li><a href="#ai-providers">AI providers &amp; what they receive</a></li>
+          <li><a href="#storage">Storage &amp; security</a></li>
+          <li><a href="#ai-providers">AI features &amp; providers</a></li>
           <li><a href="#human-access-ai">Human access and AI</a></li>
-          <li><a href="#sharing">Data sharing &amp; no-selling commitment</a></li>
-          <li><a href="#other-connections">Other outbound connections</a></li>
+          <li><a href="#sharing">External connections &amp; sharing</a></li>
           <li><a href="#deletion">Retention, revocation &amp; deletion</a></li>
+          <li><a href="#rights">Your rights &amp; children's privacy</a></li>
           <li><a href="#website">This website (hearthmail.app)</a></li>
-          <li><a href="#contact">Contact</a></li>
+          <li><a href="#contact">Changes &amp; contact</a></li>
         </ul>
       </nav>
 
       <h2 id="google-data">1. Google user data accessed</h2>
       <p>
-        Hearth Mail connects directly to Google using its official Google OAuth application. You do
-        not need to create a Google Cloud project or provide Google OAuth credentials.
-        Authentication occurs through Google's authorization interface.
+        Hearth Mail connects directly to Google through its official Google OAuth desktop
+        application—no Google Cloud project or custom credentials are required. Authentication takes
+        place directly on Google's consent screen.
       </p>
       <p>
-        When you sign in with Google, Hearth Mail requests the following Google API scopes (one
-        required for Gmail, and two optional for Google Contacts):
+        When you sign in with Google, Hearth Mail requests the following five Google API scopes in a
+        single authorization flow (one required for Gmail, two optional for Google Contacts, and two
+        optional for Google Calendar):
       </p>
       <ul>
         <li>
           <code>https://www.googleapis.com/auth/gmail.modify</code> <strong>(required)</strong>:
-          <code>gmail.modify</code> allows Hearth Mail to synchronize and display your messages and
-          attachments, organize conversations, manage drafts, and send messages you explicitly send
-          or schedule. Hearth Mail does not permanently delete received or sent Gmail messages.
-          Discarding a synchronized draft deletes that draft from Gmail.
+          Synchronizes and displays your messages and attachments, organizes conversations, manages
+          drafts, and sends messages you explicitly send or schedule. Hearth Mail does not
+          permanently delete received or sent Gmail messages; discarding a synchronized draft
+          deletes that draft from Gmail.
         </li>
         <li>
-          <code>https://www.googleapis.com/auth/contacts.readonly</code> <strong>(optional)</strong>
-          and saved contacts, paired with <code>contacts.other.readonly</code> below.
+          <code>https://www.googleapis.com/auth/contacts.readonly</code> <strong>(optional)</strong>:
+          Reads names and email addresses from your saved Google Contacts for compose autocomplete,
+          and may read your own account email addresses when reconnecting permissions to verify the
+          selected account. Hearth Mail never creates, modifies, or deletes your Google contacts.
         </li>
         <li>
           <code>https://www.googleapis.com/auth/contacts.other.readonly</code> <strong>(optional)</strong>:
-          <code>contacts.readonly</code> and <code>contacts.other.readonly</code> are optional
-          permissions used to suggest saved contacts and previously contacted recipients when
-          composing email. Hearth Mail requests names and email addresses from these collections.
-          When reconnecting Google permissions, Hearth Mail may also read your own account email
-          addresses to verify the selected account. Hearth Mail does not create, modify or delete
-          your Google contacts. Disabling Google Contacts removes imported contact records from the
-          local database.
+          Reads names and email addresses from your previously contacted recipients ("Other
+          contacts") for compose autocomplete. Disabling Google Contacts removes imported contact
+          records from the local database.
         </li>
-      </ul>
-      <p>
-        You can decline either or both Google Contacts permissions on Google's consent screen and
-        still use Gmail in Hearth Mail.
-      </p>
-      <p>
-        If you separately choose <strong>Connect Google Calendar</strong> in Settings &rarr;
-        Calendar, Hearth Mail runs a separate, optional Google OAuth authorization for:
-      </p>
-      <ul>
         <li>
           <code>https://www.googleapis.com/auth/calendar.calendarlist.readonly</code> <strong>(optional)</strong>:
-          <code>calendar.calendarlist.readonly</code> allows Hearth Mail to discover your
-          subscribed calendars, names, colors and access roles.
+          Discovers your subscribed calendars, names, colors, and access roles.
         </li>
         <li>
           <code>https://www.googleapis.com/auth/calendar.events</code> <strong>(optional)</strong>:
-          <code>calendar.events</code> allows Hearth Mail to synchronize, create, edit, respond to
-          and delete events on calendars you own or have permission to edit. Google Calendar is
-          optional. Hearth Mail sends edits with <code>sendUpdates=none</code> so it never emails
-          attendees automatically, stores calendar tokens separately from Gmail mail tokens in your
-          operating system credential store, and never uploads Private Event Notes.
+          Synchronizes, creates, edits, responds to, and deletes events on calendars you own or have
+          permission to edit. Edits are sent with <code>sendUpdates=none</code> so Hearth Mail never
+          emails attendees automatically, and Private Event Notes are never uploaded.
         </li>
       </ul>
+      <p>
+        You may uncheck any optional Google Contacts or Google Calendar permissions on Google's
+        consent screen and still use Gmail. If you decline Google Calendar during sign-in or turn it
+        off later, you can enable it anytime in <strong>Settings &rarr; Calendar</strong>.
+      </p>
 
-      <h2 id="how-used">2. How Hearth Mail uses Google user data</h2>
-      <p>Hearth Mail uses the Google user data it accesses solely to provide email client features on your computer:</p>
+      <h2 id="how-used">2. How Hearth Mail uses your data</h2>
+      <p>Hearth Mail uses the data it accesses solely to provide email, contacts, and calendar features on your computer:</p>
       <ul>
-        <li>Displaying your inbox, threads, messages, labels, and attachments.</li>
-        <li>Indexing your synced mail locally on your computer for fast offline search.</li>
-        <li>Reading Gmail's category labels (Primary, Social, Promotions, Updates, and Forums) into your local database to display split-inbox tabs. Hearth Mail never writes category changes back to Gmail.</li>
-        <li>Syncing your triage actions (archive, trash, spam, star, read/unread) and outgoing emails you explicitly send or schedule (Send Later) back to Gmail.</li>
-        <li>After you acknowledge a one-time disclosure, Hearth Mail syncs drafts for your Gmail accounts&mdash;including attachments and inline images (up to 25&nbsp;MiB encoded total and 50 items)&mdash;with that account's Gmail Drafts folder by default, and reads drafts saved there by your other mail apps; you can turn this off per account in <strong>Settings &rarr; Accounts &amp; Connections</strong>. Scheduled messages, pending AI replies, and IMAP drafts always stay local on your computer.</li>
-        <li>Sorting Updates threads into sub-labels (Receipts, Shipping, Security, and Notifications), detecting threads that need a reply (Needs Reply), and assisting with review-only reply drafts locally on your computer by default, using the AI configuration you control (detailed below).</li>
-        <li>Optionally providing recipient autocomplete when you enable Google Contacts.</li>
+        <li><strong>Mail &amp; search:</strong> Displaying threads, messages, labels, and attachments, and maintaining a local full-text search index for fast offline search.</li>
+        <li><strong>Categories &amp; triage:</strong> Reading Gmail's category labels (Primary, Social, Promotions, Updates, and Forums) to display split-inbox tabs, without writing category changes back to Gmail, and syncing actions you take (archive, trash, spam, star, read/unread) back to your provider.</li>
+        <li><strong>Sending &amp; drafts:</strong> Delivering messages you explicitly send or schedule (Send Later). After a one-time disclosure, Gmail drafts (including attachments and inline images up to 25&nbsp;MiB total / 50 items) sync with Gmail Drafts by default; you can turn this off per account in <strong>Settings &rarr; Accounts &amp; Connections</strong>. Scheduled messages, pending AI replies, and IMAP drafts remain local.</li>
+        <li><strong>Optional contacts &amp; calendar:</strong> Suggesting recipients when Google Contacts is enabled, and displaying and syncing calendars and events when Google Calendar or CalDAV is connected.</li>
+        <li><strong>Optional AI features:</strong> Sorting Updates threads into sub-labels, detecting threads that need a reply, and—when you invoke them—assisting with thread summaries or review-only reply drafts using the AI configuration you control (see Section&nbsp;4).</li>
       </ul>
       <p>
         Hearth Mail does not use Google user data for advertising, marketing, profiling, or data
-        brokering, and Hearth does not use Google Workspace API data to develop, improve, or train
-        generalized AI or machine learning models.
+        brokering, and does not use Google Workspace API data to develop, improve, or train
+        generalized AI or machine-learning models.
       </p>
 
-      <h2 id="storage">3. Where data is stored</h2>
+      <h2 id="storage">3. Storage and security</h2>
+      <p>
+        Because Hearth operates no backend servers, your data resides solely on your computer and
+        with the providers you connect. Remote connections use encrypted transport (TLS), and Gmail
+        and AI HTTP clients never follow redirects.
+      </p>
       <ul>
         <li>
-          <strong>Local SQLite database (encrypted with SQLCipher):</strong> Synced account
-          metadata, threads, messages, Gmail category labels, local Updates sub-label and Needs
-          Reply assignments, local drafts, draft attachments and inline images (with EXIF metadata
-          stripped from images), scheduled sends, pending offline triage operations, imported
-          contacts, and the local outbound network audit log are stored on your computer in
+          <strong>Encrypted local database:</strong> Account metadata, synced threads, messages,
+          the local search index, labels, local drafts (including attachments and inline images,
+          with EXIF metadata stripped from images), scheduled sends, queued offline operations,
+          imported contacts, synced calendars and events, Private Event Notes, sweep history, and
+          the local outbound network log are stored in <code>hearth.db</code> inside
           <code>~/Library/Application Support/Hearth Mail/</code> on macOS, or
-          <code>%LOCALAPPDATA%\Hearth Mail\</code> on Windows (in <code>hearth.db</code>; pop-out
-          window layout state on Windows is also stored locally there).
+          <code>%LOCALAPPDATA%\Hearth Mail\</code> on Windows.
           Mail stored on your device is encrypted with a key kept in your system's secure credential store.
-          Specifically, <code>hearth.db</code> is encrypted at rest using SQLCipher (AES-256) with
-          a randomly generated 256-bit key, and draft attachments and inline images are stored
-          inside the encrypted database rather than as plaintext temporary files. Encryption at
-          rest protects against copying the data folder or backups, though it cannot protect
-          against malware running as your signed-in OS user. Category changes stay local and are
-          never written back to Gmail.
+          Specifically, <code>hearth.db</code> uses SQLCipher (AES-256) with a randomly generated
+          256-bit key. Encryption at rest protects against copied data folders or backups, though it
+          cannot protect against malware running under your signed-in OS account.
         </li>
         <li>
-          <strong>macOS Keychain, or Windows Credential Manager on Windows:</strong> Google OAuth
-          access and refresh tokens, IMAP/SMTP and CalDAV app passwords, any optional AI provider
-          API keys, and the 256-bit key that encrypts the local mail database (<code>hearth.db.encryption_key</code>) are stored exclusively in
-          macOS Keychain, or Windows Credential Manager on Windows, under service name
-          <code>com.hearthmail.app</code>. Secrets are never stored in SQLite,
-          <code>config.toml</code>, logs, or OS task files.
+          <strong>OS credential store:</strong> Google OAuth access and refresh tokens, IMAP/SMTP
+          and CalDAV app passwords, optional AI API keys, and the database encryption key are stored
+          exclusively in macOS Keychain, or Windows Credential Manager on Windows (referred to below
+          as your <em>OS credential store</em>), under service name <code>com.hearthmail.app</code>.
+          Secrets are never written to SQLite, <code>config.toml</code>, or logs.
         </li>
         <li>
-          <strong>Local configuration file:</strong> Non-secret preferences (layout, dark-mode email
-          settings and per-sender display choices, sending delay and background helper preference,
-          privacy toggles, AI profile URLs and credential store item references) are stored in
+          <strong>Preferences &amp; local assets:</strong> Non-secret preferences (layout, dark-mode
+          email settings, sending delay, privacy toggles, AI profile URLs, and credential references)
+          live in
           <code>~/Library/Application Support/Hearth Mail/config.toml</code> on macOS, or
-          <code>%APPDATA%\Hearth Mail\config.toml</code> on Windows (small settings stay in
-          Roaming AppData).
+          <code>%APPDATA%\Hearth Mail\config.toml</code> on Windows.
+          Any custom Atmosphere background photo you import is resized with EXIF metadata stripped
+          and stored strictly on your device.
         </li>
         <li>
-          <strong>Temporary attachment previews:</strong> When you preview an attachment inline
-          (images, PDFs, or text), Hearth Mail keeps the preview in memory only and never writes it
-          to disk. When a preview opens in your system's native viewer (such as macOS Quick Look,
-          or the default viewer on Windows), Hearth Mail writes a private ephemeral copy to your
-          computer's temporary directory (<code>hearth-mail-previews</code>), and these files are
-          deleted when Hearth Mail quits (and cleaned up on next launch).
+          <strong>Attachment previews:</strong> Inline previews (images, PDFs, text) stay in memory
+          only. Opening an attachment in your system viewer creates a temporary copy in your
+          computer's temporary directory that is deleted when Hearth Mail quits and cleaned up on
+          next launch.
         </li>
         <li>
-          <strong>Optional background send helper (Send Later):</strong> To deliver messages you
-          schedule with Send Later even when Hearth Mail is closed, Hearth Mail registers a
-          headless mode (<code>--background-send</code>) of the same signed app binary as a macOS
-          Login Item LaunchAgent (<code>com.hearthmail.app.sendhelper</code> via
-          <code>SMAppService</code>) or a per-user Windows Task Scheduler logon task
-          (<code>Hearth Mail scheduled send</code>, running only while you are signed in and never
-          waking a sleeping PC). The helper stores zero secrets or mail content in plist or task
-          files, unlocks <code>hearth.db</code> solely via macOS Keychain or Windows Credential
-          Manager, runs no AI or sync scheduler, dispatches only messages you explicitly scheduled,
-          logs every send in <strong>What Left My Mac</strong> / <strong>What Left My PC</strong>,
-          and holds any message overdue by 12 hours or more as missed instead of sending silently.
-          You can turn it off anytime in <strong>Settings &rarr; Sending</strong> (scheduled mail
-          then sends the next time you open Hearth Mail), and it is removed when turned off or
-          uninstalled.
-        </li>
-        <li>
-          <strong>No Hearth server storage:</strong> Hearth does not operate any backend server,
-          cloud sync database, or relay. No copy of your mail, contacts, or tokens is ever sent to
-          Hearth.
+          <strong>Optional background send helper:</strong> To send scheduled messages while the app
+          is closed, Hearth Mail can register a per-user background helper (macOS Login Item or
+          Windows Task Scheduler logon task). It stores no secrets or mail content in OS task files,
+          reads credentials only from your OS credential store, dispatches only messages you
+          explicitly scheduled, and holds messages overdue by 12 hours or more as missed instead of
+          sending silently. You can disable it anytime in <strong>Settings &rarr; Sending</strong>;
+          it is removed when turned off or uninstalled.
         </li>
       </ul>
 
-      <h2 id="ai-providers">4. AI providers and what mail text they receive</h2>
+      <h2 id="ai-providers">4. AI features and providers</h2>
       <p>
-        <strong>Local by default on every install:</strong> Hearth Mail's AI inbox classifier runs
-        locally by default on every install—either on your computer or on a server you operate on
-        your own local network (LAN)—or can be turned off completely for zero AI requests. AI reply
-        drafting is turned <strong>Off</strong> by default. Hearth hosts no classifier and operates
-        no servers that receive mail.
+        <strong>Local by default:</strong> Hearth Mail's AI Sorter (inbox classifier) runs locally
+        on your computer or on a server on your own local network (LAN) by default, and can be
+        turned off for zero AI requests. AI Drafting is <strong>Off</strong> by default.
       </p>
       <p>
-        <strong>Optional cloud AI (bring your own API key):</strong> Cloud AI is optional and only
-        works when you explicitly select a cloud provider and supply your own API key (stored in
-        macOS Keychain, or Windows Credential Manager on Windows). Before any mail text is sent to
-        a cloud AI host, Hearth Mail displays an opt-in screen naming the provider and explaining
-        what data it receives. Once enabled, requests travel directly from your computer to the
-        provider you chose, under that provider's own terms and privacy policy.
+        <strong>Optional cloud AI:</strong> Cloud AI runs only if you explicitly select a third-party
+        provider, acknowledge a one-time opt-in disclosure explaining what is sent, and supply your
+        own API key (saved in your OS credential store). Requests go directly from your computer to
+        that provider under its own terms and privacy policy.
       </p>
 
-      <h3>Every AI destination mail text can reach</h3>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th scope="col">AI destination / provider type</th>
-              <th scope="col">Endpoint hosts</th>
-              <th scope="col">When mail text reaches it</th>
+              <th scope="col">Destination</th>
+              <th scope="col">Hosts</th>
+              <th scope="col">When mail text is sent</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>Disabled (<code>off</code>)</strong></td>
+              <td><strong>Off</strong></td>
               <td>None (rules-only)</td>
-              <td>Never. Zero network requests are made.</td>
+              <td>Never.</td>
             </tr>
             <tr>
-              <td><strong>Local AI server on your computer</strong> (<code>jev_compatible</code> / <code>openai_compatible</code>; e.g. Ollama, LM Studio, llama.cpp, vLLM)</td>
-              <td>Loopback only: <code>127.0.0.1</code>, <code>::1</code>, <code>localhost</code>, <code>*.localhost</code></td>
-              <td>Default local classifier option (or when enabled for local drafting). Mail text stays on your computer.</td>
+              <td><strong>Local AI server</strong> (e.g. Ollama, LM Studio, llama.cpp, vLLM)</td>
+              <td>Loopback (<code>127.0.0.1</code>, <code>::1</code>, <code>localhost</code>)</td>
+              <td>Default Sorter option, or when enabled for drafting/summaries. Stays on your device.</td>
             </tr>
             <tr>
-              <td><strong>Your own LAN AI server</strong> (<code>jev_compatible</code> / <code>openai_compatible</code>; e.g. Ollama, LM Studio, llama.cpp, vLLM)</td>
-              <td>Private network only: RFC&nbsp;1918 (<code>10.0.0.0/8</code>, <code>172.16.0.0/12</code>, <code>192.168.0.0/16</code>), link-local (<code>169.254.0.0/16</code>, <code>fe80::/10</code>), IPv6 ULA (<code>fc00::/7</code>), <code>*.local</code></td>
-              <td>Only when you point Hearth Mail at your own local network host. Mail text stays on your LAN.</td>
+              <td><strong>Your LAN AI server</strong></td>
+              <td>Private/local network (RFC&nbsp;1918, link-local, ULA, <code>*.local</code>)</td>
+              <td>Only when you configure a host on your own local network. Includes optional local/LAN model discovery.</td>
             </tr>
             <tr>
-              <td><strong>TypeSafe Jev API</strong> (optional third-party cloud classifier, <code>kind = "jev"</code>)</td>
-              <td><code>api.typesafe.ai</code> (legacy <code>api.jev.ai</code> resolves to <code>api.typesafe.ai</code>)</td>
-              <td>Only if you explicitly opt in and enter your own API key in macOS Keychain, or Windows Credential Manager on Windows. Requests go directly from your computer to TypeSafe under TypeSafe's terms.</td>
+              <td><strong>TypeSafe Jev API</strong> (optional cloud)</td>
+              <td><code>api.typesafe.ai</code> (legacy <code>api.jev.ai</code> resolves there)</td>
+              <td>Only after explicit opt-in with your own API key.</td>
             </tr>
             <tr>
-              <td><strong>Custom third-party cloud classifier or OpenAI-compatible drafting API</strong> (<code>jev_compatible</code> or <code>openai_compatible</code>; <code>logprob</code> is reserved for future use)</td>
-              <td>Any external host you explicitly configure (for example, <code>api.openai.com</code> or another hosted OpenAI-compatible endpoint)</td>
-              <td>Only if you explicitly opt in, enter the endpoint URL, and supply your own API key. Requests go directly from your computer to that provider under its terms.</td>
+              <td><strong>Custom cloud OpenAI-compatible API</strong> (optional)</td>
+              <td>External host you configure (e.g. <code>api.openai.com</code>)</td>
+              <td>Only after explicit opt-in with your own endpoint URL and API key.</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <h3>Exact mail data sent to an AI provider</h3>
+      <h3>What is sent when an AI feature runs</h3>
       <ul>
         <li>
-          <strong>Inbox classifier (sorting):</strong> Receives the message's
-          <strong>subject</strong> plus up to <strong>1,200 characters of the message body</strong>
-          (plain text, or HTML with tags stripped when no plain-text body exists), formatted as
-          <code>Subject: ...</code> followed by the excerpt, together with the active category names
-          and descriptions: top-level categories (<code>primary</code>, <code>social</code>,
-          <code>promotions</code>, <code>updates</code>, <code>forums</code> — used for non-Gmail
-          accounts or Gmail accounts without category labels), Updates sub-labels
-          (<code>receipts</code>, <code>shipping</code>, <code>security</code>,
-          <code>notifications</code>), cross-category <code>needs-reply</code> detection, and
-          <code>spam</code>. Attachments, full email headers, and OAuth tokens are never sent.
-          Connection health checks send only a synthetic sample message, never your real mail.
+          <strong>AI Sorter:</strong> Sends the message subject plus up to 1,200 characters of
+          plain-text body (HTML tags stripped) alongside active category names and descriptions.
+          Attachments, full headers, and OAuth tokens are never sent. Connection health checks send
+          only a synthetic sample message.
         </li>
         <li>
-          <strong>Reply drafting and AI writing (optional, off by default):</strong> Sent only when
-          you invoke AI drafting or writing&mdash;such as selection rewrites
-          (<strong>Shorten</strong>, <strong>Friendlier</strong>, <strong>Fix grammar</strong>,
-          <strong>Custom&hellip;</strong>), Ask AI (<code>&#8984;J</code> / <code>Ctrl+J</code>),
-          slash commands, or automatic ghost-text suggestions (which are restricted to local/LAN
-          endpoints and never run on cloud providers). Receives outgoing email metadata
-          (<code>From</code>, <code>To</code>, <code>Cc</code>, <code>Subject</code>, action type
-          such as Reply, Reply All, Forward, or Compose, and optional category), up to
-          <strong>2,800 characters of thread context</strong>, your selected excerpt and current
-          draft text (or up to <strong>1,000 characters of your current typed draft</strong> for
-          inline ghost-text continuations), and any rewrite action or custom prompt instruction you
-          provide. Before any cloud drafting request is permitted, you must acknowledge a one-time
-          cloud opt-in disclosure; the compose footer displays a read-only destination badge; every
-          rewrite shows an inline diff that you explicitly Accept or Reject (and ghost text requires
-          pressing <code>Tab</code> to keep); and AI drafting is strictly review-only with zero send
-          capability.
+          <strong>AI Drafting, rewrites &amp; summaries (off by default):</strong> Sent only when
+          you trigger a feature (e.g. compose assist, selection rewrites, or thread summary). Sends
+          relevant headers (<code>From</code>, <code>To</code>, <code>Cc</code>,
+          <code>Subject</code>), up to 2,800 characters of thread context, your selected excerpt or
+          current draft, and any prompt you enter. Inline ghost-text suggestions (up to 1,000
+          characters of your current draft) are restricted to local/LAN endpoints and never run on
+          cloud providers. AI drafting is strictly review-only and cannot send email.
         </li>
       </ul>
 
-      <h3>Built-in privacy controls and network audit log</h3>
+      <h3>Built-in privacy controls</h3>
       <ul>
-        <li>
-          <strong>Non-editable privacy badges:</strong> Every AI profile displays a badge computed
-          strictly from its destination URL (<em>&ldquo;Stays on this Mac&rdquo;</em> /
-          <em>&ldquo;Stays on this PC&rdquo;</em>, <em>&ldquo;Stays on your network&rdquo;</em>, or
-          <em>&ldquo;Sends email text&rdquo;</em> for external cloud hosts). In
-          <strong>What Left My Mac</strong> (<strong>What Left My PC</strong> on Windows), badges
-          are derived from the caller tag and host: AI requests (classify, draft, and local/LAN
-          model discovery) and any unidentified external host show a badge, whereas mail provider
-          traffic (Gmail and IMAP/SMTP, including Gmail draft sync), Google OAuth, Google Contacts,
-          and signed app update checks show <strong>no badge</strong> (and are grouped under
-          <strong>Mail &amp; App</strong>).
-        </li>
-        <li>
-          <strong>Local-only mode:</strong> Turning on <strong>Local-only mode</strong> in
-          Settings blocks all external cloud AI endpoints and GitHub update checks (including
-          on-demand release notes).
-        </li>
-        <li>
-          <strong>Cloud fallback protection:</strong> <strong>Ask before falling back to
-          cloud</strong> is enabled by default so local or LAN profiles never silently escalate to
-          an external host.
-        </li>
-        <li>
-          <strong>What Left My Mac / What Left My PC:</strong> Every outbound network request made
-          by Hearth Mail (Gmail and IMAP/SMTP mail sync, mutations, manual and scheduled sends
-          including from the background send helper, Gmail draft sync, OAuth exchanges, Google
-          Contacts fetches, Google Calendar and CalDAV sync, AI calls, and GitHub update and
-          release-note checks) is recorded
-          locally in SQLite with method or command, host, path (without query strings, passwords,
-          tokens, or message bodies), status code, byte counts, and duration, and can be inspected
-          anytime under <strong>Settings &rarr; What Left My Mac</strong> (<strong>What Left My
-          PC</strong> on Windows). Gmail and AI HTTP clients never follow redirects.
-        </li>
+        <li><strong>Privacy badges:</strong> Every AI profile displays a non-editable badge derived strictly from its destination URL (<em>&ldquo;Stays on this Mac&rdquo;</em> / <em>&ldquo;Stays on this PC&rdquo;</em>, <em>&ldquo;Stays on your network&rdquo;</em>, or <em>&ldquo;Sends email text&rdquo;</em>).</li>
+        <li><strong>Local-only mode &amp; fallback prompt:</strong> <strong>Local-only mode</strong> blocks all cloud AI endpoints and GitHub update/release-note checks. <strong>Ask before falling back to cloud</strong> is enabled by default so local or LAN profiles never silently escalate to a cloud host.</li>
+        <li><strong>Network audit log:</strong> <strong>What Left My Mac</strong> (<strong>What Left My PC</strong> on Windows) records every outbound request locally—mail, Google Calendar and CalDAV sync, OAuth, Contacts, AI calls, and update checks—with method, host, path (excluding query strings, passwords, tokens, and message bodies), status, byte count, and duration. Mail and app traffic is grouped without AI badges.</li>
       </ul>
 
       <h2 id="human-access-ai">5. Human access and AI</h2>
@@ -342,128 +266,120 @@
         servers that receive, store, or proxy your data. Your Google user data leaves your device
         only to synchronize directly with Google's APIs (and to an external AI provider only if you
         explicitly opt in and supply your own API key). Hearth Mail does not use Google user data
-        to train or improve any machine-learning or AI model. Your mail text reaches an AI model
-        only if you set one up: a model on your own computer or network, or a cloud provider you
-        choose with your own API key. A cloud provider receives only the text described in section
-        4, only to provide the sorting or drafting feature you turned on, and only after you opt in.
-        Choose a provider whose terms do not allow training on your data. Hearth Mail cannot
-        control a provider's practices.
+        to train or improve any machine-learning or AI model. When you opt into a cloud AI provider,
+        it receives only the text described in Section&nbsp;4, solely to provide the feature you
+        enabled. Choose a provider whose terms prohibit training on your data; Hearth Mail cannot
+        control third-party providers' practices.
       </p>
 
-      <h2 id="sharing">6. Data sharing, transfer, and no-selling commitment</h2>
+      <h2 id="sharing">6. External connections and data sharing</h2>
       <p>
-        Hearth does not sell, rent, trade, or otherwise share your Google user data with third
-        parties. Because Hearth operates no servers, Hearth never has access to your Google user
-        data. The only external services your computer communicates with on your behalf are:
+        We do not sell, rent, trade, or share your personal data or Google user data with third
+        parties. The external services your computer may contact directly when using Hearth Mail are:
       </p>
       <ul>
         <li>
-          <strong>Google LLC</strong> (<code>accounts.google.com</code>,
+          <strong>Google LLC:</strong> <code>accounts.google.com</code>,
           <code>oauth2.googleapis.com</code>, <code>gmail.googleapis.com</code>,
-          <code>people.googleapis.com</code> if you enable Google Contacts, and
-          <code>www.googleapis.com</code> for Google Calendar API v3 if you enable Google Calendar)
-          to authenticate and sync your Google account directly.
+          <code>people.googleapis.com</code> (when Google Contacts is enabled), and
+          <code>www.googleapis.com</code> (Google Calendar API v3, when Google Calendar is enabled).
         </li>
         <li>
-          <strong>IMAP/SMTP mail providers you configure</strong> (such as iCloud, Fastmail, Yahoo,
-          or a custom mail server) to sync and send mail directly for any non-Google accounts you
-          connect.
+          <strong>IMAP/SMTP mail providers you configure:</strong> Such as iCloud, Fastmail, Yahoo,
+          or a custom server, to sync and send non-Google mail.
         </li>
         <li>
-          <strong>A third-party AI provider you explicitly choose</strong>, only if you opt in and
-          provide your own API key as described in Section 4.
+          <strong>CalDAV calendar servers you configure:</strong> Such as iCloud, Fastmail,
+          Nextcloud, or a custom HTTPS server, to sync calendars and events.
+        </li>
+        <li>
+          <strong>Optional third-party AI providers:</strong> Only if you explicitly opt in and
+          provide your own API key (Section&nbsp;4).
+        </li>
+        <li>
+          <strong>GitHub (signed updates &amp; release notes):</strong> Unless disabled in Settings
+          or blocked by <strong>Local-only mode</strong>, Hearth Mail checks
+          <code>github.com/gu-xie/hearth-mail</code>, <code>api.github.com</code> (on-demand release
+          notes), and GitHub's release asset hosts
+          (<code>release-assets.githubusercontent.com</code>,
+          <code>objects.githubusercontent.com</code>) for signed updates. No Google user data is
+          sent, and updates install only when you choose <strong>Download &amp; Restart</strong>.
+        </li>
+        <li>
+          <strong>Remote email images:</strong> HTML emails may reference external image hosts.
+          You can block automatic remote image loading in <strong>Settings &rarr; Privacy</strong>
+          so images load only when you click <strong>Load images</strong>. Dark-mode HTML adaptation
+          and compose image processing (HEIC conversion, EXIF stripping, executable blocking) run
+          entirely locally with zero network requests.
         </li>
       </ul>
 
-      <h2 id="other-connections">7. Other optional outbound connections</h2>
-      <ul>
-        <li>
-          <strong>Signed app update checks and release notes:</strong> Unless
-          <strong>Local-only mode</strong> is enabled (or automatic update checks are turned off in
-          Settings), Hearth Mail periodically checks GitHub Releases
-          (<code>github.com/gu-xie/hearth-mail/releases/latest/download/latest.json</code>) for
-          cryptographically signed app updates. Viewing release notes in the app queries
-          <code>api.github.com/repos/gu-xie/hearth-mail/releases</code> on demand, and downloading
-          an update follows GitHub's release asset hosts
-          (<code>release-assets.githubusercontent.com</code> and
-          <code>objects.githubusercontent.com</code>). None of these requests send Google user
-          data; all are blocked in <strong>Local-only mode</strong>, are logged in
-          <strong>What Left My Mac</strong> (<strong>What Left My PC</strong> on Windows) with no
-          AI badge, and updates install only when you click <strong>Download &amp; Restart</strong>.
-        </li>
-        <li>
-          <strong>Remote images in HTML emails and compose attachments:</strong> You can disable
-          automatic loading of remote images in <strong>Settings &rarr; Privacy</strong> so remote
-          images load only when you explicitly click <strong>Load images</strong> on a message.
-          Dark-mode adaptation for HTML email bodies runs strictly locally inside the app with zero
-          network requests, never fetches or samples remote images, and leaves your stored email
-          HTML unchanged. When you attach or insert inline images in compose, Hearth Mail processes
-          them locally (converting HEIC to JPEG, stripping EXIF metadata, and blocking executable
-          file types including inside <code>.zip</code> archives) with zero remote fetches.
-        </li>
-      </ul>
-
-      <h2 id="deletion">8. Data retention, revocation, and deletion</h2>
+      <h2 id="deletion">7. Retention, revocation, and deletion</h2>
       <p>
-        Your synced mail, local drafts, and credentials remain only on your computer for as long as
-        your account is connected in Hearth Mail. You can delete them at any time:
+        Your data stays on your computer only while your account remains connected, and you can
+        delete it at any time:
       </p>
       <ul>
         <li>
-          <strong>Disconnect and revoke / remove account in Hearth Mail:</strong> In
-          <strong>Settings &rarr; Accounts &amp; Connections</strong>, removing an account or using
-          <strong>Disconnect and revoke</strong> revokes Hearth Mail's OAuth token with Google
-          (removing Hearth Mail from your Google account's third-party access list), deletes the
-          account's OAuth tokens or IMAP/SMTP app passwords from macOS Keychain, or Windows
-          Credential Manager on Windows, and deletes the account's synced threads, messages,
-          labels, local drafts, draft attachments and inline images, scheduled sends, and queued
-          operations from your local SQLite database. Disconnect also deletes the Google contacts
-          Hearth Mail imported for that account.
+          <strong>Remove or disconnect an account:</strong> In
+          <strong>Settings &rarr; Accounts &amp; Connections</strong>, removing an account revokes
+          its Google OAuth token (where applicable), removes its credentials from your OS credential
+          store, and deletes its synced threads, messages, full-text search index entries, labels,
+          local drafts, attachments, scheduled sends, queued operations, sweep history, and synced
+          Google calendars and events from <code>hearth.db</code>. Disconnect also deletes the
+          Google contacts Hearth Mail imported for that account.
         </li>
         <li>
-          <strong>Disconnecting Google Calendar:</strong> Disconnecting Google Calendar stops
-          synchronization and removes its locally stored authorization tokens. Previously
-          synchronized calendars and events may remain on your device unless you choose to delete
-          them.
+          <strong>Disconnect Google Calendar only:</strong> Stops calendar sync, deletes any legacy
+          standalone calendar token, and disables calendar sync for that account without affecting
+          Gmail. (For unified sign-in tokens, your Google account remains connected for Gmail until
+          you remove the account or revoke access at Google.) You may choose whether to keep or
+          delete previously synced local calendars and events.
         </li>
         <li>
-          <strong>Revoke directly at Google:</strong> You can also revoke Hearth Mail's access at
-          any time from your
+          <strong>Revoke directly at Google:</strong> Manage or revoke Hearth Mail's access anytime
+          in your
           <a href="https://myaccount.google.com/permissions">Google Account third-party access settings</a>.
         </li>
         <li>
-          <strong>Full local removal:</strong> To remove all local Hearth Mail data and settings
-          from your computer, turn off the background send helper in
-          <strong>Settings &rarr; Sending</strong> (or uninstall Hearth Mail, which removes the
-          Windows Task Scheduler task; on macOS, removing the app from Applications removes its
-          Login Item), quit Hearth Mail, delete
+          <strong>Full local removal:</strong> Turn off the background send helper in
+          <strong>Settings &rarr; Sending</strong> (or uninstall Hearth Mail), quit the app, delete
           <code>~/Library/Application Support/Hearth Mail/</code> on macOS, or
-          <code>%LOCALAPPDATA%\Hearth Mail\</code> and <code>%APPDATA%\Hearth Mail\</code> on
-          Windows, and delete any remaining <code>com.hearthmail.app</code> items in macOS
-          Keychain, or Windows Credential Manager on Windows.
+          <code>%LOCALAPPDATA%\Hearth Mail\</code> and <code>%APPDATA%\Hearth Mail\</code> on Windows, and remove
+          any remaining <code>com.hearthmail.app</code> items from your OS credential store.
         </li>
       </ul>
 
+      <h2 id="rights">8. Your privacy rights and children's privacy</h2>
+      <p>
+        <strong>Privacy rights:</strong> Because Hearth operates no servers and holds no copy of
+        your data, you exercise rights of access, correction, portability, and deletion directly on
+        your computer (using the controls in Section&nbsp;7) and directly with your email, calendar,
+        or AI providers.
+      </p>
+      <p>
+        <strong>Children's privacy:</strong> Hearth Mail is not directed to children under 13 (or
+        the minimum age required by applicable local law), and we do not knowingly collect personal
+        information from children.
+      </p>
+
       <h2 id="website">9. This website (hearthmail.app)</h2>
       <p>
-        <code>hearthmail.app</code> is a static website hosted on GitHub Pages. It uses no cookies,
-        no analytics, no advertising scripts, and no third-party fonts or trackers. Standard web
-        server transport logs are handled by GitHub Pages under GitHub's privacy statement.
+        <code>hearthmail.app</code> is a static website hosted on GitHub Pages with no cookies,
+        analytics, advertising scripts, trackers, or third-party fonts. Standard web transport logs
+        are handled by GitHub under GitHub's Privacy Statement.
       </p>
 
       <h2 id="contact">10. Changes and contact</h2>
       <p>
-        If we update this Privacy Policy, we will publish the revised policy on this page with an
-        updated effective date.
+        We may update this Privacy Policy as Hearth Mail evolves by publishing the revised version
+        on this page with an updated effective date.
       </p>
       <p>
-        For privacy questions, bug reports, or security inquiries, please open an issue on our
-        GitHub repository:
-        <a href="https://github.com/gu-xie/hearth-mail/issues">github.com/gu-xie/hearth-mail/issues</a>.
-      </p>
-      <p>
-        Questions or data requests:
+        For privacy questions, data requests, or security inquiries, email
         <a href="mailto:hearth-mail-support@googlegroups.com">hearth-mail-support@googlegroups.com</a>
+        or open an issue at
+        <a href="https://github.com/gu-xie/hearth-mail/issues">github.com/gu-xie/hearth-mail/issues</a>.
       </p>
     </div>
   </main>

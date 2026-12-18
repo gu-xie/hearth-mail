@@ -15,6 +15,20 @@
   animation: hearthSubtleReveal var(--dur-enter) var(--ease-out) both;
 }
 
+.hearth-settings-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.hearth-settings-main > .hearth-settings-topbar {
+  padding-left: var(--space-5);
+  background: var(--bg-list);
+}
+
 .hearth-settings-topbar {
   box-sizing: border-box;
   height: var(--topbar-height);
@@ -53,6 +67,10 @@
   background: transparent;
   box-shadow: none;
   color: var(--text-secondary);
+  white-space: nowrap;
+  padding-left: var(--space-1-5);
+  padding-right: var(--space-2);
+  gap: var(--space-1-5);
 }
 
 .hearth-topbar-back:hover:not(:disabled) {
@@ -120,13 +138,34 @@
   background: var(--bg-sidebar);
   backdrop-filter: blur(var(--glass-blur));
   -webkit-backdrop-filter: blur(var(--glass-blur));
-  padding: var(--space-4) var(--space-3) var(--space-3);
+  box-shadow: var(--specular-top);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.hearth-settings-subnav-head {
+  box-sizing: border-box;
+  height: var(--topbar-height);
+  min-height: var(--topbar-height);
+  flex-shrink: 0;
+  padding: 0 var(--space-3) 0 max(var(--space-2), var(--titlebar-inset));
+  border-bottom: var(--hairline) solid var(--border-hairline);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.hearth-settings-subnav-body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-3) var(--space-3) var(--space-3);
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
   overflow-y: auto;
-  user-select: none;
-  -webkit-user-select: none;
 }
 
 .hearth-nav-group {
@@ -2313,13 +2352,19 @@ details[open] > .hearth-disclosure-body {
   }
   .hearth-settings-subnav {
     width: 100%;
+    flex-direction: column;
+    border-right: none;
+    border-bottom: var(--hairline) solid var(--border-hairline);
+  }
+  .hearth-settings-subnav-body {
     flex-direction: row;
     align-items: center;
     overflow-x: auto;
     overflow-y: hidden;
     padding: var(--space-2) var(--space-3);
-    border-right: none;
-    border-bottom: var(--hairline) solid var(--border-hairline);
+  }
+  .hearth-settings-main > .hearth-settings-topbar {
+    padding-left: var(--space-4);
   }
   .hearth-nav-group {
     flex-direction: row;

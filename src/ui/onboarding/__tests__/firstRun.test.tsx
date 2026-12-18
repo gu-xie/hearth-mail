@@ -397,8 +397,8 @@ describe("first-run wizard: rendering", () => {
 
     // Default step order: Mail account -> Classifier -> Intelligence -> Ready
     const mailPos = html.indexOf(">Mail account<");
-    const classifierPos = html.indexOf(">Classifier<");
-    const intelPos = html.indexOf(">Intelligence<");
+    const classifierPos = html.indexOf(">Sorter<");
+    const intelPos = html.indexOf(">Drafting<");
     const readyPos = html.indexOf(">Ready<");
     expect(mailPos).toBeGreaterThan(-1);
     expect(classifierPos).toBeGreaterThan(mailPos);
@@ -421,7 +421,7 @@ describe("first-run wizard: rendering", () => {
       accounts: [account],
     });
     expect(html).toContain("someone@example.test");
-    expect(html).not.toMatch(/disabled="">Continue to Classifier/);
+    expect(html).not.toMatch(/disabled="">Continue to Sorter/);
   });
 
   it("starts on Mail account provider picker for initialStep='mail' even if an OAuth client exists", () => {
@@ -445,7 +445,7 @@ describe("first-run wizard: rendering", () => {
       },
     };
     const html = render({ initialStep: "classifier", config: bareConfig });
-    expect(html).toContain("Choose your AI Classifier");
+    expect(html).toContain("Choose your AI Sorter");
     expect(html).toContain("Hearth hosts no classifier");
     expect(html).not.toContain("Add one in Settings");
     expect(html).not.toContain("Recommended");
@@ -469,13 +469,13 @@ describe("first-run wizard: rendering", () => {
 
   it("supports backwards-compatible initialStep='ai' by showing Classifier step", () => {
     const html = render({ initialStep: "ai" });
-    expect(html).toContain("Choose your AI Classifier");
+    expect(html).toContain("Choose your AI Sorter");
     expect(html).toContain("Jev Cloud");
   });
 
   it("renders General Intelligence options with URL-computed privacy badges", () => {
     const html = render({ initialStep: "general" });
-    expect(html).toContain("Set up General Intelligence");
+    expect(html).toContain("Set up Drafting");
     expect(html).toContain("Local / LAN Server");
     expect(html).toContain("Cloud OpenAI-Compatible API");
     expect(html).toContain("Sends email text");
@@ -487,8 +487,8 @@ describe("first-run wizard: rendering", () => {
     const html = render({ initialStep: "check", accounts: [account] });
     expect(html).toContain("Ready &amp; Health Check");
     expect(html).toContain("someone@example.test");
-    expect(html).toContain("AI Classifier");
-    expect(html).toContain("General Intelligence");
+    expect(html).toContain("AI Sorter");
+    expect(html).toContain("Drafting");
     expect(html).toMatch(/disabled="">Open Hearth Mail/);
   });
 });
@@ -544,7 +544,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
     expect(document.body.textContent).toContain("someone@example.test");
 
     const toClassifier = [...document.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Continue to Classifier"),
+      b.textContent?.includes("Continue to Sorter"),
     )!;
     await act(async () => {
       toClassifier.click();
@@ -591,7 +591,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
     });
 
     const toGeneral = [...document.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Continue to General Intelligence",
+      (b) => b.textContent?.trim() === "Continue to Drafting",
     )!;
     await act(async () => {
       toGeneral.click();
@@ -788,7 +788,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
       skipMail.click();
     });
 
-    expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Classifier");
+    expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Sorter");
     expect(document.querySelector(".hearth-step-enter")?.getAttribute("data-direction")).toBe("forward");
 
     const backBtn = [...document.querySelectorAll("button")].find(
@@ -839,7 +839,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
 
     // Go forward to General Intelligence -> Cloud OpenAI-Compatible API is disabled
     const toGeneral = [...document.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Continue to General Intelligence",
+      (b) => b.textContent?.trim() === "Continue to Drafting",
     )!;
     await act(async () => {
       toGeneral.click();
@@ -858,7 +858,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
       backBtn.click();
     });
     expect(document.querySelector(".hearth-step-enter")?.getAttribute("data-direction")).toBe("back");
-    expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Classifier");
+    expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Sorter");
   });
 
   it("blocks activating Cloud AI in the wizard when no API key is entered and enables only after key entry", async () => {
@@ -906,7 +906,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
 
     // Continue button is disabled when no API key is entered -> cloud cannot activate
     const toGeneral = [...document.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Continue to General Intelligence",
+      (b) => b.textContent?.trim() === "Continue to Drafting",
     ) as HTMLButtonElement;
     expect(toGeneral.disabled).toBe(true);
     expect(onSaveConfig).not.toHaveBeenCalled();

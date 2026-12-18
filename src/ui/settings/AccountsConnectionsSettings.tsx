@@ -320,7 +320,6 @@ export function AccountsConnectionsSettings({
   const [resettingSetup, setResettingSetup] = useState(false);
   const [setupMessage, setSetupMessage] = useState<string | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
-  const diagnosticsRef = useRef<HTMLDetailsElement | null>(null);
 
   const rerunSetup = async () => {
     if (!onRerunSetup || resettingSetup) return;
@@ -549,19 +548,6 @@ export function AccountsConnectionsSettings({
   const gmailSigningIn = gmail.phase === "starting" || gmail.phase === "waiting";
   const selectedAddMeta = addImapPreset ? getImapPresetMeta(addImapPreset) : null;
 
-  const openDiagnostics = () => {
-    const el = diagnosticsRef.current;
-    if (!el) return;
-    el.open = true;
-    const reducedMotion =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    el.scrollIntoView?.({
-      block: "center",
-      behavior: reducedMotion ? "auto" : "smooth",
-    });
-  };
 
   return (
     <div>
@@ -572,37 +558,6 @@ export function AccountsConnectionsSettings({
           : "Mail accounts (IMAP + app password), credentials, and local AI discovery."}{" "}
         Passwords and tokens stay exclusively in {secretStoreName()}.
       </p>
-
-      <div
-        className="hearth-summary-strip hearth-section-gap"
-        data-testid="accounts-overview-strip"
-      >
-        <span
-          className={`hearth-status-dot ${TONE_CLASS[healthTone]}`}
-          aria-hidden="true"
-        />
-        <span className="hearth-summary-strip-text">
-          {accounts.length === 0
-            ? "No mail accounts connected yet"
-            : `${accounts.length} ${
-                accounts.length === 1 ? "account" : "accounts"
-              } connected`}
-          {" · "}
-          {healthSummary}
-        </span>
-        {config && (
-          <span className="hearth-badge hearth-badge-neutral">
-            Classifier: {config.classifier.active}
-          </span>
-        )}
-        <button
-          type="button"
-          className="hearth-btn small"
-          onClick={openDiagnostics}
-        >
-          Diagnostics
-        </button>
-      </div>
 
       <DefaultMailAppRow api={defaultMailApi} />
 
@@ -1300,7 +1255,6 @@ export function AccountsConnectionsSettings({
       )}
 
       <details
-        ref={diagnosticsRef}
         className="hearth-disclosure-card"
         aria-label="Connection health"
         data-setting-id="accounts-diagnostics"

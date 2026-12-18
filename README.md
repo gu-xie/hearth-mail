@@ -51,8 +51,8 @@ Built with Tauri 2, Rust, SQLite (SQLCipher), and React. Hearth Mail connects di
 - **Synced Calendar** — Day, 3-Day, Week, Month, Agenda, and custom 1–7-day views, dual timezones, Quick Add (`C`), Share Times (`S`), Calendar Peek rail (`P`), inline `.ics` invites, local Meeting Prep, and encrypted private notes. Supports optional two-way **Google Calendar** and direct **CalDAV** (iCloud, Fastmail, Nextcloud, custom HTTPS).
 - **Keyboard-first triage & search** — Single-key actions, Snooze (`B`), **Sweep Inbox** batch archiving (`⇧E`), one-click unsubscribe, undo (`Z`), command palette (`⌘K` / `Ctrl+K`), pop-out windows, and instant local FTS5 search (`/` / `Ctrl+F`) with Gmail-style filters.
 - **Compose, attachments & drafts** — Rich-text editor with `/` slash menu, inline images (HEIC→JPEG, EXIF stripped, up to 25 MB / 50 items), folded quotes, two-way **Gmail draft sync** (IMAP stays local), customizable **Undo Send**, and **Send later** with an optional background helper.
-- **Optional local-first AI** — Classification (with a side-by-side test area), on-demand thread summaries, rewrite/drafting (`⌘J` / `Ctrl+J`), and local/LAN ghost text. Runs on your machine, local network, or an opt-in cloud provider with your own key. AI never sends mail.
-- **Appearance & dark emails** — Automatic local dark-mode remapping for HTML emails (`H` to toggle original), offline **Atmospheres** scenery, glass frost/blur tuning, seamless or framed panes, and **Paper & Ink** reading themes.
+- **Optional local-first AI** — AI Sorter (with a side-by-side test area), on-demand thread summaries, AI Drafting and rewrites (`⌘J` / `Ctrl+J`), and local/LAN ghost text. Runs on your machine, local network, or an opt-in cloud provider with your own key. AI never sends mail.
+- **Appearance & dark emails** — Automatic local dark-mode remapping for HTML emails (`H` to toggle original), offline **Atmospheres** backdrops (sharp sidebar flowing into frosted translucent glass panes), seamless or framed panes, and **Paper & Ink** reading themes.
 - **Native macOS & Windows** — Vibrancy overlay title bar on macOS; slim custom title bar, Mica backdrop, tray hide-on-close, and High Contrast (`forced-colors`) on Windows. Searchable Settings (`/`), portable `hearth-profile.toml` profiles (zero secrets), and signed auto-updates.
 
 ## Download
@@ -72,14 +72,13 @@ Get the latest release from [GitHub Releases](https://github.com/gu-xie/hearth-m
 1. Open Hearth Mail.
 2. Select **Sign in with Google**.
 3. Choose your Google account.
-4. Review and grant the requested permissions.
-5. Optionally enable Google Contacts and Google Calendar.
+4. Review and grant Gmail plus any optional Google Contacts or Google Calendar permissions you want in one step.
 
 No Google Cloud project or custom OAuth credentials are needed. Official releases use Hearth Mail's official Google OAuth desktop client, storing tokens solely in **macOS Keychain** or **Windows Credential Manager**. You can also connect Gmail, Google Workspace, iCloud, Fastmail, Yahoo, and other providers via **IMAP/SMTP with an app password**.
 
 - **Gmail** *(required)* — Sync and read mail and attachments, organize threads, manage drafts, and send messages you explicitly send or schedule. Never permanently deletes received or sent mail.
 - **Google Contacts** *(optional)* — Autocomplete saved and previously contacted recipients (names and email addresses only). Gmail works if declined.
-- **Google Calendar** *(optional)* — List subscribed calendars and sync, create, edit, RSVP, and delete events (`sendUpdates=none`). Requested only when you connect Google Calendar in **Settings → Calendar**.
+- **Google Calendar** *(optional)* — List subscribed calendars and sync, create, edit, RSVP, and delete events (`sendUpdates=none`). Requested in the same one-time **Sign in with Google** flow and optional on Google's consent screen (can also be enabled or paused anytime in **Settings → Calendar**).
 
 <details>
 <summary>Exact Google OAuth scopes (5)</summary>
@@ -94,13 +93,13 @@ No Google Cloud project or custom OAuth credentials are needed. Official release
 
 </details>
 
-- **Disconnecting & revoking:** Removing an account in **Settings → Accounts & Connections** revokes its OAuth token with Google, clears stored credentials, and deletes its local mail, imported Google contacts, and synced Google calendars. You can also revoke access at [Google Account permissions](https://myaccount.google.com/permissions). Disconnecting Google Calendar alone removes its tokens and lets you choose whether to keep or delete local calendars.
+- **Disconnecting & revoking:** Removing an account in **Settings → Accounts & Connections** revokes its OAuth token with Google, clears stored credentials, and deletes its local mail, search index entries, sweep history, imported Google contacts, and synced Google calendars. You can also revoke access at [Google Account permissions](https://myaccount.google.com/permissions). Disconnecting Google Calendar alone removes any legacy standalone calendar token and disables calendar sync without affecting Gmail (letting you choose whether to keep or delete local calendars).
 - **Upgrading from a custom (BYO) OAuth setup:** Bring-your-own Google OAuth has been removed. Existing official accounts stay signed in; legacy custom-OAuth accounts keep all local data intact and show **Reconnect required**. Click **Reconnect** to switch to official sign-in, and obsolete custom credentials are deleted automatically once no legacy accounts remain.
 - **Unverified app screen:** While Google OAuth verification is in progress, Google may show an "unverified app" warning. You can continue past it or connect Gmail with an app password.
 
 ## Privacy
 
-- **Encrypted local storage:** Mail, drafts, attachments, contacts, and search indexes live in an AES-256 SQLCipher database (`~/Library/Application Support/Hearth Mail/` on macOS; `%LOCALAPPDATA%\Hearth Mail\` and `%APPDATA%\Hearth Mail\config.toml` on Windows) — no passphrase to manage.
+- **Encrypted local storage:** Mail, drafts, attachments, contacts, calendars, and search indexes live in an AES-256 SQLCipher database (`~/Library/Application Support/Hearth Mail/` on macOS; `%LOCALAPPDATA%\Hearth Mail\` and `%APPDATA%\Hearth Mail\config.toml` on Windows) — no passphrase to manage.
 - **OS credential stores:** Database keys, OAuth tokens, app passwords, and optional AI API keys stay in macOS Keychain or Windows Credential Manager.
 - **No Hearth servers, no telemetry:** Zero analytics, tracking, or ads. Manual send only (AI never sends mail).
 - **Live network log:** **What Left My Mac** / **What Left My PC** records every outbound request locally (with source badges for AI endpoints), and **Local-only mode** blocks cloud AI and update checks.

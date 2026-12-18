@@ -353,7 +353,7 @@ export function AiDraftingSettings({
     <div>
       {embedded ? (
         <div className="hearth-ai-subhead">
-          <h2 className="hearth-section-title">General Intelligence</h2>
+          <h2 className="hearth-section-title">Drafting</h2>
           <p className="hearth-toggle-desc">
             Drafting, summaries, and general LLM tasks via OpenAI-compatible
             endpoints and {secretStoreShortName()} credentials.

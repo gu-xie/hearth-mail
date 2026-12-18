@@ -40,13 +40,16 @@ pub const APPROVED_GOOGLE_OAUTH_SCOPES: &[&str] = &[
     GOOGLE_CALENDAR_EVENTS_SCOPE,
 ];
 
-/// Scopes requested by the official Hearth Google OAuth client at sign-in:
-/// Gmail access (`gmail.modify`, which also covers sending and drafts) plus optional
-/// read-only saved contacts and Other contacts. Calendar is never requested here.
+/// Scopes requested by the official Hearth Google OAuth client in a single sign-in:
+/// Gmail access (`gmail.modify`, required; also covers sending and drafts) plus optional
+/// read-only contacts and optional Google Calendar scopes (users may decline optional scopes
+/// on Google's granular consent screen).
 pub const HEARTH_GMAIL_SCOPES: &[&str] = &[
     GMAIL_MODIFY_SCOPE,
     GOOGLE_PEOPLE_CONTACTS_SCOPE,
     GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
+    GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
+    GOOGLE_CALENDAR_EVENTS_SCOPE,
 ];
 /// Read-only Google People contacts scopes requested when connecting or reconnecting Contacts.
 pub const GOOGLE_PEOPLE_SCOPES: &[&str] = &[
@@ -959,15 +962,8 @@ mod tests {
                 "https://www.googleapis.com/auth/calendar.events",
             ]
         );
-        // Official Gmail sign-in excludes Calendar and gmail.send.
-        assert_eq!(
-            HEARTH_GMAIL_SCOPES,
-            &[
-                GMAIL_MODIFY_SCOPE,
-                GOOGLE_PEOPLE_CONTACTS_SCOPE,
-                GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
-            ]
-        );
+        // Official sign-in requests all 5 approved scopes in one flow (no gmail.send).
+        assert_eq!(HEARTH_GMAIL_SCOPES, APPROVED_GOOGLE_OAUTH_SCOPES);
         for subset in [
             HEARTH_GMAIL_SCOPES,
             GOOGLE_PEOPLE_SCOPES,

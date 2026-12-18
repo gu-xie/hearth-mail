@@ -718,12 +718,12 @@ export function CalendarSettings({
           <div>
             <h2 className="hearth-section-title">Google Calendar</h2>
             <p className="hearth-section-desc">
-              Native two-way sync via optional Google OAuth (
+              Native two-way sync included as an optional permission when you
+              sign in with Google (
               <code className="hearth-mono">calendar.calendarlist.readonly</code>{" "}
-              and <code className="hearth-mono">calendar.events</code>). Tokens
-              are stored separately from Gmail mail tokens in {secretStoreName};
-              edits never email attendees automatically. Private Event Notes
-              never leave this {deviceNoun()}.
+              and <code className="hearth-mono">calendar.events</code>). OAuth
+              tokens stay in {secretStoreName}; edits never email attendees
+              automatically. Private Event Notes never leave this {deviceNoun()}.
             </p>
           </div>
           {googleAccounts.some((a) => a.connected) && (
@@ -887,8 +887,8 @@ export function CalendarSettings({
                       <Icon name="calendar" size={12} />
                       <span>
                         {gcalBusyId === `connect:${acc.account_id}`
-                          ? "Connecting…"
-                          : "Connect Google Calendar"}
+                          ? "Enabling…"
+                          : "Enable"}
                       </span>
                     </button>
                   )}

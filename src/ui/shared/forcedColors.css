@@ -1990,6 +1990,7 @@
    * ------------------------------------------------------------------------ */
   :root .hearth-atmosphere-layer,
   :root[data-atmosphere] .app-shell:not(.has-active-space)::after,
+  :root[data-atmosphere] .hearth-settings-main::after,
   :root[data-paper-grain="true"] .msg-html-canvas::after,
   :root[data-paper-grain="true"] .reader-pane::after {
     display: none !important;
@@ -2001,6 +2002,9 @@
   :root[data-atmosphere] .app-shell,
   :root[data-atmosphere] .sidebar,
   :root[data-atmosphere] .hearth-settings-subnav,
+  :root[data-atmosphere] .hearth-settings-main,
+  :root[data-atmosphere] .hearth-settings-topbar,
+  :root[data-atmosphere] .hearth-settings-content,
   :root[data-atmosphere] .list-pane,
   :root[data-atmosphere] .reader-pane,
   :root[data-atmosphere] .reader-pane.is-empty,
@@ -2022,6 +2026,8 @@
   :root[data-pane-style="framed"] .list-pane,
   :root[data-pane-style="framed"] .reader-pane,
   :root[data-pane-style="framed"] .cal-stage,
+  :root[data-pane-style="framed"] .hearth-settings-subnav,
+  :root[data-pane-style="framed"] .hearth-settings-main,
   :root[data-email-paper] .msg-body {
     border: 1px solid CanvasText !important;
   }

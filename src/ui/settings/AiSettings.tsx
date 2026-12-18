@@ -46,13 +46,13 @@ const AI_SUBTABS: ReadonlyArray<{
 }> = [
   {
     id: "classifier",
-    label: "Classifier",
+    label: "Sorter",
     tabId: "ai-tab-classifier",
     panelId: "ai-panel-classifier",
   },
   {
     id: "general",
-    label: "General Intelligence",
+    label: "Drafting",
     tabId: "ai-tab-general",
     panelId: "ai-panel-general",
   },
@@ -132,9 +132,9 @@ export function AiSettings({
         <div>
           <h1 className="hearth-page-h1">AI</h1>
           <p className="hearth-page-sub">
-            Configure fast email classification and general intelligence models for
-            drafting and summaries. Privacy badges are computed strictly from each
-            endpoint URL—never user-selected.
+            Configure fast email sorting and drafting models for replies and
+            summaries. Privacy badges are computed strictly from each endpoint
+            URL—never user-selected.
           </p>
         </div>
         {config.privacy.local_only_mode && (
@@ -149,66 +149,20 @@ export function AiSettings({
 
       <div
         className="hearth-posture-grid is-two-col hearth-section-gap"
-        data-testid="ai-posture-strip"
-      >
-        <button
-          type="button"
-          className={`hearth-posture-tile is-interactive${
-            activeSubtab === "classifier" ? " is-selected" : ""
-          }`}
-          data-testid="ai-posture-classifier"
-          onClick={() => selectSubtab("classifier")}
-        >
-          <div className="hearth-posture-tile-head">
-            <span className="hearth-posture-label">
-              <Icon name="sparkle" size={12} />
-              <span>Classifier</span>
-            </span>
-            <PrivacyBadge badge={classifierBadge} />
-          </div>
-          <div className="hearth-posture-value">
-            <span className="hearth-mono">{config.classifier.active}</span>
-            {activeClassifierProfile?.model
-              ? ` · ${activeClassifierProfile.model}`
-              : ""}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className={`hearth-posture-tile is-interactive${
-            activeSubtab === "general" ? " is-selected" : ""
-          }`}
-          data-testid="ai-posture-drafting"
-          onClick={() => selectSubtab("general")}
-        >
-          <div className="hearth-posture-tile-head">
-            <span className="hearth-posture-label">
-              <Icon name="pen" size={12} />
-              <span>General Intelligence</span>
-            </span>
-            <PrivacyBadge badge={draftingBadge} />
-          </div>
-          <div className="hearth-posture-value">
-            <span className="hearth-mono">{config.drafting.active}</span>
-            {activeDraftingProfile?.model
-              ? ` · ${activeDraftingProfile.model}`
-              : ""}
-          </div>
-        </button>
-      </div>
-
-      <div
-        className="hearth-ai-tablist"
         role="tablist"
         aria-label="AI capabilities"
+        data-testid="ai-posture-strip"
       >
         {AI_SUBTABS.map((item) => {
           const isSelected = activeSubtab === item.id;
-          const activeProfile =
-            item.id === "classifier"
-              ? config.classifier.active
-              : config.drafting.active;
+          const isSorter = item.id === "classifier";
+          const activeProfileId = isSorter
+            ? config.classifier.active
+            : config.drafting.active;
+          const activeModel = isSorter
+            ? activeClassifierProfile?.model
+            : activeDraftingProfile?.model;
+          const badge = isSorter ? classifierBadge : draftingBadge;
 
           return (
             <button
@@ -222,12 +176,24 @@ export function AiSettings({
               aria-selected={isSelected}
               aria-controls={item.panelId}
               tabIndex={isSelected ? 0 : -1}
-              className={`hearth-ai-tab ${isSelected ? "active" : ""}`}
+              className={`hearth-posture-tile is-interactive${
+                isSelected ? " is-selected" : ""
+              }`}
+              data-testid={isSorter ? "ai-posture-classifier" : "ai-posture-drafting"}
               onClick={() => selectSubtab(item.id)}
               onKeyDown={handleTabKeyDown}
             >
-              <span>{item.label}</span>
-              <span className="hearth-count-pill">{activeProfile}</span>
+              <div className="hearth-posture-tile-head">
+                <span className="hearth-posture-label">
+                  <Icon name={isSorter ? "sparkle" : "pen"} size={12} />
+                  <span>{item.label}</span>
+                </span>
+                <PrivacyBadge badge={badge} />
+              </div>
+              <div className="hearth-posture-value">
+                <span className="hearth-mono">{activeProfileId}</span>
+                {activeModel ? ` · ${activeModel}` : ""}
+              </div>
             </button>
           );
         })}
