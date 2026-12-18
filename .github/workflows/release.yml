@@ -29,15 +29,10 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  release-macos:
-    name: Build & Notarize macOS Release
+  prepare-release:
+    name: Prepare Release (version, tag & draft)
     if: github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, macOS, hearth-mail-mac]
-    environment:
-      name: Mac app
-      url: https://github.com/gu-xie/hearth-mail/releases/latest
-    env:
-      CARGO_TARGET_DIR: /Users/guxie/src/actions-runner-hearth-mail/_shared-cargo-target
+    runs-on: ubuntu-latest
     outputs:
       skip: ${{ steps.skip_check.outputs.skip }}
       version: ${{ steps.bump.outputs.version }}
@@ -48,11 +43,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Configure local toolchain PATH
-        run: |
-          echo "/Users/guxie/.cargo/bin" >> "$GITHUB_PATH"
-          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
       - name: Check whether release should be skipped
         id: skip_check
@@ -75,242 +65,32 @@ jobs:
         run: |
           node scripts/bump-version.mjs --bump "$INPUT_BUMP"
 
-      - name: Sync Cargo.lock to bumped workspace version
-        if: steps.skip_check.outputs.skip != 'true'
-        run: |
-          # The runner's cargo caches (registry and shared target dir) can be emptied between runs.
-          # Fetch online first, then check offline; if the offline check still fails (e.g. a missing
-          # cached artifact), retry once online.
-          cargo fetch
-          cargo check --workspace --offline || cargo check --workspace
-
-      - name: Install frontend dependencies, check bundle identity, typecheck, test, and run clippy
-        if: steps.skip_check.outputs.skip != 'true'
-        run: |
-          node scripts/check-bundle-identity.mjs
-          pnpm install --frozen-lockfile
-          pnpm typecheck
-          pnpm test
-          cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Prepare Apple Developer ID signing
+      - name: Sync Cargo.lock workspace versions
         if: steps.skip_check.outputs.skip != 'true'
         env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          # Releases must be signed + notarized: fail fast with exact secret names rather than
-          # publishing an unsigned or Gatekeeper-blocked build. Never print secret values.
-          MISSING_SECRETS=()
-          for var_name in \
-            APPLE_ID \
-            APPLE_APP_SPECIFIC_PASSWORD \
-            APPLE_TEAM_ID \
-            TAURI_SIGNING_PRIVATE_KEY \
-            TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
-            if [ -z "${!var_name:-}" ]; then
-              MISSING_SECRETS+=("${var_name}")
-            fi
-          done
-          if [ -n "${MACOS_CERT_P12_BASE64:-}" ]; then
-            if [ -z "${MACOS_CERT_PASSWORD:-}" ]; then
-              MISSING_SECRETS+=("MACOS_CERT_PASSWORD")
-            fi
-          elif [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            MISSING_SECRETS+=("APPLE_SIGNING_IDENTITY (or MACOS_CERT_P12_BASE64 + MACOS_CERT_PASSWORD)")
-          fi
-          if [ "${#MISSING_SECRETS[@]}" -gt 0 ]; then
-            echo "::error::Missing required GitHub repository secrets for signed/notarized release: ${MISSING_SECRETS[*]}" >&2
-            exit 1
-          fi
-          if [ "${APPLE_TEAM_ID}" != "9XEWRZS44Q" ]; then
-            echo "::error::APPLE_TEAM_ID secret does not match the expected Apple Team ID (9XEWRZS44Q)" >&2
-            exit 1
-          fi
-
-          if [ -n "${MACOS_CERT_P12_BASE64:-}" ]; then
-            # Portable mode: import the Developer ID cert into an isolated temporary keychain.
-            KEYCHAIN_PATH="${RUNNER_TEMP}/hearth-signing-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.keychain-db"
-            CERT_PATH="${RUNNER_TEMP}/hearth-cert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.p12"
-            ORIG_KEYCHAINS_FILE="${RUNNER_TEMP}/hearth-orig-keychains-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.txt"
-            KEYCHAIN_PASS="$(openssl rand -hex 24)"
-            echo "::add-mask::${KEYCHAIN_PASS}"
-
-            {
-              echo "SIGNING_KEYCHAIN_PATH=${KEYCHAIN_PATH}"
-              echo "SIGNING_CERT_PATH=${CERT_PATH}"
-              echo "SIGNING_ORIG_KEYCHAINS_FILE=${ORIG_KEYCHAINS_FILE}"
-            } >> "$GITHUB_ENV"
-
-            printf '%s' "${MACOS_CERT_P12_BASE64}" | base64 --decode > "${CERT_PATH}"
-            security list-keychains -d user | tr -d '"' | sed 's/^ *//' > "${ORIG_KEYCHAINS_FILE}"
-            security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
-            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
-            security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
-            security import "${CERT_PATH}" -k "${KEYCHAIN_PATH}" -P "${MACOS_CERT_PASSWORD}" \
-              -T /usr/bin/codesign -T /usr/bin/security
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}" >/dev/null
-            # shellcheck disable=SC2046
-            security list-keychains -d user -s "${KEYCHAIN_PATH}" $(cat "${ORIG_KEYCHAINS_FILE}")
-
-            SIGN_ID="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk '/Developer ID Application/ {print $2; exit}')"
-          else
-            # Self-hosted mode: use an identity that already lives in this runner's keychain.
-            SIGN_ID="${APPLE_SIGNING_IDENTITY:-}"
-          fi
-
-          if [ -z "${SIGN_ID}" ]; then
-            echo "::error::No Developer ID Application signing identity available (set APPLE_SIGNING_IDENTITY or MACOS_CERT_P12_BASE64)" >&2
-            exit 1
-          fi
-          echo "::add-mask::${SIGN_ID}"
-          echo "SIGN_ID=${SIGN_ID}" >> "$GITHUB_ENV"
-
-      - name: Build signed macOS .app bundle (Hardened Runtime)
-        if: steps.skip_check.outputs.skip != 'true'
-        timeout-minutes: 30
-        env:
-          # Tauri signs the .app with Hardened Runtime + secure timestamp. Notarization is done
-          # explicitly below, so APPLE_ID / APPLE_PASSWORD are deliberately NOT passed to Tauri.
-          APPLE_SIGNING_IDENTITY: ${{ env.SIGN_ID }}
-          # bundle.createUpdaterArtifacts makes Tauri sign an updater .app.tar.gz here. That one is
-          # built before notarization, so it is NOT published: the release tarball is re-created
-          # and re-signed from the notarized, stapled .app in the packaging step below.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Embed the official Hearth Mail Google OAuth client at compile time ONLY in official
-          # releases. Empty values are tolerated (the build omits "Sign in with Google" and falls
-          # back to IMAP + app password). Never echo or log these values.
-          HEARTH_GOOGLE_CLIENT_ID: ${{ vars.HEARTH_GOOGLE_CLIENT_ID }}
-          HEARTH_GOOGLE_CLIENT_SECRET: ${{ secrets.HEARTH_GOOGLE_CLIENT_SECRET }}
-        run: cargo tauri build --ci --bundles app
-
-      - name: Verify code signature and bundle identity
-        if: steps.skip_check.outputs.skip != 'true'
-        run: |
-          APP="${CARGO_TARGET_DIR}/release/bundle/macos/Hearth Mail.app"
-          node scripts/check-bundle-identity.mjs --app "$APP"
-          codesign --verify --deep --strict --verbose=2 "$APP"
-          FLAGS="$(codesign -dv --verbose=4 "$APP" 2>&1)"
-          grep -E "^Identifier=|^Authority=Developer ID Application|^flags=|^Timestamp=|^TeamIdentifier=" <<<"$FLAGS"
-          grep -q "^Identifier=com\.hearthmail\.app$" <<<"$FLAGS" || { echo "::error::Signed Identifier is not com.hearthmail.app" >&2; exit 1; }
-          grep -q "^TeamIdentifier=9XEWRZS44Q$" <<<"$FLAGS" || { echo "::error::Signed TeamIdentifier is not 9XEWRZS44Q" >&2; exit 1; }
-          grep -q "^Authority=Developer ID Application:" <<<"$FLAGS" || { echo "::error::Not signed with Developer ID Application certificate" >&2; exit 1; }
-          grep -q "flags=.*runtime" <<<"$FLAGS" || { echo "::error::Hardened Runtime is not enabled" >&2; exit 1; }
-          grep -q "^Timestamp=" <<<"$FLAGS" || { echo "::error::Secure timestamp missing" >&2; exit 1; }
-
-      - name: Run built-binary smoke test
-        if: steps.skip_check.outputs.skip != 'true'
-        env:
-          HEARTH_DEMO_MODE: "1"
-          HEARTH_DB_PATH: ${{ runner.temp }}/hearth-release-smoke.db
-          HEARTH_CONFIG_PATH: ${{ runner.temp }}/hearth-release-smoke.toml
-        run: |
-          rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
-          "${CARGO_TARGET_DIR}/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test
-          rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
-
-      - name: Notarize and staple Hearth Mail.app
-        id: notarize_app
-        if: steps.skip_check.outputs.skip != 'true'
-        timeout-minutes: 60
-        env:
-          NEXT_TAG: ${{ steps.bump.outputs.tag }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          APP="${CARGO_TARGET_DIR}/release/bundle/macos/Hearth Mail.app"
-          NOTARY_ZIP="${{ runner.temp }}/Hearth-Mail-notarize.zip"
-          rm -f "$NOTARY_ZIP"
-          ditto -c -k --keepParent "$APP" "$NOTARY_ZIP"
-          scripts/notarize-macos.sh "$NOTARY_ZIP"
-          rm -f "$NOTARY_ZIP"
-
-          # macOS on the self-hosted runner can reject writes inside the built .app under
-          # CARGO_TARGET_DIR ("Operation not permitted" on Contents/CodeResources, stapler error 73).
-          # Copy the signed bundle to a fresh temp directory with ditto before stapling so packaging
-          # uses the stapled copy without mutating the cargo target bundle.
-          STAPLE_DIR="${{ runner.temp }}/stapled-app-${NEXT_TAG}"
-          STAPLED_APP="${STAPLE_DIR}/Hearth Mail.app"
-          rm -rf "$STAPLE_DIR"
-          mkdir -p "$STAPLE_DIR"
-          echo "stapled_app_dir=$STAPLE_DIR" >> "$GITHUB_OUTPUT"
-          ditto "$APP" "$STAPLED_APP"
-
-          xcrun stapler staple "$STAPLED_APP"
-          xcrun stapler validate "$STAPLED_APP"
-          SPCTL_APP="$(spctl -a -vv "$STAPLED_APP" 2>&1)"
-          echo "$SPCTL_APP"
-          grep -q "accepted" <<<"$SPCTL_APP" || { echo "::error::Gatekeeper rejected Hearth Mail.app" >&2; exit 1; }
-          grep -q "source=Notarized Developer ID" <<<"$SPCTL_APP" || { echo "::error::Expected source=Notarized Developer ID for Hearth Mail.app" >&2; exit 1; }
-
-      - name: Stage, sign, notarize and staple release artifacts
-        id: package
-        if: steps.skip_check.outputs.skip != 'true'
-        timeout-minutes: 60
-        env:
-          NEXT_TAG: ${{ steps.bump.outputs.tag }}
           NEXT_VERSION: ${{ steps.bump.outputs.version }}
-          STAPLED_APP_DIR: ${{ steps.notarize_app.outputs.stapled_app_dir }}
-          COPYFILE_DISABLE: "1"
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          : "${STAPLED_APP_DIR:?STAPLED_APP_DIR is required}"
-          STAGE_DIR="${{ runner.temp }}/release-artifacts-${NEXT_TAG}"
-          DMG_ROOT="${{ runner.temp }}/dmg-root-${NEXT_TAG}"
-          APP_DIR="${STAPLED_APP_DIR}"
-          DMG_NAME="Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg"
-          rm -rf "$STAGE_DIR" "$DMG_ROOT"
-          mkdir -p "$STAGE_DIR" "$DMG_ROOT"
-
-          # Updater .app.tar.gz of the notarized + stapled app, Ed25519-signed for tauri-plugin-updater.
-          # The signature binds the version (requireSignedVersion), so latest.json cannot pair a new
-          # version number with an older artifact.
-          UPDATER_TGZ="Hearth-Mail-${NEXT_TAG}-macos-aarch64.app.tar.gz"
-          xcrun stapler validate "$APP_DIR/Hearth Mail.app"
-          tar -C "$APP_DIR" -czf "$STAGE_DIR/$UPDATER_TGZ" "Hearth Mail.app"
-          cargo tauri signer sign --app-version "$NEXT_VERSION" "$STAGE_DIR/$UPDATER_TGZ"
-          test -s "$STAGE_DIR/$UPDATER_TGZ.sig"
-
-          # Clean DMG (app + Applications symlink) built with hdiutil; Tauri's bundle_dmg.sh needs
-          # Finder/AppleScript GUI access, which is unavailable under a headless LaunchAgent.
-          ditto "$APP_DIR/Hearth Mail.app" "$DMG_ROOT/Hearth Mail.app"
-          ln -s /Applications "$DMG_ROOT/Applications"
-          hdiutil create -volname "Hearth Mail" -srcfolder "$DMG_ROOT" -ov -format UDZO "$STAGE_DIR/$DMG_NAME"
-          rm -rf "$DMG_ROOT"
-
-          codesign --force --timestamp --sign "$SIGN_ID" "$STAGE_DIR/$DMG_NAME"
-          codesign --verify --strict --verbose=2 "$STAGE_DIR/$DMG_NAME"
-          scripts/notarize-macos.sh "$STAGE_DIR/$DMG_NAME"
-          xcrun stapler staple "$STAGE_DIR/$DMG_NAME"
-          xcrun stapler validate "$STAGE_DIR/$DMG_NAME"
-          SPCTL_DMG="$(spctl --assess --type open --context context:primary-signature -vv "$STAGE_DIR/$DMG_NAME" 2>&1)"
-          echo "$SPCTL_DMG"
-          grep -q "accepted" <<<"$SPCTL_DMG" || { echo "::error::Gatekeeper rejected DMG" >&2; exit 1; }
-          grep -q "source=Notarized Developer ID" <<<"$SPCTL_DMG" || { echo "::error::Expected source=Notarized Developer ID for DMG" >&2; exit 1; }
-
-          # Checksums over the final, stapled macOS artifacts (combined with Windows in publish-release)
-          (
-            cd "$STAGE_DIR"
-            shasum -a 256 \
-              "$DMG_NAME" \
-              "$UPDATER_TGZ" \
-              "$UPDATER_TGZ.sig" \
-              > SHA256SUMS-macos.txt
-            cat SHA256SUMS-macos.txt
-          )
-          echo "stage_dir=$STAGE_DIR" >> "$GITHUB_OUTPUT"
+          node -e '
+            const fs = require("node:fs");
+            const ver = process.env.NEXT_VERSION;
+            if (!ver) throw new Error("NEXT_VERSION is required");
+            const raw = fs.readFileSync("Cargo.lock", "utf8");
+            const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+            const parts = raw.split(/\r?\n(?=\[\[package\]\])/);
+            let updated = 0;
+            const next = parts.map((block) => {
+              if (!block.startsWith("[[package]]")) return block;
+              if (/^source\s*=/m.test(block)) return block;
+              const replaced = block.replace(/^version\s*=\s*"[^"]*"/m, () => {
+                updated += 1;
+                return `version = "${ver}"`;
+              });
+              return replaced;
+            }).join(eol);
+            if (updated === 0) throw new Error("No workspace packages found in Cargo.lock");
+            fs.writeFileSync("Cargo.lock", next, "utf8");
+            console.log(`Updated ${updated} workspace package version(s) in Cargo.lock to ${ver}`);
+          '
 
       - name: Commit version bump, tag release, and push to main
         id: push_tag
@@ -320,10 +100,9 @@ jobs:
           NEXT_VERSION: ${{ steps.bump.outputs.version }}
         run: |
           # Push the release tag separately first, then bring main up to include the bump commit
-          # via fast-forward or merge (never a rebase). macOS was built from this exact tree and
-          # the Windows and publish jobs check out commit_sha, so rebasing onto a newer main would
-          # make Windows build different code from macOS. Merging the bump commit into origin/main
-          # keeps the tag an ancestor of main so `git describe --tags` finds it on the next release.
+          # via fast-forward or merge (never a rebase). Both macOS and Windows check out commit_sha
+          # in parallel so they always build the exact same tree. Merging the bump commit into
+          # origin/main keeps the tag an ancestor of main so `git describe --tags` finds it next time.
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -333,7 +112,7 @@ jobs:
             exit 1
           fi
 
-          git add Cargo.toml package.json src-tauri/tauri.conf.json
+          git add Cargo.toml Cargo.lock package.json src-tauri/tauri.conf.json
           if git diff --cached --quiet; then
             BUMP_SHA="$(git rev-parse HEAD)"
             git tag -a "${NEXT_TAG}" -m "Hearth Mail ${NEXT_TAG}" "${BUMP_SHA}"
@@ -441,7 +220,18 @@ jobs:
                 fi
 
                 if [ "${LOCK_CONFLICT}" -eq 1 ]; then
-                  git checkout --theirs -- Cargo.lock
+                  git checkout --ours -- Cargo.lock
+                  node -e '
+                    const fs = require("node:fs");
+                    const ver = process.env.NEXT_VERSION;
+                    const raw = fs.readFileSync("Cargo.lock", "utf8");
+                    const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+                    const next = raw.split(/\r?\n(?=\[\[package\]\])/).map((block) => {
+                      if (!block.startsWith("[[package]]") || /^source\s*=/m.test(block)) return block;
+                      return block.replace(/^version\s*=\s*"[^"]*"/m, `version = "${ver}"`);
+                    }).join(eol);
+                    fs.writeFileSync("Cargo.lock", next, "utf8");
+                  '
                   git add -- Cargo.lock
                 fi
 
@@ -478,34 +268,294 @@ jobs:
           fi
           echo "commit_sha=${BUMP_SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Create draft GitHub Release with macOS assets
+      - name: Create draft GitHub Release
         if: steps.skip_check.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           NEXT_TAG: ${{ steps.bump.outputs.tag }}
-          STAGE_DIR: ${{ steps.package.outputs.stage_dir }}
         run: |
-          UPDATER_TGZ="Hearth-Mail-${NEXT_TAG}-macos-aarch64.app.tar.gz"
-
           # Keep as draft until BOTH macOS and Windows jobs succeed; publish-release writes
           # latest.json and SHA256SUMS.txt once and flips --draft=false --latest.
           gh release create "${NEXT_TAG}" \
-            "${STAGE_DIR}/Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg" \
-            "${STAGE_DIR}/${UPDATER_TGZ}" \
-            "${STAGE_DIR}/${UPDATER_TGZ}.sig" \
             --title "Hearth Mail ${NEXT_TAG}" \
             --generate-notes \
             --draft
 
+  release-macos:
+    name: Build & Notarize macOS Release
+    needs: [prepare-release]
+    if: needs.prepare-release.outputs.skip != 'true'
+    runs-on: [self-hosted, macOS, hearth-mail-mac]
+    environment:
+      name: Mac app
+      url: https://github.com/gu-xie/hearth-mail/releases/latest
+    env:
+      CARGO_TARGET_DIR: /Users/guxie/src/actions-runner-hearth-mail/_shared-cargo-target
+    steps:
+      - name: Checkout bumped release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-release.outputs.commit_sha }}
+
+      - name: Configure local toolchain PATH
+        run: |
+          echo "/Users/guxie/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+
+      - name: Verify bumped release version
+        env:
+          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          TAURI_VER="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          if [ "$PKG_VER" != "$EXPECTED_VERSION" ] || [ "$TAURI_VER" != "$EXPECTED_VERSION" ]; then
+            echo "::error::Checked-out manifest version mismatch: expected ${EXPECTED_VERSION}, got package.json=${PKG_VER} tauri.conf.json=${TAURI_VER}" >&2
+            exit 1
+          fi
+
+      - name: Install frontend dependencies, check bundle identity, build frontend, test, and run clippy
+        run: |
+          node scripts/check-bundle-identity.mjs
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm test
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Prepare Apple Developer ID signing
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          # Releases must be signed + notarized: fail fast with exact secret names rather than
+          # publishing an unsigned or Gatekeeper-blocked build. Never print secret values.
+          MISSING_SECRETS=()
+          for var_name in \
+            APPLE_ID \
+            APPLE_APP_SPECIFIC_PASSWORD \
+            APPLE_TEAM_ID \
+            TAURI_SIGNING_PRIVATE_KEY \
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!var_name:-}" ]; then
+              MISSING_SECRETS+=("${var_name}")
+            fi
+          done
+          if [ -n "${MACOS_CERT_P12_BASE64:-}" ]; then
+            if [ -z "${MACOS_CERT_PASSWORD:-}" ]; then
+              MISSING_SECRETS+=("MACOS_CERT_PASSWORD")
+            fi
+          elif [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            MISSING_SECRETS+=("APPLE_SIGNING_IDENTITY (or MACOS_CERT_P12_BASE64 + MACOS_CERT_PASSWORD)")
+          fi
+          if [ "${#MISSING_SECRETS[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub repository secrets for signed/notarized release: ${MISSING_SECRETS[*]}" >&2
+            exit 1
+          fi
+          if [ "${APPLE_TEAM_ID}" != "9XEWRZS44Q" ]; then
+            echo "::error::APPLE_TEAM_ID secret does not match the expected Apple Team ID (9XEWRZS44Q)" >&2
+            exit 1
+          fi
+
+          if [ -n "${MACOS_CERT_P12_BASE64:-}" ]; then
+            # Portable mode: import the Developer ID cert into an isolated temporary keychain.
+            KEYCHAIN_PATH="${RUNNER_TEMP}/hearth-signing-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.keychain-db"
+            CERT_PATH="${RUNNER_TEMP}/hearth-cert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.p12"
+            ORIG_KEYCHAINS_FILE="${RUNNER_TEMP}/hearth-orig-keychains-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.txt"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+            echo "::add-mask::${KEYCHAIN_PASS}"
+
+            {
+              echo "SIGNING_KEYCHAIN_PATH=${KEYCHAIN_PATH}"
+              echo "SIGNING_CERT_PATH=${CERT_PATH}"
+              echo "SIGNING_ORIG_KEYCHAINS_FILE=${ORIG_KEYCHAINS_FILE}"
+            } >> "$GITHUB_ENV"
+
+            printf '%s' "${MACOS_CERT_P12_BASE64}" | base64 --decode > "${CERT_PATH}"
+            security list-keychains -d user | tr -d '"' | sed 's/^ *//' > "${ORIG_KEYCHAINS_FILE}"
+            security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security import "${CERT_PATH}" -k "${KEYCHAIN_PATH}" -P "${MACOS_CERT_PASSWORD}" \
+              -T /usr/bin/codesign -T /usr/bin/security
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}" >/dev/null
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" $(cat "${ORIG_KEYCHAINS_FILE}")
+
+            SIGN_ID="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk '/Developer ID Application/ {print $2; exit}')"
+          else
+            # Self-hosted mode: use an identity that already lives in this runner's keychain.
+            SIGN_ID="${APPLE_SIGNING_IDENTITY:-}"
+          fi
+
+          if [ -z "${SIGN_ID}" ]; then
+            echo "::error::No Developer ID Application signing identity available (set APPLE_SIGNING_IDENTITY or MACOS_CERT_P12_BASE64)" >&2
+            exit 1
+          fi
+          echo "::add-mask::${SIGN_ID}"
+          echo "SIGN_ID=${SIGN_ID}" >> "$GITHUB_ENV"
+
+      - name: Build signed macOS .app bundle (Hardened Runtime)
+        timeout-minutes: 30
+        env:
+          # Tauri signs the .app with Hardened Runtime + secure timestamp. Notarization is done
+          # explicitly below, so APPLE_ID / APPLE_PASSWORD are deliberately NOT passed to Tauri.
+          APPLE_SIGNING_IDENTITY: ${{ env.SIGN_ID }}
+          # Embed the official Hearth Mail Google OAuth client at compile time ONLY in official
+          # releases. Empty values are tolerated (the build omits "Sign in with Google" and falls
+          # back to IMAP + app password). Never echo or log these values.
+          HEARTH_GOOGLE_CLIENT_ID: ${{ vars.HEARTH_GOOGLE_CLIENT_ID }}
+          HEARTH_GOOGLE_CLIENT_SECRET: ${{ secrets.HEARTH_GOOGLE_CLIENT_SECRET }}
+        run: |
+          # Frontend was already built above; disable createUpdaterArtifacts here because the
+          # release .app.tar.gz is created and Ed25519-signed from the notarized, stapled .app below.
+          CFG="${{ runner.temp }}/macos-release-build.json"
+          printf '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}' > "$CFG"
+          cargo tauri build --ci --bundles app --config "$CFG" -- --locked
+
+      - name: Verify code signature and bundle identity
+        run: |
+          APP="${CARGO_TARGET_DIR}/release/bundle/macos/Hearth Mail.app"
+          node scripts/check-bundle-identity.mjs --app "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          FLAGS="$(codesign -dv --verbose=4 "$APP" 2>&1)"
+          grep -E "^Identifier=|^Authority=Developer ID Application|^flags=|^Timestamp=|^TeamIdentifier=" <<<"$FLAGS"
+          grep -q "^Identifier=com\.hearthmail\.app$" <<<"$FLAGS" || { echo "::error::Signed Identifier is not com.hearthmail.app" >&2; exit 1; }
+          grep -q "^TeamIdentifier=9XEWRZS44Q$" <<<"$FLAGS" || { echo "::error::Signed TeamIdentifier is not 9XEWRZS44Q" >&2; exit 1; }
+          grep -q "^Authority=Developer ID Application:" <<<"$FLAGS" || { echo "::error::Not signed with Developer ID Application certificate" >&2; exit 1; }
+          grep -q "flags=.*runtime" <<<"$FLAGS" || { echo "::error::Hardened Runtime is not enabled" >&2; exit 1; }
+          grep -q "^Timestamp=" <<<"$FLAGS" || { echo "::error::Secure timestamp missing" >&2; exit 1; }
+
+      - name: Run built-binary smoke test
+        env:
+          HEARTH_DEMO_MODE: "1"
+          HEARTH_DB_PATH: ${{ runner.temp }}/hearth-release-smoke.db
+          HEARTH_CONFIG_PATH: ${{ runner.temp }}/hearth-release-smoke.toml
+        run: |
+          rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
+          "${CARGO_TARGET_DIR}/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test
+          rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
+
+      - name: Notarize and staple Hearth Mail.app
+        id: notarize_app
+        timeout-minutes: 60
+        env:
+          NEXT_TAG: ${{ needs.prepare-release.outputs.tag }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          APP="${CARGO_TARGET_DIR}/release/bundle/macos/Hearth Mail.app"
+          NOTARY_ZIP="${{ runner.temp }}/Hearth-Mail-notarize.zip"
+          rm -f "$NOTARY_ZIP"
+          ditto -c -k --keepParent "$APP" "$NOTARY_ZIP"
+          scripts/notarize-macos.sh "$NOTARY_ZIP"
+          rm -f "$NOTARY_ZIP"
+
+          # macOS on the self-hosted runner can reject writes inside the built .app under
+          # CARGO_TARGET_DIR ("Operation not permitted" on Contents/CodeResources, stapler error 73).
+          # Copy the signed bundle to a fresh temp directory with ditto before stapling so packaging
+          # uses the stapled copy without mutating the cargo target bundle.
+          STAPLE_DIR="${{ runner.temp }}/stapled-app-${NEXT_TAG}"
+          STAPLED_APP="${STAPLE_DIR}/Hearth Mail.app"
+          rm -rf "$STAPLE_DIR"
+          mkdir -p "$STAPLE_DIR"
+          echo "stapled_app_dir=$STAPLE_DIR" >> "$GITHUB_OUTPUT"
+          ditto "$APP" "$STAPLED_APP"
+
+          xcrun stapler staple "$STAPLED_APP"
+          xcrun stapler validate "$STAPLED_APP"
+          SPCTL_APP="$(spctl -a -vv "$STAPLED_APP" 2>&1)"
+          echo "$SPCTL_APP"
+          grep -q "accepted" <<<"$SPCTL_APP" || { echo "::error::Gatekeeper rejected Hearth Mail.app" >&2; exit 1; }
+          grep -q "source=Notarized Developer ID" <<<"$SPCTL_APP" || { echo "::error::Expected source=Notarized Developer ID for Hearth Mail.app" >&2; exit 1; }
+
+      - name: Stage, sign, notarize and staple release artifacts
+        id: package
+        timeout-minutes: 60
+        env:
+          NEXT_TAG: ${{ needs.prepare-release.outputs.tag }}
+          NEXT_VERSION: ${{ needs.prepare-release.outputs.version }}
+          STAPLED_APP_DIR: ${{ steps.notarize_app.outputs.stapled_app_dir }}
+          COPYFILE_DISABLE: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          : "${STAPLED_APP_DIR:?STAPLED_APP_DIR is required}"
+          STAGE_DIR="${{ runner.temp }}/release-artifacts-${NEXT_TAG}"
+          DMG_ROOT="${{ runner.temp }}/dmg-root-${NEXT_TAG}"
+          APP_DIR="${STAPLED_APP_DIR}"
+          DMG_NAME="Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg"
+          rm -rf "$STAGE_DIR" "$DMG_ROOT"
+          mkdir -p "$STAGE_DIR" "$DMG_ROOT"
+
+          # Updater .app.tar.gz of the notarized + stapled app, Ed25519-signed for tauri-plugin-updater.
+          # The signature binds the version (requireSignedVersion), so latest.json cannot pair a new
+          # version number with an older artifact.
+          UPDATER_TGZ="Hearth-Mail-${NEXT_TAG}-macos-aarch64.app.tar.gz"
+          xcrun stapler validate "$APP_DIR/Hearth Mail.app"
+          tar -C "$APP_DIR" -czf "$STAGE_DIR/$UPDATER_TGZ" "Hearth Mail.app"
+          cargo tauri signer sign --app-version "$NEXT_VERSION" "$STAGE_DIR/$UPDATER_TGZ"
+          test -s "$STAGE_DIR/$UPDATER_TGZ.sig"
+
+          # Clean DMG (app + Applications symlink) built with hdiutil; Tauri's bundle_dmg.sh needs
+          # Finder/AppleScript GUI access, which is unavailable under a headless LaunchAgent.
+          ditto "$APP_DIR/Hearth Mail.app" "$DMG_ROOT/Hearth Mail.app"
+          ln -s /Applications "$DMG_ROOT/Applications"
+          hdiutil create -volname "Hearth Mail" -srcfolder "$DMG_ROOT" -ov -format UDZO "$STAGE_DIR/$DMG_NAME"
+          rm -rf "$DMG_ROOT"
+
+          codesign --force --timestamp --sign "$SIGN_ID" "$STAGE_DIR/$DMG_NAME"
+          codesign --verify --strict --verbose=2 "$STAGE_DIR/$DMG_NAME"
+          scripts/notarize-macos.sh "$STAGE_DIR/$DMG_NAME"
+          xcrun stapler staple "$STAGE_DIR/$DMG_NAME"
+          xcrun stapler validate "$STAGE_DIR/$DMG_NAME"
+          SPCTL_DMG="$(spctl --assess --type open --context context:primary-signature -vv "$STAGE_DIR/$DMG_NAME" 2>&1)"
+          echo "$SPCTL_DMG"
+          grep -q "accepted" <<<"$SPCTL_DMG" || { echo "::error::Gatekeeper rejected DMG" >&2; exit 1; }
+          grep -q "source=Notarized Developer ID" <<<"$SPCTL_DMG" || { echo "::error::Expected source=Notarized Developer ID for DMG" >&2; exit 1; }
+
+          # Checksums over the final, stapled macOS artifacts (combined with Windows in publish-release)
+          (
+            cd "$STAGE_DIR"
+            shasum -a 256 \
+              "$DMG_NAME" \
+              "$UPDATER_TGZ" \
+              "$UPDATER_TGZ.sig" \
+              > SHA256SUMS-macos.txt
+            cat SHA256SUMS-macos.txt
+          )
+          echo "stage_dir=$STAGE_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Upload macOS release assets to draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_TAG: ${{ needs.prepare-release.outputs.tag }}
+          STAGE_DIR: ${{ steps.package.outputs.stage_dir }}
+        run: |
+          UPDATER_TGZ="Hearth-Mail-${NEXT_TAG}-macos-aarch64.app.tar.gz"
+
+          gh release upload "${NEXT_TAG}" \
+            "${STAGE_DIR}/Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg" \
+            "${STAGE_DIR}/${UPDATER_TGZ}" \
+            "${STAGE_DIR}/${UPDATER_TGZ}.sig" \
+            --clobber
+
       - name: Upload macOS release metadata for publish job
-        if: steps.skip_check.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: macos-release-meta
           if-no-files-found: error
           retention-days: 1
           path: |
-            ${{ steps.package.outputs.stage_dir }}/Hearth-Mail-${{ steps.bump.outputs.tag }}-macos-aarch64.app.tar.gz.sig
+            ${{ steps.package.outputs.stage_dir }}/Hearth-Mail-${{ needs.prepare-release.outputs.tag }}-macos-aarch64.app.tar.gz.sig
             ${{ steps.package.outputs.stage_dir }}/SHA256SUMS-macos.txt
 
       - name: Clean up release staging directories
@@ -533,8 +583,8 @@ jobs:
 
   release-windows:
     name: Build & Sign Windows Release
-    needs: [release-macos]
-    if: needs.release-macos.outputs.skip != 'true'
+    needs: [prepare-release]
+    if: needs.prepare-release.outputs.skip != 'true'
     runs-on: windows-latest
     environment:
       name: Windows app
@@ -546,12 +596,12 @@ jobs:
       - name: Checkout bumped release commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release-macos.outputs.commit_sha }}
+          ref: ${{ needs.prepare-release.outputs.commit_sha }}
 
       - name: Verify bumped release version and signing secrets
         shell: pwsh
         env:
-          EXPECTED_VERSION: ${{ needs.release-macos.outputs.version }}
+          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -582,18 +632,35 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+
+      - name: Exclude build paths from Windows Defender and resolve NSIS cache path
+        shell: pwsh
+        run: |
+          try {
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:CARGO_HOME) | Where-Object { $_ }
+            if ($paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
+            }
+          } catch {}
+          $nsisCache = Join-Path $env:LOCALAPPDATA "tauri\NSIS"
+          New-Item -ItemType Directory -Force -Path $nsisCache | Out-Null
+          "TAURI_NSIS_CACHE_DIR=$nsisCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "windows-rust-release-v1"
+          shared-key: "windows-rust-release-v2"
 
       - name: Install Tauri CLI
         uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli@2.13.1
+
+      - name: Cache Tauri NSIS tooling
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TAURI_NSIS_CACHE_DIR }}
+          key: tauri-nsis-windows-v2
 
       - name: Install frontend dependencies and check bundle identity
         run: |
@@ -607,7 +674,7 @@ jobs:
           # releases. Never echo or log these values.
           HEARTH_GOOGLE_CLIENT_ID: ${{ vars.HEARTH_GOOGLE_CLIENT_ID }}
           HEARTH_GOOGLE_CLIENT_SECRET: ${{ secrets.HEARTH_GOOGLE_CLIENT_SECRET }}
-        run: cargo tauri build --ci --no-bundle --no-sign
+        run: cargo tauri build --ci --no-bundle --no-sign -- --locked
 
       - name: Verify built Windows application binary exists
         shell: pwsh
@@ -655,7 +722,7 @@ jobs:
         id: bundle_nsis
         shell: pwsh
         env:
-          NEXT_TAG: ${{ needs.release-macos.outputs.tag }}
+          NEXT_TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           $cfg = Join-Path $env:RUNNER_TEMP "win-nsis-bundle.json"
           [System.IO.File]::WriteAllText($cfg, '{"bundle":{"createUpdaterArtifacts":false}}')
@@ -712,7 +779,7 @@ jobs:
       - name: Compute updater signature over final signed NSIS installer and SHA256 checksums
         shell: pwsh
         env:
-          NEXT_VERSION: ${{ needs.release-macos.outputs.version }}
+          NEXT_VERSION: ${{ needs.prepare-release.outputs.version }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -741,7 +808,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          NEXT_TAG: ${{ needs.release-macos.outputs.tag }}
+          NEXT_TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           gh release upload "$env:NEXT_TAG" `
             "${{ steps.bundle_nsis.outputs.setup_path }}" `
@@ -765,8 +832,8 @@ jobs:
 
   publish-release:
     name: Finalize & Publish Multi-Platform Release
-    needs: [release-macos, release-windows]
-    if: needs.release-macos.outputs.skip != 'true'
+    needs: [prepare-release, release-macos, release-windows]
+    if: needs.prepare-release.outputs.skip != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -774,7 +841,7 @@ jobs:
       - name: Checkout bumped release commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release-macos.outputs.commit_sha }}
+          ref: ${{ needs.prepare-release.outputs.commit_sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -784,20 +851,20 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: macos-release-meta
-          path: ${{ runner.temp }}/release-publish-${{ needs.release-macos.outputs.tag }}
+          path: ${{ runner.temp }}/release-publish-${{ needs.prepare-release.outputs.tag }}
 
       - name: Download Windows release metadata
         uses: actions/download-artifact@v4
         with:
           name: windows-release-meta
-          path: ${{ runner.temp }}/release-publish-${{ needs.release-macos.outputs.tag }}
+          path: ${{ runner.temp }}/release-publish-${{ needs.prepare-release.outputs.tag }}
 
       - name: Generate multi-platform latest.json, SHA256SUMS.txt, and publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          NEXT_TAG: ${{ needs.release-macos.outputs.tag }}
-          NEXT_VERSION: ${{ needs.release-macos.outputs.version }}
-          STAGE_DIR: ${{ runner.temp }}/release-publish-${{ needs.release-macos.outputs.tag }}
+          NEXT_TAG: ${{ needs.prepare-release.outputs.tag }}
+          NEXT_VERSION: ${{ needs.prepare-release.outputs.version }}
+          STAGE_DIR: ${{ runner.temp }}/release-publish-${{ needs.prepare-release.outputs.tag }}
         run: |
           MACOS_DMG="Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg"
           MACOS_UPDATER_TGZ="Hearth-Mail-${NEXT_TAG}-macos-aarch64.app.tar.gz"

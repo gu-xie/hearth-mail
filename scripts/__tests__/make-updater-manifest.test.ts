@@ -188,13 +188,17 @@ describe("make-updater-manifest", () => {
       "utf8",
     );
 
-    // No version-bump race: bump-version.mjs runs once (in macOS job), Windows checks out commit_sha.
+    // No version-bump race: bump-version.mjs runs once (in prepare-release); macOS and Windows
+    // run in parallel from the same prepared commit_sha.
     expect(workflow.match(/scripts\/bump-version\.mjs/g)).toHaveLength(2); // shouldSkipRelease + bump
-    expect(workflow).toContain("ref: ${{ needs.release-macos.outputs.commit_sha }}");
+    const prepareIdx = workflow.indexOf("  prepare-release:");
+    expect(prepareIdx).toBeGreaterThan(-1);
     const macSection = workflow.slice(
       workflow.indexOf("  release-macos:"),
       workflow.indexOf("  release-windows:"),
     );
+    expect(macSection).toContain("needs: [prepare-release]");
+    expect(macSection).toContain("ref: ${{ needs.prepare-release.outputs.commit_sha }}");
     expect(macSection).toContain(
       "    environment:\n      name: Mac app\n      url: https://github.com/gu-xie/hearth-mail/releases/latest",
     );
@@ -202,6 +206,8 @@ describe("make-updater-manifest", () => {
       workflow.indexOf("  release-windows:"),
       workflow.indexOf("  publish-release:"),
     );
+    expect(winSection).toContain("needs: [prepare-release]");
+    expect(winSection).toContain("ref: ${{ needs.prepare-release.outputs.commit_sha }}");
     expect(winSection).toContain(
       "    environment:\n      name: Windows app\n      url: https://github.com/gu-xie/hearth-mail/releases/latest",
     );
@@ -246,7 +252,7 @@ describe("make-updater-manifest", () => {
 
     // Publish job waits for BOTH macOS and Windows and writes latest.json & SHA256SUMS.txt once.
     const publishSection = workflow.slice(workflow.indexOf("  publish-release:"));
-    expect(publishSection).toContain("needs: [release-macos, release-windows]");
+    expect(publishSection).toContain("needs: [prepare-release, release-macos, release-windows]");
     expect(publishSection).toContain("--platform darwin-aarch64");
     expect(publishSection).toContain("--platform windows-x86_64");
     expect(publishSection).toContain("SHA256SUMS.txt");
@@ -270,9 +276,9 @@ describe("make-updater-manifest", () => {
 
     const rustJob = ci.slice(rustIdx, nsisIdx);
     expect(rustJob).toContain("runs-on: windows-latest");
-    expect(rustJob).toContain("cargo clippy --workspace --all-targets -- -D warnings");
-    expect(rustJob).toContain("cargo nextest run --workspace --no-fail-fast");
-    expect(rustJob).toContain("cargo test --workspace --doc");
+    expect(rustJob).toContain("cargo clippy --locked --workspace --all-targets -- -D warnings");
+    expect(rustJob).toContain("cargo nextest run --locked --workspace --no-fail-fast");
+    expect(rustJob).toContain("cargo test --locked --workspace --doc");
     expect(rustJob).not.toContain("azure/login");
     expect(rustJob).not.toContain("artifact-signing-action");
     expect(rustJob).not.toContain("id-token: write");

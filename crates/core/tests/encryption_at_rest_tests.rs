@@ -851,128 +851,150 @@ fn uncheckpointed_wal_frames_are_preserved_with_zero_data_loss() {
     let _ = std::fs::remove_dir_all(&snap_dir);
 }
 
-#[test]
-fn fault_injection_recovers_cleanly_at_every_single_migration_step() {
-    let all_points = [
-        MigrationFaultPoint::AfterStagingCreated,
-        MigrationFaultPoint::MidExport,
-        MigrationFaultPoint::AfterExportBeforeVerify,
-        MigrationFaultPoint::AfterVerifyBeforeKeyPersist,
-        MigrationFaultPoint::AfterKeyPersistBeforeSwap,
-        MigrationFaultPoint::AfterSwapBeforeSidecarDelete,
-        MigrationFaultPoint::AfterSidecarDelete,
-    ];
+fn assert_fault_injection_recovers_cleanly(fault_point: MigrationFaultPoint) {
+    let dir = temp_dir(&format!("hearth-fault-{fault_point:?}"));
+    let db_path = dir.join("hearth.db");
 
-    for fault_point in all_points {
-        let dir = temp_dir(&format!("hearth-fault-{fault_point:?}"));
-        let db_path = dir.join("hearth.db");
-
-        let expected_counts: BTreeMap<String, i64>;
-        {
-            let plain_db = Database::open_file(&db_path).expect("create plaintext db");
-            seed_full_representative_db(&plain_db);
-            expected_counts = collect_all_table_counts(&plain_db);
-        }
-
-        // For post-swap fault points, also plant a dummy plaintext -wal sidecar beforehand to prove
-        // recovery cleans it up BEFORE SQLCipher opens the swapped encrypted DB!
-        if matches!(fault_point, MigrationFaultPoint::AfterSwapBeforeSidecarDelete) {
-            std::fs::write(sidecar_path(&db_path, "-wal"), b"stale-plaintext-wal-bytes").unwrap();
-        }
-
-        let key_store = InMemoryDbKeyStore::new();
-        let hook = move |pt: MigrationFaultPoint| -> std::result::Result<(), String> {
-            if pt == fault_point {
-                Err(format!("injected crash at {pt:?}"))
-            } else {
-                Ok(())
-            }
-        };
-
-        let first_attempt =
-            open_or_migrate_encrypted_db_with_fault_hook(&db_path, &key_store, None, Some(&hook));
-        assert!(
-            first_attempt.is_err(),
-            "fault injection at {fault_point:?} should abort first attempt"
-        );
-
-        // Verify expected post-crash disk & key invariants before relaunch
-        match fault_point {
-            MigrationFaultPoint::AfterStagingCreated
-            | MigrationFaultPoint::MidExport
-            | MigrationFaultPoint::AfterExportBeforeVerify
-            | MigrationFaultPoint::AfterVerifyBeforeKeyPersist => {
-                assert_eq!(
-                    inspect_db_file(&db_path).unwrap(),
-                    DbFileState::Plaintext,
-                    "original plaintext DB must be untouched at {fault_point:?}"
-                );
-                assert_eq!(
-                    key_store.load_key(),
-                    KeyLookup::NotFound,
-                    "key must not be persisted yet at {fault_point:?}"
-                );
-            }
-            MigrationFaultPoint::AfterKeyPersistBeforeSwap => {
-                assert_eq!(
-                    inspect_db_file(&db_path).unwrap(),
-                    DbFileState::Plaintext,
-                    "DB is still plaintext right before swap"
-                );
-                assert!(
-                    matches!(key_store.load_key(), KeyLookup::Found(_)),
-                    "key must already be persisted BEFORE swap"
-                );
-                assert!(
-                    staging_path(&db_path).exists(),
-                    "verified staging file must exist right before swap"
-                );
-            }
-            MigrationFaultPoint::AfterSwapBeforeSidecarDelete
-            | MigrationFaultPoint::AfterSidecarDelete => {
-                assert_eq!(
-                    inspect_db_file(&db_path).unwrap(),
-                    DbFileState::Encrypted,
-                    "DB must already be encrypted after swap at {fault_point:?}"
-                );
-                assert!(matches!(key_store.load_key(), KeyLookup::Found(_)));
-            }
-        }
-
-        // Relaunch with NO fault hook -> must complete/recover cleanly with ZERO data loss!
-        let recovered = open_or_migrate_encrypted_db(&db_path, &key_store, None)
-            .unwrap_or_else(|e| panic!("relaunch recovery failed after {fault_point:?}: {e}"));
-
-        match fault_point {
-            MigrationFaultPoint::AfterSwapBeforeSidecarDelete
-            | MigrationFaultPoint::AfterSidecarDelete => {
-                assert_eq!(recovered.status, DbOpenStatus::OpenedEncrypted);
-            }
-            _ => {
-                assert_eq!(recovered.status, DbOpenStatus::MigratedToEncrypted);
-            }
-        }
-
-        assert_eq!(inspect_db_file(&db_path).unwrap(), DbFileState::Encrypted);
-        assert!(
-            !staging_path(&db_path).exists(),
-            "staging file must be cleaned after recovery from {fault_point:?}"
-        );
-        assert_eq!(
-            collect_all_table_counts(&recovered.db),
-            expected_counts,
-            "row counts must match identically after recovery from {fault_point:?}"
-        );
-
-        let uv: i64 = recovered
-            .db
-            .with_connection(|c| Ok(c.pragma_query_value(None, "user_version", |r| r.get(0))?))
-            .unwrap();
-        assert_eq!(uv, 42);
-
-        drop(recovered);
-        let _ = std::fs::remove_dir_all(&dir);
+    let expected_counts: BTreeMap<String, i64>;
+    {
+        let plain_db = Database::open_file(&db_path).expect("create plaintext db");
+        seed_full_representative_db(&plain_db);
+        expected_counts = collect_all_table_counts(&plain_db);
     }
+
+    // For post-swap fault points, also plant a dummy plaintext -wal sidecar beforehand to prove
+    // recovery cleans it up BEFORE SQLCipher opens the swapped encrypted DB!
+    if matches!(fault_point, MigrationFaultPoint::AfterSwapBeforeSidecarDelete) {
+        std::fs::write(sidecar_path(&db_path, "-wal"), b"stale-plaintext-wal-bytes").unwrap();
+    }
+
+    let key_store = InMemoryDbKeyStore::new();
+    let hook = move |pt: MigrationFaultPoint| -> std::result::Result<(), String> {
+        if pt == fault_point {
+            Err(format!("injected crash at {pt:?}"))
+        } else {
+            Ok(())
+        }
+    };
+
+    let first_attempt =
+        open_or_migrate_encrypted_db_with_fault_hook(&db_path, &key_store, None, Some(&hook));
+    assert!(
+        first_attempt.is_err(),
+        "fault injection at {fault_point:?} should abort first attempt"
+    );
+
+    // Verify expected post-crash disk & key invariants before relaunch
+    match fault_point {
+        MigrationFaultPoint::AfterStagingCreated
+        | MigrationFaultPoint::MidExport
+        | MigrationFaultPoint::AfterExportBeforeVerify
+        | MigrationFaultPoint::AfterVerifyBeforeKeyPersist => {
+            assert_eq!(
+                inspect_db_file(&db_path).unwrap(),
+                DbFileState::Plaintext,
+                "original plaintext DB must be untouched at {fault_point:?}"
+            );
+            assert_eq!(
+                key_store.load_key(),
+                KeyLookup::NotFound,
+                "key must not be persisted yet at {fault_point:?}"
+            );
+        }
+        MigrationFaultPoint::AfterKeyPersistBeforeSwap => {
+            assert_eq!(
+                inspect_db_file(&db_path).unwrap(),
+                DbFileState::Plaintext,
+                "DB is still plaintext right before swap"
+            );
+            assert!(
+                matches!(key_store.load_key(), KeyLookup::Found(_)),
+                "key must already be persisted BEFORE swap"
+            );
+            assert!(
+                staging_path(&db_path).exists(),
+                "verified staging file must exist right before swap"
+            );
+        }
+        MigrationFaultPoint::AfterSwapBeforeSidecarDelete
+        | MigrationFaultPoint::AfterSidecarDelete => {
+            assert_eq!(
+                inspect_db_file(&db_path).unwrap(),
+                DbFileState::Encrypted,
+                "DB must already be encrypted after swap at {fault_point:?}"
+            );
+            assert!(matches!(key_store.load_key(), KeyLookup::Found(_)));
+        }
+    }
+
+    // Relaunch with NO fault hook -> must complete/recover cleanly with ZERO data loss!
+    let recovered = open_or_migrate_encrypted_db(&db_path, &key_store, None)
+        .unwrap_or_else(|e| panic!("relaunch recovery failed after {fault_point:?}: {e}"));
+
+    match fault_point {
+        MigrationFaultPoint::AfterSwapBeforeSidecarDelete
+        | MigrationFaultPoint::AfterSidecarDelete => {
+            assert_eq!(recovered.status, DbOpenStatus::OpenedEncrypted);
+        }
+        _ => {
+            assert_eq!(recovered.status, DbOpenStatus::MigratedToEncrypted);
+        }
+    }
+
+    assert_eq!(inspect_db_file(&db_path).unwrap(), DbFileState::Encrypted);
+    assert!(
+        !staging_path(&db_path).exists(),
+        "staging file must be cleaned after recovery from {fault_point:?}"
+    );
+    assert_eq!(
+        collect_all_table_counts(&recovered.db),
+        expected_counts,
+        "row counts must match identically after recovery from {fault_point:?}"
+    );
+
+    let uv: i64 = recovered
+        .db
+        .with_connection(|c| Ok(c.pragma_query_value(None, "user_version", |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(uv, 42);
+
+    drop(recovered);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fault_injection_recovers_after_staging_created() {
+    assert_fault_injection_recovers_cleanly(MigrationFaultPoint::AfterStagingCreated);
+}
+
+#[test]
+fn fault_injection_recovers_mid_export() {
+    assert_fault_injection_recovers_cleanly(MigrationFaultPoint::MidExport);
+}
+
+#[test]
+fn fault_injection_recovers_after_export_before_verify() {
+    assert_fault_injection_recovers_cleanly(MigrationFaultPoint::AfterExportBeforeVerify);
+}
+
+#[test]
+fn fault_injection_recovers_after_verify_before_key_persist() {
+    assert_fault_injection_recovers_cleanly(MigrationFaultPoint::AfterVerifyBeforeKeyPersist);
+}
+
+#[test]
+fn fault_injection_recovers_after_key_persist_before_swap() {
+    assert_fault_injection_recovers_cleanly(MigrationFaultPoint::AfterKeyPersistBeforeSwap);
+}
+
+#[test]
+fn fault_injection_recovers_after_swap_before_sidecar_delete() {
+    assert_fault_injection_recovers_cleanly(MigrationFaultPoint::AfterSwapBeforeSidecarDelete);
+}
+
+#[test]
+fn fault_injection_recovers_after_sidecar_delete() {
+    assert_fault_injection_recovers_cleanly(MigrationFaultPoint::AfterSidecarDelete);
 }
 
 #[test]

@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -158,17 +158,17 @@ jobs:
           [ -f dist/index.html ] || printf '<!doctype html>\n' > dist/index.html
 
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Run encryption timing benchmark
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_bench != 'false' }}
         env:
           HEARTH_BENCH_COLD_START_RUNS: "5"
           HEARTH_BENCH_SYNC_RUNS: "3"
-        run: cargo test -p hearth-core --release --test encryption_bench -- --ignored --nocapture
+        run: cargo test --locked -p hearth-core --release --test encryption_bench -- --ignored --nocapture
 
       - name: Run smoke test
         env:
@@ -177,7 +177,7 @@ jobs:
           HEARTH_CONFIG_PATH: ${{ runner.temp }}/hearth-ci-smoke-${{ github.run_id }}.toml
         run: |
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
-          cargo run -p hearth-mail -- --smoke-test
+          cargo run --locked -p hearth-mail -- --smoke-test
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
 
   windows-rust-check:
@@ -195,10 +195,20 @@ jobs:
         with:
           components: clippy
 
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:CARGO_HOME) | Where-Object { $_ }
+            if ($paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
+            }
+          } catch {}
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "windows-rust-debug-v1"
+          shared-key: "windows-rust-debug-v2"
           cache-on-failure: true
 
       - name: Install cargo-nextest
@@ -215,18 +225,18 @@ jobs:
           }
 
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run workspace tests (nextest)
-        run: cargo nextest run --workspace --no-fail-fast
+        run: cargo nextest run --locked --workspace --no-fail-fast
 
       - name: Run workspace doc tests
-        run: cargo test --workspace --doc
+        run: cargo test --locked --workspace --doc
 
   windows-nsis-build:
     name: Windows Unsigned NSIS Build
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_windows_nsis != 'false' || (github.event_name == 'push' && needs.changes.outputs.run_rust != 'false')) }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows_nsis != 'false') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -243,10 +253,23 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Exclude build paths from Windows Defender and resolve NSIS cache path
+        shell: pwsh
+        run: |
+          try {
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:CARGO_HOME) | Where-Object { $_ }
+            if ($paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
+            }
+          } catch {}
+          $nsisCache = Join-Path $env:LOCALAPPDATA "tauri\NSIS"
+          New-Item -ItemType Directory -Force -Path $nsisCache | Out-Null
+          "TAURI_NSIS_CACHE_DIR=$nsisCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "windows-rust-release-v1"
+          shared-key: "windows-rust-release-v2"
           cache-on-failure: true
 
       - name: Install Tauri CLI
@@ -257,8 +280,8 @@ jobs:
       - name: Cache Tauri NSIS tooling
         uses: actions/cache@v4
         with:
-          path: ~\AppData\Local\tauri\NSIS
-          key: tauri-nsis-windows-v1
+          path: ${{ env.TAURI_NSIS_CACHE_DIR }}
+          key: tauri-nsis-windows-v2
 
       - name: Install dependencies and build frontend
         run: |
@@ -270,7 +293,7 @@ jobs:
         run: |
           $cfg = Join-Path $env:RUNNER_TEMP "ci-unsigned-nsis.json"
           [System.IO.File]::WriteAllText($cfg, '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}')
-          cargo tauri build --ci --bundles nsis --no-sign --config $cfg
+          cargo tauri build --ci --bundles nsis --no-sign --config $cfg -- --locked
           $installers = @(Get-ChildItem -Path "target\release\bundle\nsis" -Filter "*-setup.exe")
           if ($installers.Count -ne 1) {
             throw "Expected exactly one unsigned NSIS setup installer in target\release\bundle\nsis, found $($installers.Count)"
@@ -280,7 +303,7 @@ jobs:
   windows-encryption-bench:
     name: Windows Encryption Benchmark
     needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_bench != 'false') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.run_bench != 'false') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -288,14 +311,24 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:CARGO_HOME) | Where-Object { $_ }
+            if ($paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
+            }
+          } catch {}
+
       - name: Restore release Cargo cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "windows-rust-release-v1"
+          shared-key: "windows-rust-release-v2"
           save-if: false
 
       - name: Run encryption timing benchmark
         env:
           HEARTH_BENCH_COLD_START_RUNS: "5"
           HEARTH_BENCH_SYNC_RUNS: "3"
-        run: cargo test -p hearth-core --release --test encryption_bench -- --ignored --nocapture
+        run: cargo test --locked -p hearth-core --release --test encryption_bench -- --ignored --nocapture
