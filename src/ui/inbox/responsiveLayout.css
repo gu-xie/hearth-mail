@@ -115,7 +115,8 @@
   .drafts-list-pane { width: 100%; min-width: 0; flex: 1 1 50%; }
   .reader-scroll { padding-left: var(--space-3); padding-right: var(--space-3); }
   .hearth-settings-root { min-height: 0; }
-  .hearth-settings-subnav { flex-direction: row; overflow-x: auto; padding: var(--space-2); }
+  .hearth-settings-subnav { flex-direction: column; }
+  .hearth-settings-subnav-body { flex-direction: row; overflow-x: auto; padding: var(--space-2); }
   .hearth-settings-subnav .hearth-settings-tab { width: auto; min-width: max-content; }
   .hearth-settings-content { padding: var(--space-4); }
   .hearth-compose-root { padding-top: 2vh; }

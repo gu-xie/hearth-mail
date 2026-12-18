@@ -95,6 +95,29 @@ pub fn delete_account(db: &Database, account_id: &str) -> Result<()> {
             "DELETE FROM calendars WHERE account_id = ?1",
             params![account_id],
         )?;
+        // SQLite ON DELETE CASCADE does not run AFTER DELETE triggers unless recursive_triggers
+        // is enabled, so delete messages, threads, and messages_fts explicitly (plus sweep_runs,
+        // whose account_id uses ON DELETE SET NULL) to guarantee zero leftover email content.
+        tx.execute(
+            "DELETE FROM sweep_run_items WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM sweep_runs WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM messages_fts WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM messages WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM threads WHERE account_id = ?1",
+            params![account_id],
+        )?;
         hearth_core::delete_account_draft_attachments_in_conn(&tx, account_id)?;
         let affected = tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
         if affected == 0 {

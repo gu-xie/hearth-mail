@@ -1008,8 +1008,9 @@ export function applyAppearanceToDocument(
 
   if (render.active) {
     const preset = getAtmospherePreset(render.presetId);
-    // Keep full-window backdrop sharp for Framed gutters and Inbox Zero reveals (0..8px max).
+    // Keep base backdrop crisp for the left sidebar; apply frosted glass blur per right-hand pane.
     const bgBlurPx = Math.round((appearance.blur / 100) * 8 * 10) / 10;
+    const paneBlurPx = Math.round((4 + (appearance.blur / 100) * 18) * 10) / 10;
     const baseToneBoost =
       theme === "dark" && preset.tone === "light"
         ? 0.16
@@ -1031,6 +1032,7 @@ export function applyAppearanceToDocument(
     const visual = computeSidebarVisualTokens(appearance, render.presetId, theme);
 
     setOrRemoveProp(style, "--atmo-bg-blur", `${bgBlurPx}px`);
+    setOrRemoveProp(style, "--atmo-pane-blur", `${paneBlurPx}px`);
     setOrRemoveProp(style, "--atmo-scrim", scrimColor);
     setOrRemoveProp(style, "--atmo-solar-filter", render.solarFilter);
     setOrRemoveProp(style, "--atmo-solar-overlay", render.solarOverlay);
@@ -1047,6 +1049,7 @@ export function applyAppearanceToDocument(
     setOrRemoveProp(style, "--atmo-accent-gradient", visual.accentGradient);
   } else {
     setOrRemoveProp(style, "--atmo-bg-blur", null);
+    setOrRemoveProp(style, "--atmo-pane-blur", null);
     setOrRemoveProp(style, "--atmo-scrim", null);
     setOrRemoveProp(style, "--atmo-solar-filter", null);
     setOrRemoveProp(style, "--atmo-solar-overlay", null);

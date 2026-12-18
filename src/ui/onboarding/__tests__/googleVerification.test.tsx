@@ -28,7 +28,7 @@ const OFFICIAL_CLIENT_STATUS: GmailOAuthClientStatus = {
 };
 
 const EXPECTED_DISCLOSURE_FULL =
-  "Hearth Mail will ask Google for Gmail access (read, organize and send mail) and, optionally, read-only access to your contacts for autocomplete. Your mail and contacts are saved only on this device. Hearth has no servers and does not sell or share Google data. Hearth Mail's use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements. Privacy Policy";
+  "Hearth Mail will ask Google for Gmail access (read, organize and send mail) and, optionally, read-only access to your contacts for autocomplete and Google Calendar access for two-way sync. You can uncheck optional permissions on Google's consent screen. Your mail, contacts and calendars are saved only on this device. Hearth has no servers and does not sell or share Google data. Hearth Mail's use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements. Privacy Policy";
 
 function makeGmailApi(overrides: Partial<GmailSetupApi> = {}): GmailSetupApi {
   return {
@@ -313,6 +313,8 @@ describe("Google OAuth verification prerequisites (#171)", () => {
       "https://www.googleapis.com/auth/gmail.modify",
       "https://www.googleapis.com/auth/contacts.readonly",
       "https://www.googleapis.com/auth/contacts.other.readonly",
+      "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+      "https://www.googleapis.com/auth/calendar.events",
     ]);
 
     const privacyHtml = await readRepoFile("site/privacy.html");
@@ -331,7 +333,7 @@ describe("Google OAuth verification prerequisites (#171)", () => {
     expect(listedScopes).toEqual(officialScopes);
     expect(officialScopeList![0]).not.toContain("gmail.send");
 
-    // Optional incremental Google Calendar scopes live in a separate list in section 1
+    // Optional Google Calendar scopes are included in the unified 5-scope list in section 1
     // and stay in exact sync with GOOGLE_CALENDAR_SCOPES.
     const calendarScopesBlock = oauthRs.match(
       /pub const GOOGLE_CALENDAR_SCOPES:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
@@ -342,14 +344,9 @@ describe("Google OAuth verification prerequisites (#171)", () => {
       .map((s: string) => s.trim())
       .filter(Boolean)
       .map((ident: string) => scopeConsts[ident] ?? ident.replace(/^"|"$/g, ""));
-    const allScopeLists = [...section1![0].matchAll(/<ul>[\s\S]*?<\/ul>/g)];
-    expect(allScopeLists.length).toBeGreaterThanOrEqual(2);
-    const listedCalendarScopes = [
-      ...allScopeLists[1][0].matchAll(
-        /<code>(https:\/\/www\.googleapis\.com\/auth\/[^<]+)<\/code>/g,
-      ),
-    ].map((m) => m[1]);
-    expect(listedCalendarScopes).toEqual(expectedCalendarScopes);
+    for (const calScope of expectedCalendarScopes) {
+      expect(listedScopes).toContain(calScope);
+    }
 
     const normalize = (html: string) => {
       const doc = new DOMParser().parseFromString(html, "text/html");

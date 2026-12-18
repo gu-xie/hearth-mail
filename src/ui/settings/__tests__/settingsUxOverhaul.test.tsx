@@ -256,7 +256,7 @@ describe("Settings UX Overhaul", () => {
     expect(
       container.querySelector('[data-testid="settings-topbar-crumb"]')
         ?.textContent,
-    ).toBe("AI · General Intelligence");
+    ).toBe("AI · Drafting");
     expect(
       container
         .querySelector('[data-setting-id="ai-drafting-ghost"]')
@@ -723,21 +723,14 @@ describe("Settings UX Overhaul", () => {
       );
     });
 
-    const overviewStrip = container.querySelector(
-      '[data-testid="accounts-overview-strip"]',
-    )!;
-    expect(overviewStrip.textContent).toContain("1 account connected");
-    const diagBtn = Array.from(overviewStrip.querySelectorAll("button")).find(
-      (b) => b.textContent?.trim() === "Diagnostics",
-    )!;
-    await act(async () => {
-      diagBtn.click();
-    });
+    expect(
+      container.querySelector('[data-testid="accounts-overview-strip"]'),
+    ).toBeNull();
     expect(
       container.querySelector<HTMLDetailsElement>(
         '[data-setting-id="accounts-diagnostics"]',
-      )?.open,
-    ).toBe(true);
+      ),
+    ).not.toBeNull();
 
     // Command Palette direct section deep-links
     const onOpenSettingsTab = vi.fn();

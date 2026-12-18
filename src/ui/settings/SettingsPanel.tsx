@@ -873,8 +873,8 @@ export function SettingsPanel({
   const activeTabLabel =
     activeTab === "ai"
       ? aiSubtab === "general"
-        ? "AI · General Intelligence"
-        : "AI · Classifier"
+        ? "AI · Drafting"
+        : "AI · Sorter"
       : (activeTabItem?.label ?? "Settings");
 
   const classifierBackfillValue = useMemo(
@@ -915,93 +915,29 @@ export function SettingsPanel({
       data-theme={resolvedThemeAttr}
       aria-label="Hearth Mail Settings"
     >
-      <header
-        className="hearth-settings-topbar"
-        data-tauri-drag-region
-        data-windows-chrome={hasWindowsChrome ? "true" : undefined}
-        onMouseDown={startWindowDragOnMouseDown}
-        onDoubleClick={toggleWindowMaximizeOnDoubleClick}
-      >
-        <div className="hearth-settings-topbar-left">
-          <button
-            type="button"
-            className="hearth-btn hearth-topbar-back"
-            onClick={() => onClose?.()}
-            aria-label="Close Settings and return to inbox"
-          >
-            <Icon name="back" size={14} />
-            <span>Back to Inbox</span>
-            <KeyboardHint>Esc</KeyboardHint>
-          </button>
-          <span className="hearth-settings-topbar-sep" aria-hidden="true" />
-          <span className="hearth-settings-topbar-title">Settings</span>
-          <span className="hearth-settings-topbar-crumb-sep" aria-hidden="true">
-            <Icon name="chevronRight" size={12} />
-          </span>
-          <span
-            className="hearth-settings-topbar-crumb"
-            data-testid="settings-topbar-crumb"
-          >
-            {activeTabLabel}
-          </span>
-        </div>
-
-        <div className="hearth-settings-topbar-right">
-          {undoStack.length > 0 && (
-            <button
-              type="button"
-              className="hearth-btn small"
-              data-testid="settings-undo-btn"
-              title={`Undo last setting change (${formatShortcut({ mod: true, key: "Z" })})`}
-              onClick={handleUndo}
-            >
-              <Icon name="undo" size={12} />
-              <span>Undo</span>
-            </button>
-          )}
-
-          {validationErrors.length > 0 ? (
-            <span className="hearth-badge hearth-badge-error">
-              {validationErrors[0]}
-            </span>
-          ) : saveState === "saving" ? (
-            <span className="hearth-badge hearth-badge-neutral">
-              Saving…
-            </span>
-          ) : saveState === "saved" ? (
-            <span className="hearth-badge badge-mac">Saved</span>
-          ) : saveState === "error" && saveError ? (
-            <>
-              <span className="hearth-badge hearth-badge-error">{saveError}</span>
-              <button
-                type="button"
-                className="hearth-btn small"
-                onClick={() => void persistConfig(config)}
-              >
-                Retry
-              </button>
-            </>
-          ) : null}
-
-          {!autoSave && (
-            <button
-              type="button"
-              className="hearth-btn primary"
-              disabled={validationErrors.length > 0 || saveState === "saving"}
-              onClick={() => void persistConfig(config)}
-            >
-              Save Changes
-            </button>
-          )}
-        </div>
-        {hasWindowsChrome && <WindowControls />}
-      </header>
-
       <div className="hearth-settings-shell">
         <nav
           className="hearth-settings-subnav"
           aria-label="Settings sections"
         >
+          <div
+            className="hearth-settings-subnav-head"
+            data-tauri-drag-region
+            onMouseDown={startWindowDragOnMouseDown}
+            onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+          >
+            <button
+              type="button"
+              className="hearth-btn hearth-topbar-back"
+              onClick={() => onClose?.()}
+              aria-label="Close Settings and return to inbox"
+            >
+              <Icon name="back" size={14} />
+              <span>Back to Inbox</span>
+              <KeyboardHint>Esc</KeyboardHint>
+            </button>
+          </div>
+          <div className="hearth-settings-subnav-body">
           <div className="hearth-settings-search-wrap">
             <span className="hearth-settings-search-icon" aria-hidden="true">
               <Icon name="search" size={14} />
@@ -1186,12 +1122,85 @@ export function SettingsPanel({
               <span>Inbox</span>
             </span>
           </div>
+          </div>
         </nav>
 
-        <main
-          ref={contentRef}
-          className={`hearth-settings-content${activeTab === "network_log" ? " is-wide" : ""}`}
-        >
+        <div className="hearth-settings-main">
+          <header
+            className="hearth-settings-topbar"
+            data-tauri-drag-region
+            data-windows-chrome={hasWindowsChrome ? "true" : undefined}
+            onMouseDown={startWindowDragOnMouseDown}
+            onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+          >
+            <div className="hearth-settings-topbar-left">
+              <span className="hearth-settings-topbar-title">Settings</span>
+              <span className="hearth-settings-topbar-crumb-sep" aria-hidden="true">
+                <Icon name="chevronRight" size={12} />
+              </span>
+              <span
+                className="hearth-settings-topbar-crumb"
+                data-testid="settings-topbar-crumb"
+              >
+                {activeTabLabel}
+              </span>
+            </div>
+
+            <div className="hearth-settings-topbar-right">
+              {undoStack.length > 0 && (
+                <button
+                  type="button"
+                  className="hearth-btn small"
+                  data-testid="settings-undo-btn"
+                  title={`Undo last setting change (${formatShortcut({ mod: true, key: "Z" })})`}
+                  onClick={handleUndo}
+                >
+                  <Icon name="undo" size={12} />
+                  <span>Undo</span>
+                </button>
+              )}
+
+              {validationErrors.length > 0 ? (
+                <span className="hearth-badge hearth-badge-error">
+                  {validationErrors[0]}
+                </span>
+              ) : saveState === "saving" ? (
+                <span className="hearth-badge hearth-badge-neutral">
+                  Saving…
+                </span>
+              ) : saveState === "saved" ? (
+                <span className="hearth-badge badge-mac">Saved</span>
+              ) : saveState === "error" && saveError ? (
+                <>
+                  <span className="hearth-badge hearth-badge-error">{saveError}</span>
+                  <button
+                    type="button"
+                    className="hearth-btn small"
+                    onClick={() => void persistConfig(config)}
+                  >
+                    Retry
+                  </button>
+                </>
+              ) : null}
+
+              {!autoSave && (
+                <button
+                  type="button"
+                  className="hearth-btn primary"
+                  disabled={validationErrors.length > 0 || saveState === "saving"}
+                  onClick={() => void persistConfig(config)}
+                >
+                  Save Changes
+                </button>
+              )}
+            </div>
+            {hasWindowsChrome && <WindowControls />}
+          </header>
+
+          <main
+            ref={contentRef}
+            className={`hearth-settings-content${activeTab === "network_log" ? " is-wide" : ""}`}
+          >
           <div
             key={activeTab}
             className={`hearth-settings-content-inner${activeTab === "network_log" ? " is-wide" : ""}`}
@@ -1312,6 +1321,7 @@ export function SettingsPanel({
             )}
           </div>
         </main>
+        </div>
       </div>
     </div>
   );

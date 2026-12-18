@@ -3,7 +3,7 @@ import { GoogleGLogo } from "../shared/Icon";
 import "./googleSignIn.css";
 
 export const GOOGLE_SIGNIN_DISCLOSURE_TEXT =
-  "Hearth Mail will ask Google for Gmail access (read, organize and send mail) and, optionally, read-only access to your contacts for autocomplete. Your mail and contacts are saved only on this device. Hearth has no servers and does not sell or share Google data. Hearth Mail's use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements.";
+  "Hearth Mail will ask Google for Gmail access (read, organize and send mail) and, optionally, read-only access to your contacts for autocomplete and Google Calendar access for two-way sync. You can uncheck optional permissions on Google's consent screen. Your mail, contacts and calendars are saved only on this device. Hearth has no servers and does not sell or share Google data. Hearth Mail's use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements.";
 
 export interface GoogleSignInDisclosureProps {
   /** Opens external URLs in the user's default browser (e.g. `gmailSetupApi.openUrl`). */

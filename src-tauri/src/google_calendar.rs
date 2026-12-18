@@ -55,6 +55,10 @@ struct GoogleCalendarAccountMeta {
     last_synced_at: Option<String>,
     #[serde(default)]
     last_error: Option<String>,
+    /// Set when the user explicitly disconnects Google Calendar while keeping their Gmail account
+    /// (which may still hold Calendar scopes on its unified OAuth token).
+    #[serde(default)]
+    user_disabled: bool,
 }
 
 fn default_true() -> bool {
@@ -110,11 +114,13 @@ fn update_account_meta(
     let mut map = load_meta_map(state);
     let preserved_synced_at = last_synced_at
         .or_else(|| map.get(account_id).and_then(|m| m.last_synced_at.clone()));
+    let preserved_disabled = map.get(account_id).is_some_and(|m| m.user_disabled);
     map.insert(
         account_id.to_string(),
         GoogleCalendarAccountMeta {
             last_synced_at: preserved_synced_at,
             last_error,
+            user_disabled: preserved_disabled,
         },
     );
     save_meta_map(state, &map);
@@ -468,6 +474,39 @@ fn build_google_event_payload(
     payload
 }
 
+fn is_account_calendar_connected_with_meta(
+    state: &AppState,
+    meta: &HashMap<String, GoogleCalendarAccountMeta>,
+    account_id: &str,
+) -> bool {
+    state.gmail_provider.has_calendar_authorization(account_id)
+        && !meta.get(account_id).is_some_and(|m| m.user_disabled)
+}
+
+pub fn is_account_calendar_connected(state: &AppState, account_id: &str) -> bool {
+    let meta = load_meta_map(state);
+    is_account_calendar_connected_with_meta(state, &meta, account_id)
+}
+
+/// Clears `user_disabled` when a fresh Sign in with Google grants Calendar scopes, and returns
+/// `true` if a background initial Google Calendar sync should start automatically.
+pub fn prepare_google_calendar_after_signin(state: &AppState, account_id: &str) -> bool {
+    if state.demo_mode
+        || !state.gmail_provider.is_google_calendar_oauth_enabled()
+        || !state.gmail_provider.has_calendar_authorization(account_id)
+    {
+        return false;
+    }
+    let mut map = load_meta_map(state);
+    if let Some(entry) = map.get_mut(account_id) {
+        if entry.user_disabled {
+            entry.user_disabled = false;
+            save_meta_map(state, &map);
+        }
+    }
+    ensure_not_local_only(state).is_ok()
+}
+
 pub fn list_google_calendar_accounts_with_state(
     state: &AppState,
 ) -> Result<Vec<GoogleCalendarAccountStatus>, String> {
@@ -480,7 +519,7 @@ pub fn list_google_calendar_accounts_with_state(
         if acc.provider != MailProviderKind::Gmail {
             continue;
         }
-        let connected = state.gmail_provider.has_calendar_authorization(&acc.id);
+        let connected = is_account_calendar_connected_with_meta(state, &meta, &acc.id);
         let calendar_count = calendars
             .iter()
             .filter(|c| {
@@ -541,41 +580,51 @@ where
     if !main_tokens.is_official() {
         return Err("Reconnect this Gmail account before connecting Google Calendar.".to_string());
     }
-    let started_at = Utc::now();
+    let already_authorized = state.gmail_provider.has_calendar_authorization(&account.id);
+    if !already_authorized {
+        let started_at = Utc::now();
 
-    let session = state
-        .gmail_provider
-        .start_calendar_oauth(Some(&account.email))
-        .await
-        .map_err(err_str)?;
+        let session = state
+            .gmail_provider
+            .start_calendar_oauth(Some(&account.email))
+            .await
+            .map_err(err_str)?;
 
-    if let Err(err) = open_url(&session.authorize_url) {
-        update_account_meta(state, &account.id, None, Some(err.clone()));
-        return Err(err);
+        if let Err(err) = open_url(&session.authorize_url) {
+            update_account_meta(state, &account.id, None, Some(err.clone()));
+            return Err(err);
+        }
+
+        let verifier = session.code_verifier.clone();
+        let cb = session
+            .wait_for_callback(oauth_timeout)
+            .await
+            .map_err(err_str)?;
+
+        ensure_not_local_only(state)?;
+        let exchange = state
+            .gmail_provider
+            .exchange_calendar_code(
+                &account.id,
+                &account.email,
+                &cb.code,
+                &verifier,
+                &cb.redirect_uri,
+            )
+            .await;
+        emit_new_network_logs(state, sink, started_at);
+        if let Err(err) = exchange {
+            let msg = err.to_string();
+            update_account_meta(state, &account.id, None, Some(msg.clone()));
+            return Err(msg);
+        }
     }
 
-    let verifier = session.code_verifier.clone();
-    let cb = session
-        .wait_for_callback(oauth_timeout)
-        .await
-        .map_err(err_str)?;
-
-    ensure_not_local_only(state)?;
-    let exchange = state
-        .gmail_provider
-        .exchange_calendar_code(
-            &account.id,
-            &account.email,
-            &cb.code,
-            &verifier,
-            &cb.redirect_uri,
-        )
-        .await;
-    emit_new_network_logs(state, sink, started_at);
-    if let Err(err) = exchange {
-        let msg = err.to_string();
-        update_account_meta(state, &account.id, None, Some(msg.clone()));
-        return Err(msg);
+    let mut map = load_meta_map(state);
+    if let Some(entry) = map.get_mut(&account.id) {
+        entry.user_disabled = false;
+        entry.last_error = None;
+        save_meta_map(state, &map);
     }
 
     // Trigger initial pull sync immediately after consent.
@@ -595,6 +644,10 @@ where
 
 pub fn cleanup_account_google_calendar(state: &AppState, account_id: &str) {
     let _ = disconnect_google_calendar_with_state(state, account_id.to_string(), true);
+    let mut map = load_meta_map(state);
+    if map.remove(account_id.trim()).is_some() {
+        save_meta_map(state, &map);
+    }
 }
 
 pub fn disconnect_google_calendar_with_state(
@@ -608,7 +661,14 @@ pub fn disconnect_google_calendar_with_state(
     }
     let _ = state.gmail_provider.delete_calendar_tokens(trimmed);
     let mut map = load_meta_map(state);
-    map.remove(trimmed);
+    if state.gmail_provider.has_calendar_authorization(trimmed) {
+        // Unified main token still holds Calendar scopes; mark disabled without revoking Gmail.
+        let entry = map.entry(trimmed.to_string()).or_default();
+        entry.user_disabled = true;
+        entry.last_error = None;
+    } else {
+        map.remove(trimmed);
+    }
     save_meta_map(state, &map);
 
     if delete_local_calendars {
@@ -672,7 +732,7 @@ pub async fn sync_google_calendars_with_base_url(
                 .map(|id| a.id == id)
                 .unwrap_or(true)
         })
-        .filter(|a| state.gmail_provider.has_calendar_authorization(&a.id))
+        .filter(|a| is_account_calendar_connected(state, &a.id))
         .collect();
 
     if targets.is_empty() {
@@ -1171,7 +1231,7 @@ async fn resolve_google_calendar_context(
     let Some(remote_cal_id) = cal.provider_calendar_id.as_deref() else {
         return Ok(None);
     };
-    if !state.gmail_provider.has_calendar_authorization(account_id) {
+    if !is_account_calendar_connected(state, account_id) {
         return Ok(None);
     }
     let started = Utc::now();
@@ -1973,5 +2033,93 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.contains("temporarily unavailable"), "{err}");
+    }
+
+    #[test]
+    fn delete_account_removes_messages_fts_and_sweep_runs() {
+        let (state, _dir, account_id) = make_test_state_with_gmail();
+        let now = Utc::now().to_rfc3339();
+        state
+            .db
+            .with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, category_id, is_unread, is_starred, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                     VALUES ('thr-del', ?1, 'p-thr-del', 'Sent bounced subject', 'Address not found', '[]', 'cat-primary', 0, 0, 0, 0, ?2, 1, ?2, ?2)",
+                    rusqlite::params![account_id, now],
+                )?;
+                conn.execute(
+                    "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, snippet, body_text, sent_at, is_unread, is_draft, created_at)
+                     VALUES ('msg-del', 'thr-del', ?1, 'p-msg-del', '{\"email\":\"sender@example.com\"}', 'Sent bounced subject', 'Address not found', 'UniqueDeletedToken999', ?2, 0, 0, ?2)",
+                    rusqlite::params![account_id, now],
+                )?;
+                conn.execute(
+                    "INSERT INTO messages_fts (message_id, thread_id, account_id, subject, snippet, body, from_addr, recipients)
+                     VALUES ('msg-del', 'thr-del', ?1, 'Sent bounced subject', 'Address not found', 'UniqueDeletedToken999', 'sender@example.com', '')",
+                    rusqlite::params![account_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO sweep_runs (id, recipe, scope_label, account_id, mark_read, thread_count, created_at)
+                     VALUES ('sw-1', 'daily', 'Inbox', ?1, 0, 1, ?2)",
+                    rusqlite::params![account_id, now],
+                )?;
+                conn.execute(
+                    "INSERT INTO sweep_run_items (run_id, thread_id, account_id, bucket_id, previous_is_archived, previous_is_unread)
+                     VALUES ('sw-1', 'thr-del', ?1, 'updates', 0, 1)",
+                    rusqlite::params![account_id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        crate::storage::delete_account(&state.db, &account_id).unwrap();
+
+        let counts: (i64, i64, i64, i64, i64) = state
+            .db
+            .with_connection(|conn| {
+                let threads: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM threads WHERE account_id = ?1", [&account_id], |r| r.get(0))?;
+                let messages: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM messages WHERE account_id = ?1", [&account_id], |r| r.get(0))?;
+                let fts: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM messages_fts WHERE account_id = ?1", [&account_id], |r| r.get(0))?;
+                let sweeps: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM sweep_runs WHERE id = 'sw-1'", [], |r| r.get(0))?;
+                let sweep_items: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM sweep_run_items WHERE run_id = 'sw-1'", [], |r| r.get(0))?;
+                Ok((threads, messages, fts, sweeps, sweep_items))
+            })
+            .unwrap();
+        assert_eq!(counts, (0, 0, 0, 0, 0));
+    }
+
+    #[test]
+    fn disconnect_unified_token_disables_calendar_without_removing_gmail_token() {
+        let (state, _dir, account_id) = make_test_state_with_gmail();
+        let unified_tokens = OAuthTokens {
+            access_token: "test-unified-access".to_string(),
+            refresh_token: Some("test-unified-refresh".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some(hearth_mail_gmail::HEARTH_GMAIL_SCOPES.join(" ")),
+            expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
+            client_kind: LegacyOAuthClientKind::Hearth,
+        };
+        let main_key = hearth_mail_gmail::token_secret_key(&account_id);
+        save_tokens_at_key(state.secrets.as_ref(), &main_key, &unified_tokens).unwrap();
+
+        assert!(is_account_calendar_connected(&state, &account_id));
+
+        disconnect_google_calendar_with_state(&state, account_id.clone(), false).unwrap();
+
+        assert!(!is_account_calendar_connected(&state, &account_id));
+        assert!(
+            state.secrets.has_secret(&main_key).unwrap(),
+            "main unified Gmail token must remain intact when disabling Google Calendar"
+        );
+        let meta = load_meta_map(&state);
+        assert!(meta.get(&account_id).is_some_and(|m| m.user_disabled));
+
+        // Fresh sign-in re-enables calendar automatically when scopes are present.
+        assert!(prepare_google_calendar_after_signin(&state, &account_id));
+        assert!(is_account_calendar_connected(&state, &account_id));
     }
 }

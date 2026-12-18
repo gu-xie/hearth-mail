@@ -82,8 +82,8 @@ export function normalizeFirstRunStep(
 
 const DEFAULT_STEPS: ReadonlyArray<{ id: FirstRunStep; label: string }> = [
   { id: "mail", label: "Mail account" },
-  { id: "classifier", label: "Classifier" },
-  { id: "general", label: "Intelligence" },
+  { id: "classifier", label: "Sorter" },
+  { id: "general", label: "Drafting" },
   { id: "check", label: "Ready" },
 ];
 
@@ -815,7 +815,7 @@ function MailAccountStep({
         </div>
         {accounts.length > 0 && (
           <button type="button" className="hearth-btn primary" onClick={onContinue}>
-            <span>Continue to Classifier</span>
+            <span>Continue to Sorter</span>
             <Icon name="forward" size={14} />
           </button>
         )}
@@ -932,7 +932,7 @@ function ClassifierStep({
     <section aria-labelledby="first-run-classifier">
       <div className="hearth-wizard-step-head hearth-hero-animate">
         <h1 id="first-run-classifier" className="hearth-page-h1">
-          Choose your AI Classifier
+          Choose your AI Sorter
         </h1>
         <p className="hearth-page-sub">
           Hearth hosts no classifier. Split Inbox sorting defaults to a local model on this {deviceNoun()} or
@@ -940,7 +940,7 @@ function ClassifierStep({
         </p>
       </div>
 
-      <div className="hearth-wizard-choice-list" role="radiogroup" aria-label="AI Classifier">
+      <div className="hearth-wizard-choice-list" role="radiogroup" aria-label="AI Sorter">
         {/* 1. On this Mac / Local Network — default on fresh installs */}
         <div
           className={`hearth-wizard-option-card hearth-stagger-item${
@@ -1196,7 +1196,7 @@ function ClassifierStep({
           disabled={busy || savingSecret || cloudMissingKey}
           onClick={() => void handleContinue()}
         >
-          {busy ? "Saving…" : "Continue to General Intelligence"}
+          {busy ? "Saving…" : "Continue to Drafting"}
         </button>
       </div>
     </section>
@@ -1316,7 +1316,7 @@ function GeneralStep({
     <section aria-labelledby="first-run-general">
       <div className="hearth-wizard-step-head hearth-hero-animate">
         <h1 id="first-run-general" className="hearth-page-h1">
-          Set up General Intelligence
+          Set up Drafting
         </h1>
         <p className="hearth-page-sub">
           Choose the LLM used for reply drafting and thread assistance. Drafts are always
@@ -1324,7 +1324,7 @@ function GeneralStep({
         </p>
       </div>
 
-      <div className="hearth-wizard-choice-list" role="radiogroup" aria-label="General Intelligence">
+      <div className="hearth-wizard-choice-list" role="radiogroup" aria-label="Drafting">
         {/* 1. Local / LAN Server */}
         <div
           className={`hearth-wizard-option-card hearth-stagger-item${
@@ -1445,7 +1445,7 @@ function GeneralStep({
             </span>
             <span className="hearth-first-run-option-detail">
               {localOnly
-                ? "Blocked by local-only mode. Turn off local-only mode in AI Classifier to use a cloud endpoint."
+                ? "Blocked by local-only mode. Turn off local-only mode in AI Sorter to use a cloud endpoint."
                 : `Use OpenAI or any OpenAI-compatible API endpoint. Your API key is stored only in ${secretStoreName()}.`}
             </span>
             <span className="hearth-first-run-option-host hearth-mono">
@@ -1678,7 +1678,7 @@ function CheckStep({
           Ready &amp; Health Check
         </h1>
         <p className="hearth-page-sub">
-          Here is your Hearth Mail setup across Mail, AI Classifier, and General Intelligence.
+          Here is your Hearth Mail setup across Mail, AI Sorter, and Drafting.
         </p>
       </div>
 
@@ -1701,7 +1701,7 @@ function CheckStep({
             <span className="hearth-summary-icon">
               <Icon name="sparkle" size={16} />
             </span>
-            <span className="hearth-summary-label">AI Classifier</span>
+            <span className="hearth-summary-label">AI Sorter</span>
           </div>
           <div className="hearth-summary-value">{classifierSummary.title}</div>
           <div className="hearth-summary-detail">{classifierSummary.detail}</div>
@@ -1717,7 +1717,7 @@ function CheckStep({
             <span className="hearth-summary-icon">
               <Icon name="server" size={16} />
             </span>
-            <span className="hearth-summary-label">General Intelligence</span>
+            <span className="hearth-summary-label">Drafting</span>
           </div>
           <div className="hearth-summary-value">{draftingSummary.title}</div>
           <div className="hearth-summary-detail">{draftingSummary.detail}</div>

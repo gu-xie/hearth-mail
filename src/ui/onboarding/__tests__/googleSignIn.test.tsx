@@ -307,7 +307,7 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
     });
 
     expect(onAccountConnected).toHaveBeenCalledWith(SYNTHETIC_GMAIL_ACCOUNT);
-    expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Classifier");
+    expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Sorter");
   });
 
   it("official build: Google Workspace also offers side-by-side choice, Use an app password opens guide, and Advanced opens BYO OAuth", async () => {

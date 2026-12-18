@@ -403,7 +403,7 @@ describe("AC 1, AC 3, AC 5, AC 13: No-setup onboarding wizard interactive flows"
     expect(onAccountConnected).toHaveBeenCalledTimes(1);
 
     // Classifier step reached in 3 screens (<=4 mail steps, 0 Cloud Console visits) with Local AI default intact (#107)
-    expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Classifier");
+    expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Sorter");
     const localRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
       el.textContent?.includes("On this Mac / Local Network"),
     )!;

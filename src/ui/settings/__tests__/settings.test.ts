@@ -218,8 +218,8 @@ describe("SettingsPanel SSR smoke tests", () => {
     expect(html).toContain(">AI<");
     expect(html).not.toContain("AI Classification");
     expect(html).not.toContain("AI Drafting");
-    expect(html).toContain("Classifier");
-    expect(html).toContain("General Intelligence");
+    expect(html).toContain("Sorter");
+    expect(html).toContain("Drafting");
     expect(html).toContain("Notifications");
     expect(html).toContain("Appearance &amp; Shortcuts");
     expect(html).toContain(">Privacy<");

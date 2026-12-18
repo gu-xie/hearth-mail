@@ -273,16 +273,29 @@ where
     let should_auto_import = connected_account
         .as_ref()
         .is_some_and(|acct| crate::contact_sources::prepare_google_people_after_signin(&state, &acct.id));
+    let should_auto_sync_calendar = connected_account
+        .as_ref()
+        .is_some_and(|acct| crate::google_calendar::prepare_google_calendar_after_signin(&state, &acct.id));
     emit_oauth_complete(event);
-    if should_auto_import {
+    if should_auto_import || should_auto_sync_calendar {
         if let Some(account) = connected_account {
             return Some(tokio::spawn(async move {
-                crate::contact_sources::run_google_people_background_import(
-                    &state,
-                    Some(sink.as_ref()),
-                    &account,
-                )
-                .await;
+                if should_auto_import {
+                    crate::contact_sources::run_google_people_background_import(
+                        &state,
+                        Some(sink.as_ref()),
+                        &account,
+                    )
+                    .await;
+                }
+                if should_auto_sync_calendar {
+                    let _ = crate::google_calendar::sync_google_calendars_with_state(
+                        &state,
+                        sink.as_ref(),
+                        Some(account.id.clone()),
+                    )
+                    .await;
+                }
             }));
         }
     }

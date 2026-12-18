@@ -475,7 +475,7 @@ export function applyDraftingChoice(
   } else if (input.choice === "cloud") {
     if (config.privacy.local_only_mode) {
       throw new Error(
-        "Local-only mode blocks cloud APIs. Turn off local-only mode in AI Classifier to use a cloud endpoint.",
+        "Local-only mode blocks cloud APIs. Turn off local-only mode in AI Sorter to use a cloud endpoint.",
       );
     }
     const targetId = input.cloudProfileId?.trim() || defaults.cloudProfileId || "cloud";
@@ -628,8 +628,8 @@ export function initialPreflightChecks(): PreflightCheck[] {
   return [
     { id: "account", title: "Mail account", status: "pending", detail: "Checking…" },
     { id: "sync", title: "Mailbox access", status: "pending", detail: "Waiting…" },
-    { id: "classifier", title: "AI Classifier", status: "pending", detail: "Waiting…" },
-    { id: "drafting", title: "General Intelligence", status: "pending", detail: "Waiting…" },
+    { id: "classifier", title: "AI Sorter", status: "pending", detail: "Waiting…" },
+    { id: "drafting", title: "Drafting", status: "pending", detail: "Waiting…" },
   ];
 }
 

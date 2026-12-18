@@ -476,7 +476,7 @@ export function AiClassifierSettings({
     <div>
       {embedded ? (
         <div className="hearth-ai-subhead">
-          <h2 className="hearth-section-title">Classifier</h2>
+          <h2 className="hearth-section-title">Sorter</h2>
           <p className="hearth-toggle-desc">
             Hearth hosts no classifier. Fast email triage defaults to a local
             model on this {deviceNoun()} or your LAN. Optional cloud AI activates only once

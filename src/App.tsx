@@ -854,7 +854,37 @@ function MainApp() {
         setAccountTabSources(map);
       })
       .catch(() => {});
-    if (accts.status === "fulfilled") setAccounts(accts.value);
+    if (accts.status === "fulfilled") {
+      const validIds = new Set(accts.value.map((a) => a.id));
+      const pruneThreads = (prev: Thread[]) => {
+        const next = prev.filter((t) => validIds.has(t.account_id));
+        return next.length === prev.length ? prev : next;
+      };
+      setAccounts(accts.value);
+      setThreads(pruneThreads);
+      setSentThreads(pruneThreads);
+      setSnoozedThreads(pruneThreads);
+      setSpamThreads(pruneThreads);
+      setSyncFailures((prev) => {
+        const keys = Object.keys(prev);
+        if (keys.every((k) => validIds.has(k))) return prev;
+        const next: Record<string, AccountSyncIssue> = {};
+        for (const k of keys) {
+          if (validIds.has(k)) next[k] = prev[k];
+        }
+        return next;
+      });
+      setSyncProgress((prev) => {
+        const keys = Object.keys(prev);
+        if (keys.every((k) => validIds.has(k))) return prev;
+        const next: typeof prev = {};
+        for (const k of keys) {
+          if (validIds.has(k)) next[k] = prev[k];
+        }
+        syncProgressRef.current = next;
+        return next;
+      });
+    }
     if (cats.status === "fulfilled") setCategories(cats.value);
     if (spacesRes.status === "fulfilled") {
       setSpaces(spacesRes.value);

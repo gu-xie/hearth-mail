@@ -2088,7 +2088,8 @@ async fn hearth_oauth_pkce_loopback_flow_minimal_scope_state_and_error_detail() 
     assert!(cb_err.contains("access_denied"), "{cb_err}");
     assert!(cb_err.contains("App has reached testing user cap"), "{cb_err}");
 
-    // 3. Successful Hearth PKCE flow requests exact 3 scopes (gmail.modify + read-only contacts)
+    // 3. Successful Hearth PKCE flow requests exact 5 approved scopes
+    // (gmail.modify + optional read-only contacts + optional calendar) when calendar OAuth is enabled,
     // and stores client_kind == Hearth.
     let session = provider.start_oauth_flow().await.unwrap();
     let auth_url = Url::parse(&session.authorize_url).unwrap();
@@ -2104,6 +2105,8 @@ async fn hearth_oauth_pkce_loopback_flow_minimal_scope_state_and_error_detail() 
             "https://www.googleapis.com/auth/gmail.modify",
             "https://www.googleapis.com/auth/contacts.readonly",
             "https://www.googleapis.com/auth/contacts.other.readonly",
+            "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+            "https://www.googleapis.com/auth/calendar.events",
         ]
     );
     assert_eq!(query.get("scope").unwrap(), &HEARTH_GMAIL_SCOPES.join(" "));
@@ -5050,6 +5053,15 @@ async fn calendar_oauth_release_gate_and_standalone_identity_verification() {
     );
     assert!(!gated.is_google_calendar_oauth_enabled());
     assert!(!gated.oauth_client_status().google_calendar_oauth_enabled);
+    let gated_signin = gated.start_oauth_flow().await.unwrap();
+    let gated_url = Url::parse(&gated_signin.authorize_url).unwrap();
+    let gated_scopes: Vec<String> = gated_url
+        .query_pairs()
+        .find(|(k, _)| k == "scope")
+        .map(|(_, v)| v.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default();
+    assert_eq!(gated_scopes.len(), 3, "{gated_scopes:?}");
+    assert!(!gated_scopes.iter().any(|s| s.contains("calendar")));
     let gate_err = gated
         .start_calendar_oauth(Some("alice@example.com"))
         .await

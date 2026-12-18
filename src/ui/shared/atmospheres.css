@@ -34,20 +34,25 @@
 :root[data-atmosphere] body,
 :root[data-atmosphere] #root,
 :root[data-atmosphere] .app-shell,
-:root[data-atmosphere] .app-frame {
+:root[data-atmosphere] .app-frame,
+:root[data-atmosphere] .hearth-settings-root {
   background: transparent;
 }
 
 .hearth-atmosphere-media {
   position: absolute;
-  inset: -24px;
+  inset: 0;
   background-size: cover;
   background-repeat: no-repeat;
   background-position: center;
-  filter: blur(var(--atmo-bg-blur, 9px)) var(--atmo-solar-filter, none);
-  transform: scale(1.03);
+  filter: var(--atmo-solar-filter, none);
   transform-origin: center;
   transition: opacity 280ms var(--ease-out), filter 240ms var(--ease-out);
+}
+
+:root[data-atmosphere="topo-ink"] .hearth-atmosphere-media {
+  background-size: 640px 640px, cover;
+  background-repeat: repeat, no-repeat;
 }
 
 /* Subtle procedural contour lines are embedded directly in the topo-ink fallback stack. */
@@ -62,7 +67,7 @@
 .hearth-atmosphere-scrim {
   position: absolute;
   inset: 0;
-  background: var(--atmo-scrim, transparent);
+  background: transparent;
   transition: background 240ms var(--ease-out);
 }
 
@@ -79,6 +84,7 @@
 }
 
 :root[data-atmosphere][data-ambient-motion="true"] .hearth-atmosphere-media {
+  inset: -24px;
   will-change: transform;
   animation: hearthAtmosphereDrift 56s ease-in-out infinite;
 }
@@ -89,13 +95,10 @@
 
 :root[data-atmosphere] .sidebar,
 :root[data-atmosphere] .hearth-settings-subnav {
-  background-color: var(--atmo-sidebar-base);
-  background-image:
-    var(--atmo-sidebar-scrim),
-    var(--atmo-solar-overlay-layer, none),
-    var(--atmo-scene-bg);
-  background-size: cover, cover, cover;
-  background-position: center, center, var(--atmo-scene-pos, center);
+  background-color: transparent;
+  background-image: var(--atmo-sidebar-scrim);
+  background-size: cover;
+  background-position: center;
   background-repeat: no-repeat;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -187,12 +190,13 @@
   opacity: 0.72;
 }
 
-/* 2px signature top gradient hairline across list & reader (defers to Space bar) */
-:root[data-atmosphere] .app-shell:not(.has-active-space)::after {
+/* 2px signature top gradient hairline across content panes (defers to Space bar) */
+:root[data-atmosphere] .app-shell:not(.has-active-space)::after,
+:root[data-atmosphere] .hearth-settings-main::after {
   content: "";
   position: absolute;
   top: 0;
-  left: var(--sidebar-width, 224px);
+  left: 0;
   right: 0;
   height: 2px;
   background-image: var(--atmo-accent-gradient);
@@ -200,32 +204,96 @@
   z-index: 12;
 }
 
+:root[data-atmosphere] .app-shell:not(.has-active-space)::after {
+  left: var(--sidebar-width, 224px);
+}
+
 :root[data-atmosphere] .app-shell[data-sidebar="rail"]:not(.has-active-space)::after {
   left: var(--rail-width, 52px);
 }
 
-:root[data-atmosphere][data-pane-style="framed"] .app-shell:not(.has-active-space)::after {
+:root[data-atmosphere][data-pane-style="framed"] .app-shell:not(.has-active-space)::after,
+:root[data-atmosphere][data-pane-style="framed"] .hearth-settings-main::after {
   display: none;
 }
 
-/* Clean, lightly hue-tinted reading surfaces (zero muddy blur behind email text) */
+/* Continuous split-image glass wash across list, reader, calendar & settings panes */
 :root[data-atmosphere][data-theme="dark"],
 :root[data-atmosphere][data-theme="dark"] [data-theme="dark"] {
-  --bg-list: var(--atmo-list-tint, var(--atmo-list-dark-opaque));
-  --bg-reader: var(--atmo-reader-tint, var(--atmo-reader-dark-opaque));
+  --atmo-list-alpha: 72%;
+  --atmo-reader-alpha: 78%;
+  --bg-list: color-mix(in srgb, var(--atmo-list-tint, var(--atmo-list-dark-opaque)) var(--atmo-list-alpha), transparent);
+  --bg-reader: color-mix(in srgb, var(--atmo-reader-tint, var(--atmo-reader-dark-opaque)) var(--atmo-reader-alpha), transparent);
 }
 
 :root[data-atmosphere][data-theme="light"],
 :root[data-atmosphere][data-theme="light"] [data-theme="light"] {
-  --bg-list: var(--atmo-list-tint, var(--atmo-list-light-opaque));
-  --bg-reader: var(--atmo-reader-tint, var(--atmo-reader-light-opaque));
+  --atmo-list-alpha: 76%;
+  --atmo-reader-alpha: 82%;
+  --bg-list: color-mix(in srgb, var(--atmo-list-tint, var(--atmo-list-light-opaque)) var(--atmo-list-alpha), transparent);
+  --bg-reader: color-mix(in srgb, var(--atmo-reader-tint, var(--atmo-reader-light-opaque)) var(--atmo-reader-alpha), transparent);
+}
+
+:root[data-atmosphere][data-frost="crystal"][data-theme="dark"],
+:root[data-atmosphere][data-frost="crystal"][data-theme="dark"] [data-theme="dark"] {
+  --atmo-list-alpha: 58%;
+  --atmo-reader-alpha: 66%;
+}
+
+:root[data-atmosphere][data-frost="crystal"][data-theme="light"],
+:root[data-atmosphere][data-frost="crystal"][data-theme="light"] [data-theme="light"] {
+  --atmo-list-alpha: 62%;
+  --atmo-reader-alpha: 70%;
+}
+
+:root[data-atmosphere][data-frost="solid"][data-theme="dark"],
+:root[data-atmosphere][data-frost="solid"][data-theme="dark"] [data-theme="dark"] {
+  --atmo-list-alpha: 94%;
+  --atmo-reader-alpha: 96%;
+}
+
+:root[data-atmosphere][data-frost="solid"][data-theme="light"],
+:root[data-atmosphere][data-frost="solid"][data-theme="light"] [data-theme="light"] {
+  --atmo-list-alpha: 94%;
+  --atmo-reader-alpha: 96%;
+}
+
+:root[data-atmosphere] .list-pane,
+:root[data-atmosphere] .drafts-list-pane,
+:root[data-atmosphere] .reader-pane,
+:root[data-atmosphere] .cal-stage,
+:root[data-atmosphere] .hearth-settings-topbar,
+:root[data-atmosphere] .hearth-settings-content {
+  backdrop-filter: blur(var(--atmo-pane-blur, 14px)) saturate(1.18);
+  -webkit-backdrop-filter: blur(var(--atmo-pane-blur, 14px)) saturate(1.18);
+}
+
+:root[data-atmosphere][data-frost="solid"] .list-pane,
+:root[data-atmosphere][data-frost="solid"] .drafts-list-pane,
+:root[data-atmosphere][data-frost="solid"] .reader-pane,
+:root[data-atmosphere][data-frost="solid"] .cal-stage,
+:root[data-atmosphere][data-frost="solid"] .hearth-settings-topbar,
+:root[data-atmosphere][data-frost="solid"] .hearth-settings-content {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 :root[data-atmosphere] .hearth-settings-topbar {
   background: var(--bg-list);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
   box-shadow: inset 0 -1px 0 var(--border-hairline);
+}
+
+:root[data-atmosphere] .hearth-settings-subnav .hearth-topbar-back {
+  color: var(--atmo-on-photo-secondary);
+}
+
+:root[data-atmosphere] .hearth-settings-subnav .hearth-topbar-back:hover:not(:disabled) {
+  color: var(--atmo-on-photo-primary);
+}
+
+:root[data-atmosphere]:not([data-frost="solid"]) .hearth-section-card {
+  background: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
+  border-color: color-mix(in srgb, var(--border-strong) 72%, transparent);
 }
 
 /* Keep solid-feeling focus/accent outline synced when custom accent is active */
@@ -239,9 +307,11 @@
 /* Framed pane layout (floating rounded cards with scenic gutters)            */
 /* -------------------------------------------------------------------------- */
 
-:root[data-pane-style="framed"] .app-shell:not([data-narrow]) {
+:root[data-pane-style="framed"] .app-shell:not([data-narrow]),
+:root[data-pane-style="framed"] .hearth-settings-shell {
   padding: var(--space-2);
   gap: var(--space-2);
+  box-sizing: border-box;
 }
 
 :root[data-pane-style="framed"] .app-shell:not([data-narrow]) > .pane-divider {
@@ -252,7 +322,9 @@
 :root[data-pane-style="framed"] .app-shell:not([data-narrow]) .sidebar,
 :root[data-pane-style="framed"] .app-shell:not([data-narrow]) .list-pane,
 :root[data-pane-style="framed"] .app-shell:not([data-narrow]) .reader-pane,
-:root[data-pane-style="framed"] .app-shell:not([data-narrow]) .cal-stage {
+:root[data-pane-style="framed"] .app-shell:not([data-narrow]) .cal-stage,
+:root[data-pane-style="framed"] .hearth-settings-subnav,
+:root[data-pane-style="framed"] .hearth-settings-main {
   border-radius: var(--radius-lg);
   border: var(--hairline) solid var(--border-strong);
   box-shadow: var(--shadow-card);
@@ -488,7 +560,11 @@
   :root[data-atmosphere][data-inbox-zero-reveal="true"] .reader-pane.is-empty .reader-toolbar,
   :root[data-atmosphere][data-inbox-zero-reveal="true"] .reader-pane.is-empty .reader-empty,
   :root[data-atmosphere] .list-pane,
+  :root[data-atmosphere] .drafts-list-pane,
   :root[data-atmosphere] .reader-pane,
+  :root[data-atmosphere] .cal-stage,
+  :root[data-atmosphere] .hearth-settings-topbar,
+  :root[data-atmosphere] .hearth-settings-content,
   :root[data-atmosphere] .hearth-settings-root {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
