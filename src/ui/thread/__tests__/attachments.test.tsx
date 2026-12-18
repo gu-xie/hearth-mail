@@ -18,6 +18,7 @@ import {
   browserFallbackListMessageAttachments,
   browserFallbackSaveMessageAttachment,
 } from "../../../demoFallback";
+import { dispatchZoomActionOverride } from "../../shared/zoom";
 import {
   AttachmentSection,
   classifyAttachmentChip,
@@ -252,6 +253,122 @@ describe("AttachmentSection", () => {
       backdrop.click();
     });
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("supports image preview zoom controls, keyboard/wheel shortcuts, small-image toggle, and app-zoom interception", async () => {
+    vi.spyOn(hearthApi, "listMessageAttachments").mockResolvedValueOnce(
+      sampleAttachments.slice(2, 3),
+    );
+    vi.spyOn(hearthApi, "previewMessageAttachment").mockResolvedValueOnce({
+      mode: "inline",
+      inline_kind: "image",
+      filename: "screenshot.png",
+      mime_type: "image/png",
+      size_bytes: 4096,
+      data_base64: "iVBORw0KGgo=",
+    });
+
+    await act(async () => {
+      root.render(<AttachmentSection message={message} account={account} isPreview={false} />);
+    });
+
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-label="Open preview for screenshot.png"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    const stage = document.body.querySelector(".attachment-lightbox-image-stage") as HTMLDivElement;
+    const img = document.body.querySelector("img.attachment-lightbox-image") as HTMLImageElement;
+    Object.defineProperty(stage, "clientWidth", { value: 1000, configurable: true });
+    Object.defineProperty(stage, "clientHeight", { value: 800, configurable: true });
+    // Small image (400x300) already fits at 100% inside the 1000x800 stage
+    Object.defineProperty(img, "naturalWidth", { value: 400, configurable: true });
+    Object.defineProperty(img, "naturalHeight", { value: 300, configurable: true });
+    await act(async () => {
+      img.dispatchEvent(new Event("load"));
+    });
+
+    const zoomInBtn = document.body.querySelector('button[aria-label="Zoom in"]') as HTMLButtonElement;
+    const zoomOutBtn = document.body.querySelector('button[aria-label="Zoom out"]') as HTMLButtonElement;
+    const zoomToggleBtn = () =>
+      document.body.querySelector(".attachment-lightbox-zoom-label") as HTMLButtonElement;
+
+    expect(zoomToggleBtn().textContent).toBe("Fit");
+    expect(img.dataset.zoomScale).toBe("fit");
+
+    // Clicking a small image visibly zooms to 200% instead of being a no-op
+    await act(async () => {
+      img.click();
+    });
+    expect(zoomToggleBtn().textContent).toBe("200%");
+    expect(img.style.width).toBe("800px");
+    expect(img.style.height).toBe("600px");
+
+    // Zoom in button steps 200% -> 300%
+    await act(async () => {
+      zoomInBtn.click();
+    });
+    expect(zoomToggleBtn().textContent).toBe("300%");
+    expect(img.style.width).toBe("1200px");
+
+    // Zoom out button steps 300% -> 200%
+    await act(async () => {
+      zoomOutBtn.click();
+    });
+    expect(zoomToggleBtn().textContent).toBe("200%");
+
+    // Keyboard 0 resets to Fit
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "0", bubbles: true }));
+    });
+    expect(zoomToggleBtn().textContent).toBe("Fit");
+    expect(img.style.width).toBe("");
+
+    // App-level zoom override (Cmd/Ctrl+=) is intercepted and steps the image, not the window
+    let intercepted = false;
+    await act(async () => {
+      intercepted = dispatchZoomActionOverride("in");
+    });
+    expect(intercepted).toBe(true);
+    expect(zoomToggleBtn().textContent).toBe("125%");
+    expect(img.style.width).toBe("500px");
+
+    // Ctrl+wheel (pinch/zoom) zooms out and calls preventDefault()
+    const wheelEvt = new WheelEvent("wheel", { deltaY: 120, ctrlKey: true, cancelable: true });
+    await act(async () => {
+      stage.dispatchEvent(wheelEvt);
+    });
+    expect(wheelEvt.defaultPrevented).toBe(true);
+    expect(zoomToggleBtn().textContent).toBe("100%");
+
+    // Plain + zooms in again
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "+", bubbles: true }));
+    });
+    expect(zoomToggleBtn().textContent).toBe("125%");
+
+    // Large image (3000x2000) toggles from Fit -> 100%
+    Object.defineProperty(img, "naturalWidth", { value: 3000, configurable: true });
+    Object.defineProperty(img, "naturalHeight", { value: 2000, configurable: true });
+    await act(async () => {
+      img.dispatchEvent(new Event("load"));
+      zoomToggleBtn().click(); // 125% -> Fit
+    });
+    expect(zoomToggleBtn().textContent).toBe("Fit");
+    await act(async () => {
+      zoomToggleBtn().click(); // Fit -> 100%
+    });
+    expect(zoomToggleBtn().textContent).toBe("100%");
+    expect(img.style.width).toBe("3000px");
+
+    // Close lightbox and verify override is released
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(dispatchZoomActionOverride("in")).toBe(false);
   });
 
   it("renders PDF inline in a Blob URL iframe and revokes the Blob URL on close", async () => {

@@ -188,3 +188,33 @@ export function createZoomActionDeduper(
     },
   };
 }
+
+export type ZoomActionOverrideHandler = (action: ZoomAction) => void;
+
+const zoomActionOverrides: ZoomActionOverrideHandler[] = [];
+
+/**
+ * Registers a temporary handler (e.g. an open image preview lightbox) that intercepts
+ * app-level zoom actions (`Cmd/Ctrl+`/`-`/`0` and native `View > Zoom` menu events).
+ * Returns an unregister callback.
+ */
+export function registerZoomActionOverride(
+  handler: ZoomActionOverrideHandler,
+): () => void {
+  zoomActionOverrides.push(handler);
+  return () => {
+    const idx = zoomActionOverrides.lastIndexOf(handler);
+    if (idx !== -1) zoomActionOverrides.splice(idx, 1);
+  };
+}
+
+/**
+ * Dispatches a zoom action to the topmost active override handler, if any.
+ * Returns true when consumed so the caller skips changing whole-window zoom.
+ */
+export function dispatchZoomActionOverride(action: ZoomAction): boolean {
+  const active = zoomActionOverrides[zoomActionOverrides.length - 1];
+  if (!active) return false;
+  active(action);
+  return true;
+}
