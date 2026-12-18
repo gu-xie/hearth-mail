@@ -198,6 +198,7 @@ describe("make-updater-manifest", () => {
       workflow.indexOf("  release-windows:"),
     );
     expect(macSection).toContain("needs: [prepare-release]");
+    expect(macSection).toContain("runs-on: [self-hosted, macOS, ARM64, mac-mini]");
     expect(macSection).toContain("ref: ${{ needs.prepare-release.outputs.commit_sha }}");
     expect(macSection).toContain(
       "    environment:\n      name: Mac app\n      url: https://github.com/gu-xie/hearth-mail/releases/latest",
@@ -213,12 +214,12 @@ describe("make-updater-manifest", () => {
     );
     expect(winSection).toContain("id-token: write");
 
-    // Azure OIDC login & Artifact Signing exact IDs
-    expect(workflow).toContain("uses: azure/login@v2");
+    // Azure OIDC login & Artifact Signing exact IDs (pinned to commit SHAs)
+    expect(workflow).toMatch(/uses: azure\/login@[0-9a-f]{40} # v2/);
     expect(workflow).toContain("client-id: 58dc3e9d-8631-4e82-abbd-80390eb1b269");
     expect(workflow).toContain("tenant-id: ed8aaa96-56a2-47a8-85ef-f8c626df7cac");
     expect(workflow).toContain("subscription-id: 1967a4fc-1a92-47da-b21b-a8ee7b1d7d8c");
-    expect(workflow).toContain("uses: azure/artifact-signing-action@v2");
+    expect(workflow).toMatch(/uses: azure\/artifact-signing-action@[0-9a-f]{40} # v2/);
     expect(workflow).toContain("endpoint: https://eus.codesigning.azure.net/");
     expect(workflow).toContain("signing-account-name: hearthmail-signing");
     expect(workflow).toContain("certificate-profile-name: hearth-mail-public");
