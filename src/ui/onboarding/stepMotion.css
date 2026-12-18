@@ -76,11 +76,11 @@
 }
 
 .hearth-hero-animate {
-  animation: hearthFadeUp var(--dur-context) var(--ease-out) both;
+  animation: hearthFadeUp var(--dur-context) var(--ease-out) backwards;
 }
 
 .hearth-step-enter {
-  animation: hearthStepForward var(--dur-context) var(--ease-out) both;
+  animation: hearthStepForward var(--dur-context) var(--ease-out) backwards;
 }
 
 .hearth-step-enter[data-direction="back"] {
@@ -88,17 +88,17 @@
 }
 
 .hearth-stagger-item {
-  animation: hearthCardPopIn var(--dur-context) var(--ease-out) both;
+  animation: hearthCardPopIn var(--dur-context) var(--ease-out) backwards;
   animation-delay: calc(var(--stagger, 0) * 45ms);
 }
 
 .hearth-reveal-panel,
 .hearth-checklist-steps {
-  animation: hearthRevealExpand var(--dur-travel) var(--ease-out) both;
+  animation: hearthRevealExpand var(--dur-travel) var(--ease-out) backwards;
 }
 
 .hearth-preflight-check {
-  animation: hearthCheckPop var(--dur-context) var(--ease-spring) both;
+  animation: hearthCheckPop var(--dur-context) var(--ease-spring) backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -109,7 +109,7 @@
   .hearth-reveal-panel,
   .hearth-checklist-steps,
   .hearth-preflight-check {
-    animation: hearthFadeOnly var(--dur-mid) linear both;
+    animation: hearthFadeOnly var(--dur-mid) linear backwards;
     animation-delay: 0ms;
     transform: none;
   }

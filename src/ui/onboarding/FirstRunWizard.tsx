@@ -345,10 +345,7 @@ export function FirstRunWizard({
                   imapApi={imapSetupApi}
                   gmailApi={gmailSetupApi}
                   hearthOAuthAvailable={hearthOAuthAvailable}
-                  onAccountConnected={(account) => {
-                    handleAccountConnected(account);
-                    moveTo("classifier");
-                  }}
+                  onAccountConnected={handleAccountConnected}
                   onContinue={() => moveTo("classifier")}
                   onSkipMail={() => moveTo("classifier")}
                   onExploreDemo={onExploreDemo}
@@ -453,16 +450,30 @@ function MailAccountStep({
   const [selectedPreset, setSelectedPreset] = useState<ImapPreset | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const gmail = useGmailConnect(gmailApi);
+  const resetGmail = gmail.reset;
   const handledAccountIdRef = useRef<string | null>(null);
+
+  const finishAccountConnect = useCallback(
+    (account: Account) => {
+      onAccountConnected(account);
+      setSelectedPreset(null);
+      setOpenError(null);
+      setStage("picker");
+      resetGmail();
+    },
+    [onAccountConnected, resetGmail],
+  );
 
   useEffect(() => {
     if (gmail.phase === "connected" && gmail.account) {
       if (handledAccountIdRef.current !== gmail.account.id) {
         handledAccountIdRef.current = gmail.account.id;
-        onAccountConnected(gmail.account);
+        finishAccountConnect(gmail.account);
       }
+    } else {
+      handledAccountIdRef.current = null;
     }
-  }, [gmail.phase, gmail.account, onAccountConnected]);
+  }, [gmail.phase, gmail.account, finishAccountConnect]);
 
   const meta = selectedPreset ? getImapPresetMeta(selectedPreset) : null;
 
@@ -715,7 +726,7 @@ function MailAccountStep({
             preset={selectedPreset}
             api={imapApi}
             submitLabel="Test & connect"
-            onConnected={(result) => onAccountConnected(result.account)}
+            onConnected={(result) => finishAccountConnect(result.account)}
             onBack={() => setStage(meta.skipsAppPasswordGuide ? "picker" : "app_password")}
           />
         </div>

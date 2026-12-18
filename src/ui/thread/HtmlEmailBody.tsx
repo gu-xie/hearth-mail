@@ -105,6 +105,15 @@ function readDocumentTheme(): "dark" | "light" {
   return document.documentElement.dataset.theme === "light" ? "light" : "dark";
 }
 
+function isElementHiddenByAncestor(el: HTMLElement | null): boolean {
+  let cur: HTMLElement | null = el;
+  while (cur) {
+    if (cur.hidden || cur.style?.display === "none") return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 function useObservedTheme(explicitTheme?: "dark" | "light"): "dark" | "light" {
   const [docTheme, setDocTheme] = useState<"dark" | "light">(readDocumentTheme);
 
@@ -433,11 +442,15 @@ export function HtmlEmailBody({
   );
   const canvasRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const [frameKey, setFrameKey] = useState(0);
   const [height, setHeight] = useState(LOADING_MIN_HEIGHT);
   const [measured, setMeasured] = useState(false);
   const attachedDocRef = useRef<Document | null>(null);
   const attachedPreparedRef = useRef<string | null>(null);
   const staleDocRef = useRef<Document | null>(null);
+  const pendingDarkReapplyRef = useRef(false);
+  const bypassCacheNextRef = useRef(false);
+  const wasHiddenRef = useRef(false);
   const latestPreparedRef = useRef(prepared.document);
   latestPreparedRef.current = prepared.document;
   const currentHeightRef = useRef(LOADING_MIN_HEIGHT);
@@ -531,6 +544,16 @@ export function HtmlEmailBody({
       darkAsyncAbort?.abort();
       darkAsyncAbort = null;
 
+      // Defer adaptation while an ancestor hides the inbox (e.g. Settings/Onboarding/Calendar)
+      // so layout-based logo plates never run on a 0x0 iframe or pollute the dark-email cache.
+      if (isElementHiddenByAncestor(canvasRef.current ?? frameRef.current)) {
+        pendingDarkReapplyRef.current = true;
+        return false;
+      }
+      const shouldBypassCache = Boolean(runOpts?.bypassCache || bypassCacheNextRef.current);
+      bypassCacheNextRef.current = false;
+      pendingDarkReapplyRef.current = false;
+
       const uiTheme = effectiveThemeRef.current;
       const curPaper = paperPrefsRef.current;
       const curDim = darkEmailDimImagesRef.current;
@@ -588,7 +611,7 @@ export function HtmlEmailBody({
         messageId: messageIdRef.current,
         remoteImagesLoaded: allowRemoteImagesRef.current,
         targets: paperTargets,
-        bypassCache: runOpts?.bypassCache,
+        bypassCache: shouldBypassCache,
       };
 
       const elementCount = doc.body ? doc.body.getElementsByTagName("*").length : 0;
@@ -928,7 +951,7 @@ export function HtmlEmailBody({
         attachedPreparedRef.current = null;
       }
     };
-  }, [prepared.document, attachToDocument]);
+  }, [prepared.document, attachToDocument, frameKey]);
 
   const handleLoad = useCallback(() => {
     const frame = frameRef.current;
@@ -948,6 +971,10 @@ export function HtmlEmailBody({
 
   // Re-run dark-email adaptation in place when theme, setting, image-dim, or Paper & Ink changes.
   useLayoutEffect(() => {
+    if (isElementHiddenByAncestor(canvasRef.current ?? frameRef.current)) {
+      pendingDarkReapplyRef.current = true;
+      return;
+    }
     if (!attachedDocRef.current) return;
     reapplyDarkRef.current?.();
   }, [
@@ -959,6 +986,46 @@ export function HtmlEmailBody({
     paperPrefs.spacing,
     paperPrefs.presetId,
   ]);
+
+  // When the inbox returns from a hidden ancestor (e.g. closing Settings after changing theme or
+  // Atmosphere), remount the iframe with a fresh backing store and bypass the dark-email cache so
+  // WKWebView never leaves a stale scaled tile ("white L") or skips logo-plate layout checks.
+  useEffect(() => {
+    const canvasEl = canvasRef.current;
+    if (!canvasEl || typeof MutationObserver !== "function") return;
+    wasHiddenRef.current = isElementHiddenByAncestor(canvasEl);
+
+    const handleVisibilityChange = () => {
+      const nowHidden = isElementHiddenByAncestor(canvasEl);
+      if (nowHidden) {
+        wasHiddenRef.current = true;
+        return;
+      }
+      if (!wasHiddenRef.current) return;
+      wasHiddenRef.current = false;
+      if (
+        pendingDarkReapplyRef.current ||
+        effectiveThemeRef.current === "dark" ||
+        darkResultRef.current?.canvas === "dark" ||
+        darkResultRef.current?.canvas === "sender-dark"
+      ) {
+        pendingDarkReapplyRef.current = false;
+        bypassCacheNextRef.current = true;
+        setFrameKey((prev) => prev + 1);
+      } else {
+        measureCurrentDocRef.current?.();
+      }
+    };
+
+    const observer = new MutationObserver(handleVisibilityChange);
+    for (let cur: HTMLElement | null = canvasEl; cur; cur = cur.parentElement) {
+      observer.observe(cur, {
+        attributes: true,
+        attributeFilter: ["hidden", "style"],
+      });
+    }
+    return () => observer.disconnect();
+  }, []);
 
   // Toggle dark/paper vs. original colors in place without reloading srcdoc or losing scroll position (AC #23).
   useLayoutEffect(() => {
@@ -1017,6 +1084,7 @@ export function HtmlEmailBody({
           </div>
         )}
         <iframe
+          key={frameKey}
           ref={frameRef}
           className={`msg-html-frame${measured ? "" : " is-measuring"}`}
           title="Email content"

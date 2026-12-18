@@ -74,4 +74,11 @@ describe("UX visual cleanup regression guards", () => {
     expect(stage).not.toContain("justify-content: center");
     expect(attachmentsCss).toMatch(/\.attachment-lightbox-image\s*\{[^}]*margin:\s*auto;/s);
   });
+
+  it("keeps onboarding accent ring shadows inset and isolates the wizard card against ghost border bleed", () => {
+    const onboardingCss = read("src/ui/onboarding/onboarding.css");
+    expect(onboardingCss).not.toContain(", 0 0 0 1px var(--accent-outline)");
+    expect(onboardingCss).toMatch(/\.hearth-wizard-card\s*\{[^}]*isolation:\s*isolate;/s);
+    expect(onboardingCss).toMatch(/\.hearth-wizard-card\s*\{[^}]*overflow:\s*hidden;/s);
+  });
 });

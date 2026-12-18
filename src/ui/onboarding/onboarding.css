@@ -114,7 +114,7 @@
 .hearth-dropzone.over {
   border-color: var(--accent);
   background: var(--accent-soft);
-  box-shadow: var(--specular-top), 0 0 0 1px var(--accent-outline);
+  box-shadow: var(--specular-top), inset 0 0 0 1px var(--accent-outline);
 }
 
 .hearth-dropzone.over .hearth-dropzone-icon {
@@ -360,6 +360,8 @@
   background: var(--bg-elevated);
   box-shadow: var(--specular-top), var(--shadow-card);
   padding: var(--space-6) var(--space-7);
+  isolation: isolate;
+  overflow: hidden;
 }
 
 /* Layered inner cards & forged buttons inside the wizard */
@@ -680,7 +682,7 @@ button.hearth-step-pill:hover:not(:disabled) {
 .hearth-wizard-option-card.selected {
   border-color: var(--accent);
   background: var(--accent-soft);
-  box-shadow: var(--specular-top), 0 0 0 1px var(--accent-outline);
+  box-shadow: var(--specular-top), inset 0 0 0 1px var(--accent-outline);
 }
 
 .hearth-wizard-option-card.disabled {
@@ -1369,14 +1371,14 @@ button.hearth-step-pill:hover:not(:disabled) {
 .hearth-provider-tile:focus-visible {
   border-color: var(--accent);
   background: var(--bg-surface-hover);
-  box-shadow: var(--specular-top), 0 0 0 1px var(--accent-outline);
+  box-shadow: var(--specular-top), inset 0 0 0 1px var(--accent-outline);
   transform: translateY(-1px);
 }
 
 .hearth-provider-tile.selected {
   border-color: var(--accent);
   background: var(--accent-soft);
-  box-shadow: var(--specular-top), 0 0 0 1px var(--accent-outline);
+  box-shadow: var(--specular-top), inset 0 0 0 1px var(--accent-outline);
 }
 
 .hearth-provider-tile-head {

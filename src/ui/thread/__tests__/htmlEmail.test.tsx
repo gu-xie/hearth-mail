@@ -407,6 +407,68 @@ describe("HtmlEmailBody", () => {
     expect(document.querySelector(".msg-images-banner")).toBeNull();
   });
 
+  it("defers dark-email adaptation while hidden by an ancestor and remounts the iframe on return", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.body.innerHTML = '<div id="shell"><div id="app"></div></div>';
+    const shell = document.getElementById("shell") as HTMLDivElement;
+    const app = document.getElementById("app") as HTMLDivElement;
+    root = createRoot(app);
+
+    await act(async () => {
+      root!.render(
+        <HtmlEmailBody
+          html='<div style="background:#ffffff;color:#111111">Hello</div>'
+          theme="light"
+          darkEmailMode="needed"
+          openLink={() => {}}
+        />,
+      );
+    });
+
+    const firstFrame = document.querySelector("iframe.msg-html-frame") as HTMLIFrameElement;
+    const firstDoc = createIframeDoc({
+      initialBodyHeight: 200,
+      readyState: "complete",
+      bodyHtml: '<div style="background:#ffffff;color:#111111">Hello</div>',
+    });
+    Object.defineProperty(firstFrame, "contentDocument", {
+      get: () => firstDoc.doc,
+      configurable: true,
+    });
+    await act(async () => {
+      firstFrame.dispatchEvent(new Event("load"));
+    });
+    expect(firstDoc.doc.documentElement.getAttribute("data-hearth-dark")).toBeNull();
+
+    // Hide ancestor (simulating opening Settings) and switch theme to dark
+    await act(async () => {
+      shell.hidden = true;
+      await Promise.resolve();
+    });
+    await act(async () => {
+      root!.render(
+        <HtmlEmailBody
+          html='<div style="background:#ffffff;color:#111111">Hello</div>'
+          theme="dark"
+          darkEmailMode="needed"
+          openLink={() => {}}
+        />,
+      );
+    });
+
+    // Dark-email adaptation must NOT mutate the hidden 0x0 document
+    expect(firstDoc.doc.documentElement.getAttribute("data-hearth-dark")).toBeNull();
+    expect(document.querySelector("iframe.msg-html-frame")).toBe(firstFrame);
+
+    // Unhide ancestor (simulating closing Settings) -> iframe remounts cleanly with fresh backing store
+    await act(async () => {
+      shell.hidden = false;
+      await Promise.resolve();
+    });
+    const secondFrame = document.querySelector("iframe.msg-html-frame") as HTMLIFrameElement;
+    expect(secondFrame).not.toBe(firstFrame);
+  });
+
   it("blocks remote images when loadRemoteImagesByDefault is false and loads them on request", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     document.body.innerHTML = '<div id="app"></div>';
