@@ -133,11 +133,11 @@
         <div class="keys-grid">
           <article class="card key-card"><div class="keys"><kbd>J</kbd><kbd>K</kbd></div><h3>Move through threads</h3><p>Next and previous thread.</p></article>
           <article class="card key-card"><div class="keys"><kbd>E</kbd></div><h3>Archive</h3><p>Clear it from your inbox.</p></article>
-          <article class="card key-card"><div class="keys"><kbd>⇧</kbd><kbd>E</kbd><span class="key-sep" aria-hidden="true">/</span><kbd>Shift</kbd><kbd>E</kbd></div><h3>Sweep inbox</h3><p>On-demand local batch archiving with grouped buckets, safety rails, and one-key undo.</p></article>
+          <article class="card key-card"><div class="keys"><kbd>⇧</kbd><kbd>E</kbd><span class="key-sep" aria-hidden="true">/</span><kbd>Shift</kbd><kbd>E</kbd></div><h3>Sweep inbox</h3><p>Batch-archive newsletters and clutter with one-key undo.</p></article>
           <article class="card key-card"><div class="keys"><kbd>B</kbd></div><h3>Snooze</h3><p>Bring it back to your inbox later.</p></article>
           <article class="card key-card"><div class="keys"><kbd>R</kbd></div><h3>Reply</h3><p>Reply to the current thread.</p></article>
           <article class="card key-card"><div class="keys"><kbd>Z</kbd></div><h3>Undo</h3><p>Take back the last action.</p></article>
-          <article class="card key-card"><div class="keys"><kbd>/</kbd></div><h3>Search local mail</h3><p>Instant offline full-text search with filters, phrases, and date ranges.</p></article>
+          <article class="card key-card"><div class="keys"><kbd>/</kbd></div><h3>Search local mail</h3><p>Instant offline search with filters and date ranges.</p></article>
           <article class="card key-card"><div class="keys"><kbd>⌘</kbd><kbd>K</kbd><span class="key-sep" aria-hidden="true">/</span><kbd>Ctrl</kbd><kbd>K</kbd></div><h3>Command palette</h3><p>Every action, by name.</p></article>
           <article class="card key-card"><div class="keys"><kbd>V</kbd></div><h3>Move to category</h3><p>Fix a sort in one key.</p></article>
           <article class="card key-card"><div class="keys"><kbd>H</kbd></div><h3>Show original colors</h3><p>Toggle original or dark colors on an HTML email.</p></article>
@@ -158,7 +158,7 @@
           <article class="card span-3">
             <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5A2 2 0 0 0 15.5 9.94l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/></svg></span>
             <h3>Split-inbox sorting</h3>
-            <p>New mail lands grouped by what needs you. Gmail's tabs, with Updates split into Receipts, Shipping, Security and Notifications, plus Needs Reply.</p>
+            <p>Mail lands sorted into Primary, Needs Reply, Receipts, Shipping, and more.</p>
             <div class="card-visual">
               <div class="cat-chips" aria-hidden="true">
                 <span class="cat-chip is-active">Primary <span class="n">3</span></span>
@@ -179,7 +179,7 @@
           <article class="card span-3">
             <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.38 3.62a1 1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
             <h3>AI writing you review</h3>
-            <p>Ask AI to rewrite, shorten or fix grammar. Each change shows inline, and you keep it or put your original back. AI never sends.</p>
+            <p>Rewrite, shorten, or fix grammar inline. Keep it or revert &mdash; AI never sends.</p>
             <div class="card-visual">
               <div class="tone-row" aria-hidden="true">
                 <span class="tone is-active">Shorten</span>
@@ -209,7 +209,7 @@
           <article class="card span-3">
             <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 18v-2a4 4 0 0 0-4-4H4"/><path d="m9 17-5-5 5-5"/></svg></span>
             <h3>Ghost-text suggestions</h3>
-            <p>AI continues your sentence as you type on a local or network model. Press <kbd>Tab</kbd> to keep it or <kbd>Esc</kbd> to dismiss it.</p>
+            <p>Inline completions from your local model. Press <kbd>Tab</kbd> to accept or <kbd>Esc</kbd> to dismiss.</p>
             <div class="card-visual draft-box" aria-hidden="true">
               <span class="ghost">Thanks Maya &mdash; the 150ms target holds with WAL mode and batched upserts across both accounts.</span>
               <div class="draft-foot"><span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span><span class="hint"><span class="kbd">Tab</span> accept</span></div>
@@ -219,7 +219,7 @@
           <article class="card span-3">
             <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg></span>
             <h3>Finds local models for you</h3>
-            <p>Scan your computer or your network for models, compare classifier profiles side by side on synthetic samples, and export portable settings without secrets.</p>
+            <p>Auto-detects Ollama, LM Studio, llama.cpp, and vLLM on your Mac, PC, or LAN.</p>
             <div class="card-visual scanner" aria-hidden="true">
               <div class="scanner-bar"><span class="scanner-btn is-primary">Scan this Mac</span><span class="scanner-input">studio.local:8081</span><span class="scanner-btn">Scan host</span></div>
               <div class="scan-list">
@@ -238,7 +238,7 @@
         <div class="section-head center">
           <p class="section-kicker">Built-in Calendar</p>
           <h2 class="section-heading" id="calendar-title">Your schedule, right beside your inbox.</h2>
-          <p class="section-sub">Switch between Mail and Calendar in one keystroke, peek at your day while triaging mail, paint open slots to share, and sync directly with Google Calendar or CalDAV&mdash;all stored in your encrypted local database.</p>
+          <p class="section-sub">Switch in one keystroke, peek while triaging mail, and sync directly with Google Calendar or CalDAV.</p>
         </div>
 
         <figure class="hero-shot calendar-showcase-shot">
@@ -258,15 +258,15 @@
           <div class="calendar-showcase-cards">
             <article class="card">
               <h3>Calendar Peek &amp; Mail Bridges</h3>
-              <p>Press <kbd>P</kbd> inside Mail to check your day without losing your thread, RSVP to inline <kbd>.ics</kbd> invites with live local conflict detection, and run zero-network local Meeting Prep right in the Event Inspector.</p>
+              <p>Press <kbd>P</kbd> to peek at your day beside mail, RSVP to <kbd>.ics</kbd> invites, and run local Meeting Prep.</p>
             </article>
             <article class="card">
               <h3>Quick Add &amp; Share Times</h3>
-              <p>Type natural language locally with <kbd>C</kbd> (&ldquo;Design Sync tomorrow 2&ndash;3pm @ Studio B&rdquo;), or press <kbd>S</kbd> to paint free slots on the grid with optional tentative holds and insert clean availability straight into Compose.</p>
+              <p>Press <kbd>C</kbd> to add events in plain English, or <kbd>S</kbd> to paint free slots right into Compose.</p>
             </article>
             <article class="card">
               <h3>Google Calendar &amp; Direct CalDAV</h3>
-              <p>Works completely offline with encrypted SQLCipher storage and local-only Private Notes. Optional two-way Google Calendar sync uses standalone Google OAuth with tokens isolated in Keychain / Credential Manager (edits never email attendees automatically). You can also connect iCloud, Fastmail, Nextcloud, or custom HTTPS CalDAV in Settings &rarr; Calendar&mdash;every request is logged.</p>
+              <p>Encrypted offline storage with Private Notes, plus optional two-way Google Calendar and CalDAV sync (iCloud, Fastmail, Nextcloud).</p>
             </article>
           </div>
         </div>
@@ -282,44 +282,40 @@
         </div>
         <div class="whats-new-grid">
           <article class="card">
-            <h3>Synced Calendar, Google Calendar &amp; CalDAV</h3>
-            <p>Switch between Mail and Calendar right from the sidebar (<kbd>⌘2</kbd> on macOS or <kbd>G C</kbd> everywhere), or toggle the right-hand Calendar Peek rail (<kbd>P</kbd>) while triaging mail. Includes Day, 3-Day, Week, Month, Agenda, and 1&ndash;7 day views, dual timezones, on-device natural-language Quick Add (<kbd>C</kbd>), privacy-first Share Times (<kbd>S</kbd>), inline <kbd>.ics</kbd> invite cards with conflict checks, on-device Private Notes, on-demand local Meeting Prep, optional native two-way Google Calendar sync, and direct CalDAV sync (iCloud, Fastmail, Nextcloud, or custom HTTPS servers) with a configurable default calendar managed in Settings &rarr; Calendar&mdash;cached in the same encrypted SQLCipher database.</p>
-          </article>
-          <article class="card">
             <h3>Spaces</h3>
-            <p>Group connected accounts into focused workspaces like Personal and Work in Settings &rarr; Spaces. Each Space gets a name, a preset color dot, a thin topbar accent line, and its own unread count. Cycle with <kbd>⌃`</kbd> (<kbd>Ctrl+`</kbd> on Windows) or <kbd>⌘K</kbd>, scope search and folders to the active Space, and compose from that Space's first account by default.</p>
+            <p>Group accounts into workspaces like Personal and Work, with separate unreads and scoped search.</p>
           </article>
           <article class="card">
             <h3>Atmospheres &amp; Paper &amp; Ink</h3>
-            <p>Personalize Hearth Mail completely offline with curated mountain, woodland, water, hearth, and minimal backdrops&mdash;or import your own local photo (EXIF stripped and resized on-device, zero network requests). Tune glass frost, blur, readability dim, OKLCH accent harmony, framed vs. seamless panes, wall-clock solar drift, daily rotation, and empty-reader reveals. Customize local email reading with Paper &amp; Ink presets (Crisp White, Warm Newsprint, Smoked Slate, Match Scene, Frosted Sheet), font voice, spacing, width, paper grain, and Focus desk compose dimming&mdash;without ever modifying stored or sent mail.</p>
+            <p>Offline backdrops, local photo imports, tunable glass, and Paper &amp; Ink reading themes&mdash;all on-device.</p>
           </article>
           <article class="card">
             <h3>Dark mode for HTML emails</h3>
-            <p>In dark mode, light HTML emails darken automatically while keeping brand hues and leaving images alone. Press <kbd>H</kbd> or click the header icon to show original colors, or pick Always, Only when needed, or Off in Settings. Runs locally on Mac and Windows.</p>
+            <p>Light emails darken automatically while keeping images intact. Press <kbd>H</kbd> anytime for original colors.</p>
           </article>
           <article class="card">
             <h3>Sent and Outbox</h3>
-            <p>See what you've sent and what's waiting to go out. Undo a send within the delay you choose.</p>
+            <p>Track sent and outgoing mail, and undo any send within your chosen delay.</p>
           </article>
           <article class="card">
             <h3>Send later</h3>
-            <p>Schedule mail with presets or a custom date and time (<kbd>⌘⇧↵</kbd> / <kbd>Ctrl+Shift+Enter</kbd>), and manage it in Drafts &rarr; Scheduled with reschedule, cancel and a 12-hour late hold. An optional background helper sends on time even when Hearth is quit on Mac and Windows, with next-launch fallback in Settings.</p>
+            <p>Schedule mail with <kbd>⌘⇧↵</kbd> / <kbd>Ctrl+Shift+Enter</kbd>. An optional background helper sends even when Hearth is closed.</p>
           </article>
           <article class="card">
             <h3>Rich-text compose &amp; drafts</h3>
-            <p>Bold, lists, links, code, a <code>/</code> slash menu, and per-account signatures, with forwarded attachments and inline images carried over. Pick up any draft where you left off&mdash;including AI replies&mdash;and nothing sends without you.</p>
+            <p>Formatting, a <code>/</code> slash menu, and per-account signatures. Resume any draft&mdash;nothing sends without you.</p>
           </article>
           <article class="card">
             <h3>Attachments &amp; inline images</h3>
-            <p>Attach files or paste, drop and insert inline images with resize presets, alt text, HEIC-to-JPEG conversion, stripped EXIF metadata and zero remote fetches. Up to 25 MB encoded total and 50 items, with executable types (including inside zip files) blocked.</p>
+            <p>Drop files or inline images with resize presets, automatic EXIF stripping, and HEIC conversion.</p>
           </article>
           <article class="card">
             <h3>Draft sync with Gmail</h3>
-            <p>Two-way sync with Gmail Drafts, including attachments and inline images, with local-first offline saving and conflict resolution (Keep this version, Keep Gmail version, or Keep both). On by default for Gmail with a per-account off switch in Settings; scheduled messages, pending AI replies and IMAP drafts stay local.</p>
+            <p>Two-way Gmail Drafts sync with offline saving and conflict resolution. Optional per account; IMAP stays local.</p>
           </article>
           <article class="card">
             <h3>Recipient suggestions</h3>
-            <p>Names from your synced mail and, if you sign in with Google, your Google contacts.</p>
+            <p>Autocomplete from your synced mail and, optionally, your Google contacts.</p>
           </article>
           <article class="card">
             <h3>Default mail app</h3>
@@ -327,7 +323,7 @@
           </article>
           <article class="card">
             <h3>Searchable Settings</h3>
-            <p>Press <kbd>/</kbd> or <kbd>⌘F</kbd> (<kbd>Ctrl+F</kbd> on Windows) inside Settings to jump straight to any control, open any Settings section directly from <kbd>⌘K</kbd>, undo changes with <kbd>⌘Z</kbd> (<kbd>Ctrl+Z</kbd>), and see live AI and privacy posture at a glance.</p>
+            <p>Press <kbd>/</kbd> in Settings to jump to any control, and undo changes with <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd>.</p>
           </article>
           <article class="card">
             <h3>Updates with release notes</h3>
@@ -349,7 +345,7 @@
           <article class="card dest-card">
             <span class="pill pill-green"><span class="dot"></span>Stays on this Mac / PC</span>
             <h3>A model on your computer</h3>
-            <p>The default. Badged &ldquo;Stays on this Mac&rdquo; (or &ldquo;Stays on this PC&rdquo; on Windows). AI never sends mail text off your computer.</p>
+            <p>The default. AI runs locally and never sends mail text off your computer.</p>
           </article>
           <article class="card dest-card">
             <span class="pill pill-blue"><span class="dot"></span>Stays on your network</span>
@@ -372,13 +368,13 @@
           <div class="split-copy">
             <p class="section-kicker">Transparency</p>
             <h2 id="audit-title">Every request, on the record.</h2>
-            <p>What Left My Mac (called What Left My PC on Windows) logs each outbound request live: purpose, host, size and status. AI requests carry a scope badge (&ldquo;Stays on this Mac&rdquo; / &ldquo;Stays on this PC&rdquo;, &ldquo;Stays on your network&rdquo;, or &ldquo;Sends email text&rdquo;); mail sync, OAuth, contacts and update checks carry no badge.</p>
+            <p>What Left My Mac (or PC on Windows) logs every outbound request live&mdash;purpose, host, size, and status&mdash;with scope badges on all AI calls.</p>
             <ul class="check-list">
               <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Zero telemetry.</strong> No analytics or tracking.</span></li>
               <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Manual send only.</strong> Nothing goes out until you send or schedule it yourself.</span></li>
-              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Encrypted local storage.</strong> Your mail, local drafts, attachments and inline images are stored on your computer in an encrypted local SQLite database (SQLCipher, AES-256), with the key in macOS Keychain or Windows Credential Manager.</span></li>
-              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Controllable Gmail draft sync.</strong> Gmail drafts (including attachments and inline images) sync directly with Gmail Drafts by default after a one-time disclosure and can be turned off per account in Settings. IMAP drafts, scheduled messages and pending AI replies stay local.</span></li>
-              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Private background send helper.</strong> Runs the same signed binary with no window on Mac (Login Items) and Windows (Task Scheduler), reads credentials only from your OS credential store, runs no AI, logs every send here, and removes itself when turned off or uninstalled.</span></li>
+              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Encrypted local storage.</strong> Mail, drafts, and attachments live in an AES-256 SQLCipher database keyed in your OS keychain.</span></li>
+              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Controllable Gmail draft sync.</strong> Syncs with Gmail Drafts by default (toggle per account). Scheduled mail and IMAP stay local.</span></li>
+              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Private background send helper.</strong> Runs headless using your OS keychain, runs no AI, and logs every scheduled send here.</span></li>
             </ul>
           </div>
           <div class="split-visual">
