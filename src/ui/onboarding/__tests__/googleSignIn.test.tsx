@@ -297,7 +297,7 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
     expect(gmailApi.openUrl).toHaveBeenCalledWith(SYNTHETIC_LOGIN_START.authorize_url);
     expect(document.querySelector('[data-testid="google-signin-waiting"]')).not.toBeNull();
 
-    // Complete OAuth callback -> calls onAccountConnected and advances to Classifier
+    // Complete OAuth callback -> calls onAccountConnected and stays on Mail step so users can add more accounts
     await act(async () => {
       emitOAuthComplete({
         provider: "gmail",
@@ -307,6 +307,18 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
     });
 
     expect(onAccountConnected).toHaveBeenCalledWith(SYNTHETIC_GMAIL_ACCOUNT);
+    expect(document.querySelector("h1")?.textContent).toContain("Connect your mail");
+    expect(document.body.textContent).toContain(SYNTHETIC_GMAIL_ACCOUNT.email);
+    expect(document.querySelector('[data-provider-preset="gmail"]')).not.toBeNull();
+
+    // Clicking "Continue to Sorter" advances to Step 2
+    const continueBtn = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Continue to Sorter"),
+    )!;
+    expect(continueBtn).toBeDefined();
+    await act(async () => {
+      continueBtn.click();
+    });
     expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Sorter");
   });
 

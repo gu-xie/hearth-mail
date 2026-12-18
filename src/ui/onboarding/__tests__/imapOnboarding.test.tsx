@@ -401,7 +401,18 @@ describe("AC 1, AC 3, AC 5, AC 13: No-setup onboarding wizard interactive flows"
     );
     expect(onAccountConnected).toHaveBeenCalledTimes(1);
 
-    // Classifier step reached in 3 screens (<=4 mail steps, 0 Cloud Console visits) with Local AI default intact (#107)
+    // Stays on the Mail step picker showing the connected mailbox so users can add additional accounts
+    expect(document.querySelector("h1")?.textContent).toContain("Connect your mail");
+    expect(document.body.textContent).toContain("Connected mailbox");
+    const continueBtn = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Continue to Sorter"),
+    )!;
+    expect(continueBtn).toBeDefined();
+    await act(async () => {
+      continueBtn.click();
+    });
+
+    // Classifier step reached after clicking Continue with Local AI default intact (#107)
     expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Sorter");
     const localRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
       el.textContent?.includes("On this Mac / Local Network"),
