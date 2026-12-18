@@ -33,6 +33,7 @@ jobs:
     name: Prepare Release (version, tag & draft)
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       skip: ${{ steps.skip_check.outputs.skip }}
       version: ${{ steps.bump.outputs.version }}
@@ -40,7 +41,8 @@ jobs:
       commit_sha: ${{ steps.push_tag.outputs.commit_sha }}
     steps:
       - name: Checkout repository with full tag history
-        uses: actions/checkout@v4
+        # Keep credentials so this job can push the release tag and version-bump commit.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -285,22 +287,22 @@ jobs:
     name: Build & Notarize macOS Release
     needs: [prepare-release]
     if: needs.prepare-release.outputs.skip != 'true'
-    runs-on: [self-hosted, macOS, hearth-mail-mac]
+    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    timeout-minutes: 180
     environment:
       name: Mac app
       url: https://github.com/gu-xie/hearth-mail/releases/latest
-    env:
-      CARGO_TARGET_DIR: /Users/guxie/src/actions-runner-hearth-mail/_shared-cargo-target
     steps:
       - name: Checkout bumped release commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare-release.outputs.commit_sha }}
+          persist-credentials: false
 
-      - name: Configure local toolchain PATH
-        run: |
-          echo "/Users/guxie/.cargo/bin" >> "$GITHUB_PATH"
-          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+      - name: Install Tauri CLI
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        with:
+          tool: tauri-cli@2.13.1
 
       - name: Verify bumped release version
         env:
@@ -549,7 +551,7 @@ jobs:
             --clobber
 
       - name: Upload macOS release metadata for publish job
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-release-meta
           if-no-files-found: error
@@ -586,6 +588,7 @@ jobs:
     needs: [prepare-release]
     if: needs.prepare-release.outputs.skip != 'true'
     runs-on: windows-latest
+    timeout-minutes: 90
     environment:
       name: Windows app
       url: https://github.com/gu-xie/hearth-mail/releases/latest
@@ -594,9 +597,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout bumped release commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare-release.outputs.commit_sha }}
+          persist-credentials: false
 
       - name: Verify bumped release version and signing secrets
         shell: pwsh
@@ -621,19 +625,19 @@ jobs:
             throw "Missing required GitHub repository secrets for signed Windows release: $($missing -join ', ')"
           }
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Exclude build paths from Windows Defender and resolve NSIS cache path
+      - name: Exclude build paths from Windows Defender and resolve Tauri tools cache path
         shell: pwsh
         run: |
           try {
@@ -642,25 +646,25 @@ jobs:
               Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
             }
           } catch {}
-          $nsisCache = Join-Path $env:LOCALAPPDATA "tauri\NSIS"
-          New-Item -ItemType Directory -Force -Path $nsisCache | Out-Null
-          "TAURI_NSIS_CACHE_DIR=$nsisCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # Tauri 2.13.1 caches NSIS under %LOCALAPPDATA%\tauri\NSIS-3.13 (plus WebView2/helpers).
+          $tauriToolsCache = Join-Path $env:LOCALAPPDATA "tauri"
+          "TAURI_TOOLS_CACHE_DIR=$tauriToolsCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: "windows-rust-release-v2"
 
       - name: Install Tauri CLI
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
           tool: tauri-cli@2.13.1
 
       - name: Cache Tauri NSIS tooling
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ env.TAURI_NSIS_CACHE_DIR }}
-          key: tauri-nsis-windows-v2
+          path: ${{ env.TAURI_TOOLS_CACHE_DIR }}
+          key: tauri-tools-windows-2.13.1-v1
 
       - name: Install frontend dependencies and check bundle identity
         run: |
@@ -685,14 +689,14 @@ jobs:
           }
 
       - name: Azure login (OIDC)
-        uses: azure/login@v2
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
         with:
           client-id: 58dc3e9d-8631-4e82-abbd-80390eb1b269
           tenant-id: ed8aaa96-56a2-47a8-85ef-f8c626df7cac
           subscription-id: 1967a4fc-1a92-47da-b21b-a8ee7b1d7d8c
 
       - name: Sign Windows application binary
-        uses: azure/artifact-signing-action@v2
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
         with:
           endpoint: https://eus.codesigning.azure.net/
           signing-account-name: hearthmail-signing
@@ -742,7 +746,7 @@ jobs:
           "setup_path=$setupPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Sign Windows NSIS installer
-        uses: azure/artifact-signing-action@v2
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
         with:
           endpoint: https://eus.codesigning.azure.net/
           signing-account-name: hearthmail-signing
@@ -816,7 +820,7 @@ jobs:
             --clobber
 
       - name: Upload Windows release metadata for publish job
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-release-meta
           if-no-files-found: error
@@ -835,26 +839,28 @@ jobs:
     needs: [prepare-release, release-macos, release-windows]
     if: needs.prepare-release.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - name: Checkout bumped release commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare-release.outputs.commit_sha }}
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
       - name: Download macOS release metadata
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: macos-release-meta
           path: ${{ runner.temp }}/release-publish-${{ needs.prepare-release.outputs.tag }}
 
       - name: Download Windows release metadata
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: windows-release-meta
           path: ${{ runner.temp }}/release-publish-${{ needs.prepare-release.outputs.tag }}

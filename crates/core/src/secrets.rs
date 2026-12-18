@@ -693,12 +693,14 @@ impl SecretStore for KeychainSecretStore {
 /// Non-macOS, non-Windows placeholder when no OS credential store is implemented.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 #[derive(Debug, Default, Clone)]
-pub struct KeychainSecretStore;
+pub struct KeychainSecretStore {
+    _private: (),
+}
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl KeychainSecretStore {
     pub fn new(_service: impl Into<String>) -> Self {
-        Self
+        Self { _private: () }
     }
 }
 

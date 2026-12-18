@@ -60,6 +60,32 @@ export const CORE_BENCH_EXACT_PATHS = new Set([
 
 export const CORE_BENCH_DIR_PREFIXES = ["crates/core/"];
 
+export const CROSS_RUST_EXACT_PATHS = new Set([
+  "Cargo.toml",
+  "Cargo.lock",
+  ".github/workflows/ci.yml",
+  "scripts/classify-ci-changes.mjs",
+]);
+
+export const MACOS_PR_EXACT_PATHS = new Set([
+  "Cargo.toml",
+  "Cargo.lock",
+  ".github/workflows/ci.yml",
+  ".github/workflows/release.yml",
+  "scripts/classify-ci-changes.mjs",
+]);
+
+export const MACOS_PR_DIR_PREFIXES = ["src-tauri/"];
+
+export const RELEASE_CACHE_SEED_EXACT_PATHS = new Set([
+  "Cargo.toml",
+  "Cargo.lock",
+  ".github/workflows/ci.yml",
+  "scripts/classify-ci-changes.mjs",
+]);
+
+const CARGO_TOML_PATH_RE = /(?:^|\/)Cargo\.toml$/;
+
 export const PACKAGING_EXACT_PATHS = new Set([
   "Cargo.toml",
   "Cargo.lock",
@@ -215,6 +241,36 @@ export function isPackagingOrAppShellPath(rawPath) {
   return PACKAGING_DIR_PREFIXES.some((prefix) => filePath.startsWith(prefix));
 }
 
+export function isCrossRustPath(rawPath) {
+  const filePath = normalizeRepoPath(rawPath);
+  if (!filePath || isDocsOnlyPath(filePath)) {
+    return false;
+  }
+  if (CROSS_RUST_EXACT_PATHS.has(filePath)) {
+    return true;
+  }
+  return isPureRustLibraryCratePath(filePath);
+}
+
+export function isMacosPrPath(rawPath) {
+  const filePath = normalizeRepoPath(rawPath);
+  if (!filePath || isDocsOnlyPath(filePath)) {
+    return false;
+  }
+  if (MACOS_PR_EXACT_PATHS.has(filePath)) {
+    return true;
+  }
+  return MACOS_PR_DIR_PREFIXES.some((prefix) => filePath.startsWith(prefix));
+}
+
+export function isReleaseCacheSeedPath(rawPath) {
+  const filePath = normalizeRepoPath(rawPath);
+  if (!filePath || isDocsOnlyPath(filePath)) {
+    return false;
+  }
+  return RELEASE_CACHE_SEED_EXACT_PATHS.has(filePath) || CARGO_TOML_PATH_RE.test(filePath);
+}
+
 /**
  * Classifies a list of changed file paths into granular CI job triggers.
  * Conservatively defaults to running all jobs if `files` is empty or contains unknown paths.
@@ -224,8 +280,11 @@ export function isPackagingOrAppShellPath(rawPath) {
  *   runHeavy: boolean,
  *   runFrontend: boolean,
  *   runRust: boolean,
+ *   runCrossRust: boolean,
+ *   runMacosPr: boolean,
  *   runWindowsNsis: boolean,
  *   runBench: boolean,
+ *   seedReleaseCache: boolean,
  *   changedCount: number,
  *   triggeringFiles: string[],
  *   reason: string
@@ -238,8 +297,11 @@ export function classifyChangedFiles(files) {
       runHeavy: true,
       runFrontend: true,
       runRust: true,
+      runCrossRust: true,
+      runMacosPr: true,
       runWindowsNsis: true,
       runBench: true,
+      seedReleaseCache: true,
       changedCount: 0,
       triggeringFiles: [],
       reason: "no changed files detected; defaulting to running all jobs",
@@ -249,8 +311,11 @@ export function classifyChangedFiles(files) {
   let allDocsOnly = true;
   let runFrontend = false;
   let runRust = false;
+  let runCrossRust = false;
+  let runMacosPr = false;
   let runWindowsNsis = false;
   let runBench = false;
+  let seedReleaseCache = false;
   const triggeringFiles = [];
 
   for (const rawFile of files) {
@@ -261,6 +326,9 @@ export function classifyChangedFiles(files) {
     const isCrate = isPureRustLibraryCratePath(rawFile);
     const isPack = isPackagingOrAppShellPath(rawFile);
     const isBench = isCoreBenchRelevantPath(rawFile);
+    const isCrossRust = isCrossRustPath(rawFile);
+    const isMacosPr = isMacosPrPath(rawFile);
+    const isSeed = isReleaseCacheSeedPath(rawFile);
     const recognized = isDoc || isFe || isAux || isCrate || isPack;
 
     if (!isDoc) {
@@ -273,8 +341,11 @@ export function classifyChangedFiles(files) {
     if (!recognized) {
       runFrontend = true;
       runRust = true;
+      runCrossRust = true;
+      runMacosPr = true;
       runWindowsNsis = true;
       runBench = true;
+      seedReleaseCache = true;
       triggeringFiles.push(rawFile);
       continue;
     }
@@ -291,6 +362,15 @@ export function classifyChangedFiles(files) {
     }
     if (needsBench) {
       runBench = true;
+    }
+    if (isCrossRust) {
+      runCrossRust = true;
+    }
+    if (isMacosPr) {
+      runMacosPr = true;
+    }
+    if (isSeed) {
+      seedReleaseCache = true;
     }
     if (needsRust || needsWindowsNsis || needsBench) {
       triggeringFiles.push(rawFile);
@@ -316,8 +396,11 @@ export function classifyChangedFiles(files) {
     runHeavy,
     runFrontend,
     runRust,
+    runCrossRust,
+    runMacosPr,
     runWindowsNsis,
     runBench,
+    seedReleaseCache,
     changedCount: files.length,
     triggeringFiles,
     reason,
@@ -429,8 +512,11 @@ function formatGithubOutputs(result) {
     `docs_only=${result.docsOnly}`,
     `run_frontend=${result.runFrontend}`,
     `run_rust=${result.runRust}`,
+    `run_cross_rust=${result.runCrossRust}`,
+    `run_macos_pr=${result.runMacosPr}`,
     `run_windows_nsis=${result.runWindowsNsis}`,
     `run_bench=${result.runBench}`,
+    `seed_release_cache=${result.seedReleaseCache}`,
   ].join("\n") + "\n";
 }
 
@@ -453,8 +539,11 @@ function main() {
       runHeavy: true,
       runFrontend: true,
       runRust: true,
+      runCrossRust: true,
+      runMacosPr: true,
       runWindowsNsis: true,
       runBench: true,
+      seedReleaseCache: true,
     };
     console.log("Base SHA is all zeros (initial or force push); defaulting to running all jobs.");
     if (opts.githubOutput) {
@@ -479,7 +568,7 @@ function main() {
     console.log(`  ... and ${files.length - 50} more`);
   }
   console.log(
-    `Decision: docs_only=${result.docsOnly} run_heavy=${result.runHeavy} run_frontend=${result.runFrontend} run_rust=${result.runRust} run_windows_nsis=${result.runWindowsNsis} run_bench=${result.runBench} (${result.reason})`
+    `Decision: docs_only=${result.docsOnly} run_heavy=${result.runHeavy} run_frontend=${result.runFrontend} run_rust=${result.runRust} run_cross_rust=${result.runCrossRust} run_macos_pr=${result.runMacosPr} run_windows_nsis=${result.runWindowsNsis} run_bench=${result.runBench} seed_release_cache=${result.seedReleaseCache} (${result.reason})`
   );
 
   if (opts.githubOutput) {
