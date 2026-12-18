@@ -778,7 +778,7 @@ describe("Windows platform support", () => {
     expect(editorRef.current!.getHtml()).toContain("<pre><code>");
   });
 
-  it("switches accounts with Ctrl+0..9 on Windows, prevents default on Ctrl+0, and never resets zoom", async () => {
+  it("switches accounts with Ctrl+` and Ctrl+1..9 on Windows, prevents default on Ctrl+0, and never resets zoom", async () => {
     setPlatformOverrideForTest("windows");
     await act(async () => root!.render(<App />));
 
@@ -799,9 +799,9 @@ describe("Windows platform support", () => {
     expect(switch1.defaultPrevented).toBe(true);
     expect(acct1Btn().getAttribute("aria-pressed")).toBe("true");
 
-    // Ctrl+0 switches back to All Accounts, calls preventDefault(), and keeps zoom at 1.1
-    const switch0 = await dispatchKey("0", { ctrlKey: true });
-    expect(switch0.defaultPrevented).toBe(true);
+    // Ctrl+` switches back to All Accounts, calls preventDefault(), and keeps zoom at 1.1
+    const switchAll = await dispatchKey("`", { ctrlKey: true, code: "Backquote" });
+    expect(switchAll.defaultPrevented).toBe(true);
     expect(allAcctBtn().getAttribute("aria-pressed")).toBe("true");
     expect(localStorage.getItem("hearth.zoomFactor")).toBe("1.1");
 
@@ -818,15 +818,15 @@ describe("Windows platform support", () => {
     expect(localStorage.getItem("hearth.zoomFactor")).toBe("1");
   });
 
-  it("preserves Cmd+0 zoom reset and Ctrl+0 account switch on macOS", async () => {
+  it("preserves Cmd+0 zoom reset and Ctrl+` account switch on macOS", async () => {
     setPlatformOverrideForTest("macos");
     await act(async () => root!.render(<App />));
 
     await dispatchKey("=", { metaKey: true });
     expect(localStorage.getItem("hearth.zoomFactor")).toBe("1.1");
 
-    const ctrl0 = await dispatchKey("0", { ctrlKey: true });
-    expect(ctrl0.defaultPrevented).toBe(true);
+    const ctrlBacktick = await dispatchKey("`", { ctrlKey: true, code: "Backquote" });
+    expect(ctrlBacktick.defaultPrevented).toBe(true);
     expect(localStorage.getItem("hearth.zoomFactor")).toBe("1.1");
 
     const cmd0 = await dispatchKey("0", { metaKey: true });
@@ -922,7 +922,7 @@ describe("Windows platform support", () => {
     expect(winHud).toContain("Ctrl+R");
     expect(winHud).toContain("Ctrl+A");
     expect(winHud).toContain("Ctrl+Alt+S");
-    expect(winHud).toContain("Ctrl+0–9");
+    expect(winHud).toContain("Ctrl+`, Ctrl+1–9");
     expect(winHud).toContain("Alt+0–4");
     expect(winHud).toContain("Hold Ctrl");
     expect(winHud).toContain("Inbox tabs (Primary–Updates)");
@@ -973,7 +973,7 @@ describe("Windows platform support", () => {
     expect(winPaletteItems.find((i) => i.id === "select-all")?.hint).toBe("Ctrl+A");
     expect(winPaletteItems.find((i) => i.id === "sync-now")?.hint).toBe("Ctrl+R");
     expect(winPaletteItems.find((i) => i.id === "open-settings")?.hint).toBe("Ctrl+,");
-    expect(winPaletteItems.find((i) => i.id === "acct-all")?.hint).toBe("Ctrl+0");
+    expect(winPaletteItems.find((i) => i.id === "acct-all")?.hint).toBe("Ctrl+`");
     expect(winPaletteItems.find((i) => i.id === "cat-needs-reply")?.hint).toBe("5");
     expect(winPaletteItems.find((i) => i.id === "cat-forums")?.hint).toBe("6");
     expect(winPaletteItems.some((i) => /[⌘⌥⌃⇧]/.test(`${i.label} ${i.hint ?? ""}`))).toBe(false);
@@ -1002,7 +1002,7 @@ describe("Windows platform support", () => {
     expect(winInbox).toContain("Open Command Palette (Ctrl+K)");
     expect(winInbox).toContain("Open Settings (Ctrl+,)");
     expect(winInbox).toContain("Collapse sidebar (Ctrl+Alt+S)");
-    expect(winInbox).toContain("All Accounts (Ctrl+0)");
+    expect(winInbox).toContain("All Accounts (Ctrl+`)");
     expect(winInbox).not.toMatch(/[⌘⌥⌃⇧]/);
 
     // Switch back to macOS and verify symbols remain untouched
@@ -1011,7 +1011,7 @@ describe("Windows platform support", () => {
     expect(macHud).toContain("⌘K");
     expect(macHud).toContain("⌘,");
     expect(macHud).toContain("⌘⌥S");
-    expect(macHud).toContain("⌃0–⌃9");
+    expect(macHud).toContain("⌃`, ⌃1–⌃9");
     expect(macHud).toContain("Hold ⌃");
     expect(macHud).toContain("Inbox tabs (Primary–Updates)");
     expect(macHud).toContain("Needs Reply / Forums / Spam");

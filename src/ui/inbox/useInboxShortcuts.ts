@@ -3,6 +3,8 @@ import type { Account, Category, Thread } from "../../contracts";
 import { isWindows } from "../shared/platform";
 import { noteNavigation } from "./navigationMotion";
 import {
+  ALL_ACCOUNT_ID,
+  ALL_CATEGORY_ID,
   resolveAccountByShortcutDigit,
   resolveCategoryByShortcutDigit,
   resolveUpdatesSubCategoryByShortcutDigit,
@@ -405,7 +407,19 @@ export function resolveInboxShortcut(
     return { type: "open_search" };
   }
 
-  // Ctrl+` cycles Spaces (All -> Space 1 -> ... -> All); does nothing when no Spaces exist.
+  // Ctrl+Tab cycles Spaces (All -> Space 1 -> ... -> All); does nothing when no Spaces exist.
+  if (
+    event.ctrlKey &&
+    !event.metaKey &&
+    !hasAlt &&
+    !hasShift &&
+    (key === "Tab" || event.code === "Tab")
+  ) {
+    if (!ctx.hasSpaces) return null;
+    return { type: "cycle_space" };
+  }
+
+  // Ctrl+` switches to All Accounts (Unified Inbox) without conflicting with Cmd+... or bare `.
   if (
     event.ctrlKey &&
     !event.metaKey &&
@@ -413,22 +427,15 @@ export function resolveInboxShortcut(
     !hasShift &&
     (key === "`" || event.code === "Backquote")
   ) {
-    if (!ctx.hasSpaces) return null;
-    return { type: "cycle_space" };
+    return { type: "switch_account", accountId: ALL_ACCOUNT_ID };
   }
 
-  // Superhuman-style Ctrl+0..Ctrl+9 account switching (must not conflict with Cmd+... or bare 0..5).
-  // On Windows, Ctrl+Numpad0 and Ctrl+Shift+0 are reserved for Actual Size zoom reset.
-  const isWindowsZoomResetChord =
-    isWindows() &&
-    (event.code === "Numpad0" ||
-      (hasShift && (key === "0" || key === ")" || event.code === "Digit0")));
+  // Ctrl+1..Ctrl+9 account switching (must not conflict with Cmd+... or bare 1..9).
   if (
     event.ctrlKey &&
     !event.metaKey &&
     !hasAlt &&
-    !isWindowsZoomResetChord &&
-    /^[0-9]$/.test(key)
+    /^[1-9]$/.test(key)
   ) {
     const accountId = resolveAccountByShortcutDigit(key, ctx.accounts);
     if (!accountId) return null;
@@ -555,7 +562,10 @@ export function resolveInboxShortcut(
   if (ctx.updatesSubCategoriesActive && key === "]") {
     return { type: "next_updates_sub_category" };
   }
-  if (/^[0-9]$/.test(key)) {
+  if (!hasShift && (key === "`" || event.code === "Backquote")) {
+    return { type: "switch_category", categoryId: ALL_CATEGORY_ID };
+  }
+  if (/^[1-9]$/.test(key)) {
     const categoryId = resolveCategoryByShortcutDigit(key, ctx.categories);
     if (!categoryId) return null;
     return { type: "switch_category", categoryId };

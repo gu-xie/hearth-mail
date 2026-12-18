@@ -150,7 +150,7 @@ it("renders sidebar inbox categories always expanded without a disclosure chevro
   expect(document.querySelector(".list-title")?.textContent).toBe("Updates");
   expect(updatesBtn.getAttribute("aria-current")).toBe("page");
 
-  key(document, "0");
+  key(document, "`");
   expect(document.querySelector(".list-title")?.textContent).toBe("Inbox");
 });
 

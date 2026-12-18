@@ -23,7 +23,7 @@ function platformLabels(platform: HearthPlatform) {
     storeShort: win ? "Credential Manager" : "Keychain",
     networkTitle: win ? "What Left My PC" : "What Left My Mac",
     systemTrayHint: win ? "Startup Apps" : "Login Items",
-    spaceShortcut: win ? "Ctrl+`" : "⌃`",
+    spaceShortcut: win ? "Ctrl+Tab" : "⌃Tab",
   };
 }
 

@@ -109,7 +109,7 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     expect(html).toContain("All Accounts");
     expect(html).toContain("Personal Gmail");
     expect(html).toContain("Outlook");
-    expect(html).toContain("⌃0");
+    expect(html).toContain("⌃`");
     expect(html).toContain("⌃1");
     expect(html).toContain("⌃2");
 

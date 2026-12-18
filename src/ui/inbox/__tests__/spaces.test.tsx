@@ -161,7 +161,7 @@ describe("Spaces — account groupings (Issue #33)", () => {
     vi.useRealTimers();
   });
 
-  it("AC 1 & AC 6: leaves sidebar and Ctrl+` unchanged when no Spaces exist", async () => {
+  it("AC 1 & AC 6: leaves sidebar and Ctrl+Tab unchanged when no Spaces exist", async () => {
     const plainAccounts = ACCOUNTS.map((a) => ({ ...a, space_id: null }));
     await act(async () => {
       root.render(
@@ -178,10 +178,10 @@ describe("Spaces — account groupings (Issue #33)", () => {
     expect(container.querySelector('[data-testid="space-topbar-indicator"]')).toBeNull();
     expect(container.querySelector(".app-shell")?.classList.contains("has-active-space")).toBe(false);
 
-    // Ctrl+` does nothing when no Spaces exist
+    // Ctrl+Tab does nothing when no Spaces exist
     expect(
       resolveInboxShortcut(
-        { key: "`", code: "Backquote", ctrlKey: true },
+        { key: "Tab", code: "Tab", ctrlKey: true },
         {
           paletteOpen: false,
           categories: DEFAULT_SPLIT_CATEGORIES,
@@ -213,7 +213,7 @@ describe("Spaces — account groupings (Issue #33)", () => {
     expect(items.some((i) => i.label.includes("Switch Space"))).toBe(false);
   });
 
-  it("AC 6 & AC 14: Ctrl+` cycles All -> Spaces -> All, toggles with 1 Space, and announces via aria-live", async () => {
+  it("AC 6 & AC 14: Ctrl+Tab cycles All -> Spaces -> All, toggles with 1 Space, and announces via aria-live", async () => {
     // Pure cycle logic: 1 Space toggles cleanly; 2 Spaces cycle All -> S1 -> S2 -> All
     expect(getNextSpaceId(ALL_SPACE_ID, [SPACES[0]])).toBe("space-personal");
     expect(getNextSpaceId("space-personal", [SPACES[0]])).toBe(ALL_SPACE_ID);
@@ -238,10 +238,10 @@ describe("Spaces — account groupings (Issue #33)", () => {
     const live = () =>
       container.querySelector('[data-testid="space-live-announcement"]')?.textContent ?? "";
 
-    // Press Ctrl+` -> Personal
+    // Press Ctrl+Tab -> Personal
     await act(async () => {
       document.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "`", code: "Backquote", ctrlKey: true, bubbles: true }),
+        new KeyboardEvent("keydown", { key: "Tab", code: "Tab", ctrlKey: true, bubbles: true }),
       );
     });
     expect(onActiveSpaceChange).toHaveBeenLastCalledWith("space-personal");
@@ -250,20 +250,20 @@ describe("Spaces — account groupings (Issue #33)", () => {
     expect(container.querySelector(".app-shell")?.classList.contains("has-active-space")).toBe(true);
     expect(container.querySelector(".app-shell")?.classList.contains("space-preset-emerald")).toBe(true);
 
-    // Press Ctrl+` -> Work
+    // Press Ctrl+Tab -> Work
     await act(async () => {
       document.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "`", code: "Backquote", ctrlKey: true, bubbles: true }),
+        new KeyboardEvent("keydown", { key: "Tab", code: "Tab", ctrlKey: true, bubbles: true }),
       );
     });
     expect(onActiveSpaceChange).toHaveBeenLastCalledWith("space-work");
     expect(live()).toContain("Work");
     expect(container.querySelector('[data-testid="space-topbar-indicator"]')?.textContent).toContain("Work");
 
-    // Press Ctrl+` -> All
+    // Press Ctrl+Tab -> All
     await act(async () => {
       document.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "`", code: "Backquote", ctrlKey: true, bubbles: true }),
+        new KeyboardEvent("keydown", { key: "Tab", code: "Tab", ctrlKey: true, bubbles: true }),
       );
     });
     expect(onActiveSpaceChange).toHaveBeenLastCalledWith(ALL_SPACE_ID);
@@ -385,7 +385,7 @@ describe("Spaces — account groupings (Issue #33)", () => {
     expect(container.textContent).not.toContain("Work Q4 architecture");
 
     await act(async () => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "0", ctrlKey: true, bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "`", code: "Backquote", ctrlKey: true, bubbles: true }));
     });
     expect(container.textContent).toContain("Work Q4 architecture");
     expect(container.textContent).toContain("Work Ops incident");

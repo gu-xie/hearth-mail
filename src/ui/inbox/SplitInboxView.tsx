@@ -3810,7 +3810,7 @@ export function SplitInboxView({
               data-testid="sidebar-inbox-nav"
               onClick={() => handleSwitchCategory(ALL_CATEGORY_ID)}
               aria-current={inboxActive ? "page" : undefined}
-              title={`Inbox (0 · G I)${inboxUnread > 0 ? ` · ${inboxUnread} unread` : ""}`}
+              title={`Inbox (\` · G I)${inboxUnread > 0 ? ` · ${inboxUnread} unread` : ""}`}
             >
               <span className="nav-item-left">
                 <Icon name="inbox" size={14} />
@@ -3818,7 +3818,7 @@ export function SplitInboxView({
               </span>
               <span className="nav-item-right">
                 {ctrlHeld ? (
-                  <KeyboardHint subtle>0</KeyboardHint>
+                  <KeyboardHint subtle>`</KeyboardHint>
                 ) : (
                   <span className="count-pill tabular">
                     {inboxUnread > 0 ? inboxUnread : ""}
@@ -4017,7 +4017,7 @@ export function SplitInboxView({
                   aria-pressed={activeSpace === null}
                   data-testid="sidebar-space-all"
                   onClick={() => handleSwitchSpace(ALL_SPACE_ID)}
-                  title={`All (${formatShortcut({ ctrl: true, key: "`" })} to cycle)`}
+                  title={`All (${formatShortcut({ ctrl: true, key: "Tab" })} to cycle)`}
                 >
                   <span className="nav-item-left">
                     <span className="space-dot-all" aria-hidden="true" />
@@ -4026,7 +4026,7 @@ export function SplitInboxView({
                   <span className="nav-item-right">
                     {ctrlHeld ? (
                       <KeyboardHint subtle className="kbd-compact">
-                        {formatShortcut({ ctrl: true, key: "`" })}
+                        {formatShortcut({ ctrl: true, key: "Tab" })}
                       </KeyboardHint>
                     ) : (
                       <span className="count-pill tabular" data-testid="sidebar-space-count-all">
@@ -4075,7 +4075,7 @@ export function SplitInboxView({
               aria-pressed={state.accountId === ALL_ACCOUNT_ID}
               data-testid="sidebar-account-all"
               onClick={() => handleSwitchAccount(ALL_ACCOUNT_ID)}
-              title={`${activeSpace ? `All in ${activeSpace.name}` : "All Accounts"} (${formatAccountShortcut(0)})`}
+              title={`${activeSpace ? `All in ${activeSpace.name}` : "All Accounts"} (${formatAccountShortcut("`")})`}
             >
               <span className="nav-item-left">
                 <span
@@ -4091,7 +4091,7 @@ export function SplitInboxView({
               <span className="nav-item-right">
                 {ctrlHeld ? (
                   <KeyboardHint subtle className="kbd-compact">
-                    {formatCompactAccountShortcut(0)}
+                    {formatCompactAccountShortcut("`")}
                   </KeyboardHint>
                 ) : (
                   <span className="count-pill tabular">

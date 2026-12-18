@@ -246,9 +246,9 @@ describe("Windows keyboard and menu parity (#176)", () => {
     await act(async () => {
       vi.advanceTimersByTime(250);
     });
-    expect(allAcctBtn().querySelector("kbd")?.textContent).toBe("^0");
+    expect(allAcctBtn().querySelector("kbd")?.textContent).toBe("^`");
     expect(firstAcctBtn().querySelector("kbd")?.textContent).toBe("^1");
-    expect(allAcctBtn().textContent).not.toContain("Ctrl+0");
+    expect(allAcctBtn().textContent).not.toContain("Ctrl+`");
 
     // Pressing another key while chips are shown dismisses them immediately
     await dispatchKey("1", { ctrlKey: true }, window);
@@ -260,11 +260,11 @@ describe("Windows keyboard and menu parity (#176)", () => {
     await act(async () => {
       vi.advanceTimersByTime(WINDOWS_CTRL_HOLD_DELAY_MS);
     });
-    expect(allAcctBtn().querySelector("kbd")?.textContent).toBe("^0");
+    expect(allAcctBtn().querySelector("kbd")?.textContent).toBe("^`");
     await dispatchKeyUp("Control", { ctrlKey: false }, window);
     expect(allAcctBtn().querySelector("kbd")).toBeNull();
 
-    // macOS path remains unchanged: immediate reveal with ⌃0 / ⌃1
+    // macOS path remains unchanged: immediate reveal with ⌃` / ⌃1
     setPlatformOverrideForTest("macos");
     await act(async () =>
       root!.render(
@@ -290,7 +290,7 @@ describe("Windows keyboard and menu parity (#176)", () => {
       ),
     );
     await dispatchKey("Control", { ctrlKey: true }, window);
-    expect(allAcctBtn().querySelector("kbd")?.textContent).toBe("⌃0");
+    expect(allAcctBtn().querySelector("kbd")?.textContent).toBe("⌃`");
     expect(firstAcctBtn().querySelector("kbd")?.textContent).toBe("⌃1");
     await dispatchKeyUp("Control", { ctrlKey: false }, window);
     expect(allAcctBtn().querySelector("kbd")).toBeNull();

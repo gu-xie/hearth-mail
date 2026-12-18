@@ -348,9 +348,9 @@ export function SpacesSettings({
             <div className="hearth-utility-desc">
               Always includes every connected account ({accounts.length}) and
               cannot be renamed or deleted. Press{" "}
-              <KeyboardHint>{formatShortcut({ ctrl: true, key: "`" })}</KeyboardHint>{" "}
+              <KeyboardHint>{formatShortcut({ ctrl: true, key: "Tab" })}</KeyboardHint>{" "}
               in the inbox to cycle between All and your Spaces, or{" "}
-              <KeyboardHint>{formatAccountShortcut(0)}</KeyboardHint> for the
+              <KeyboardHint>{formatAccountShortcut("`")}</KeyboardHint> for the
               active Space&apos;s combined view.
             </div>
           </div>

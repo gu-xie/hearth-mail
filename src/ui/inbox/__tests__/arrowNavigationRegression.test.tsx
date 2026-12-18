@@ -335,7 +335,7 @@ describe("Fix 4: Immediate post-launch & empty-to-loaded navigation", () => {
       });
       await settleUntil(() => Boolean(container.querySelector('.thread-row[data-thread-id]')));
 
-      await press("0");
+      await press("`");
       expect(activeTitle()).toBe("Inbox");
       const marker = container.querySelector<HTMLElement>(".thread-selection-marker");
       expect(marker).not.toBeNull();
@@ -404,7 +404,7 @@ describe("Fix 4: Overlay open -> close cycles preserve arrow navigation", () => 
       await act(async () => {
         root.render(<App />);
       });
-      await press("0");
+      await press("`");
       expect(activeTitle()).toBe("Inbox");
       expect(selectedRowId()).toBe("thr-demo-1");
 
@@ -592,7 +592,7 @@ describe("Fix 4: Non-swallowing targets and stale replyTarget guard", () => {
       root.render(<App />);
     });
 
-    await press("0");
+    await press("`");
     expect(activeTitle()).toBe("Inbox");
     expect(selectedRowId()).toBe("thr-demo-1");
 
@@ -619,7 +619,7 @@ describe("Fix 4: Non-swallowing targets and stale replyTarget guard", () => {
       root.render(<App />);
     });
 
-    await press("0");
+    await press("`");
     expect(activeTitle()).toBe("Inbox");
     expect(selectedRowId()).toBe("thr-demo-1");
 
@@ -667,7 +667,7 @@ describe("Fix 4: Non-swallowing targets and stale replyTarget guard", () => {
     await press("ArrowRight");
     expect(activeTitle()).toBe("Alex Morgan (Personal)");
     expect(selectedRowId()).toBe("thr-demo-2");
-    await press("0", { ctrlKey: true });
+    await press("`", { ctrlKey: true, code: "Backquote" });
     expect(activeTitle()).toBe("Inbox");
     expect(selectedRowId()).toBe("thr-demo-2");
     await press("ArrowDown");

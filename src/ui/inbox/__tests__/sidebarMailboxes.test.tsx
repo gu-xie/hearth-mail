@@ -441,7 +441,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     });
 
     // 2. Digit 4 selects Updates identically
-    await pressKey("0");
+    await pressKey("`");
     expect(snapshot().activeNav).toBe("sidebar-inbox-nav");
     await pressKey("4");
     expect(snapshot()).toEqual(clickSnap);
@@ -453,7 +453,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     expect(snapshot()).toEqual(clickSnap);
 
     // 4. Command Palette (Cmd+K) selects Updates identically
-    await pressKey("0");
+    await pressKey("`");
     await pressKey("k", { metaKey: true });
     const paletteUpdates = Array.from(
       container.querySelectorAll<HTMLButtonElement>(".palette-item"),
@@ -530,8 +530,8 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     expect(onFolderChange).toHaveBeenLastCalledWith("spam", "acc-work");
     expect(visibleIds()).toEqual(["t-w-spam"]);
 
-    // Switch back to All Accounts via Ctrl+0 -> stays in Spam, shows both accounts' spam
-    await pressKey("0", { ctrlKey: true });
+    // Switch back to All Accounts via Ctrl+` -> stays in Spam, shows both accounts' spam
+    await pressKey("`", { ctrlKey: true, code: "Backquote" });
     expect(onFolderChange).toHaveBeenLastCalledWith("spam", "all");
     expect(visibleIds()).toEqual(["t-p-spam", "t-w-spam"]);
 
@@ -648,12 +648,12 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     expect(container.querySelector(".btn-compose kbd")?.textContent).toBe("C");
 
     // Hover tooltips carry shortcut hints
-    expect(container.querySelector('[data-testid="sidebar-inbox-nav"]')?.getAttribute("title")).toContain("0");
+    expect(container.querySelector('[data-testid="sidebar-inbox-nav"]')?.getAttribute("title")).toContain("`");
     expect(container.querySelector('[data-testid="sidebar-cat-primary"]')?.getAttribute("title")).toContain("(1)");
     expect(container.querySelector('[data-testid="sidebar-archived-nav"]')?.getAttribute("title")).toBe("Archived (G A)");
     expect(container.querySelector('[data-testid="sidebar-starred-nav"]')?.getAttribute("title")).toBe("Starred (G S)");
     expect(container.querySelector('[data-testid="sidebar-spam-nav"]')?.getAttribute("title")).toBe("Spam (9)");
-    expect(container.querySelector('[data-testid="sidebar-account-all"]')?.getAttribute("title")).toBe("All Accounts (⌃0)");
+    expect(container.querySelector('[data-testid="sidebar-account-all"]')?.getAttribute("title")).toBe("All Accounts (⌃`)");
     expect(container.querySelector('[data-testid="sidebar-account-acc-personal"]')?.getAttribute("title")).toContain("⌃1");
     expect(container.querySelector('[data-testid="sidebar-account-acc-work"]')?.getAttribute("title")).toContain("⌃2");
 
@@ -665,7 +665,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     const countOf = (testId: string) =>
       container.querySelector(`[data-testid="${testId}"] .count-pill`);
 
-    expect(kbdOf("sidebar-inbox-nav")).toBe("0");
+    expect(kbdOf("sidebar-inbox-nav")).toBe("`");
     expect(countOf("sidebar-inbox-nav")).toBeNull();
     expect(kbdOf("sidebar-cat-primary")).toBe("1");
     expect(countOf("sidebar-cat-primary")).toBeNull();
@@ -677,7 +677,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     expect(kbdOf("sidebar-archived-nav")).toBe("G A");
     expect(kbdOf("sidebar-starred-nav")).toBe("G S");
     expect(kbdOf("sidebar-spam-nav")).toBe("9");
-    expect(kbdOf("sidebar-account-all")).toBe("⌃0");
+    expect(kbdOf("sidebar-account-all")).toBe("⌃`");
     expect(countOf("sidebar-account-all")).toBeNull();
     expect(kbdOf("sidebar-account-acc-personal")).toBe("⌃1");
     expect(countOf("sidebar-account-acc-personal")).toBeNull();

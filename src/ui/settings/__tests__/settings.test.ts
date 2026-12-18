@@ -260,7 +260,7 @@ describe("SettingsPanel SSR smoke tests", () => {
     expect(draftHtml).toContain("Test connection");
   });
 
-  it("renders Notifications, Layout & Shortcuts (including Ctrl+0..9), and Privacy & Controls tabs", () => {
+  it("renders Notifications, Layout & Shortcuts (including Ctrl+` and Ctrl+1..9), and Privacy & Controls tabs", () => {
     const notifHtml = renderToStaticMarkup(
       createElement(SettingsPanel, {
         config: DEFAULT_APP_CONFIG,
@@ -283,7 +283,7 @@ describe("SettingsPanel SSR smoke tests", () => {
     expect(layoutHtml).toContain("Smoked Glass &amp; Graphite");
     expect(layoutHtml).toContain("Frosted Glass &amp; Mist Grey");
     expect(layoutHtml).toContain("Previous / Next category");
-    expect(layoutHtml).toContain("Ctrl+0");
+    expect(layoutHtml).toContain("Ctrl+`");
     expect(layoutHtml).toContain("Ctrl+1–9");
     expect(layoutHtml).toContain("Split Inbox tabs");
     expect(layoutHtml).toContain("Group mail into AI-classified categories in the sidebar.");

@@ -126,7 +126,8 @@ Press `?` in the app for the full list. On Windows, replace `⌘` with `Ctrl` (p
 | Select / Select all | `X` / `⌘A` |
 | Search / Command palette | `/` / `⌘K` |
 | Sync / Settings | `⌘R` / `⌘,` |
-| Switch account / Cycle Spaces | `⌃0`–`⌃9` / `⌃\`` |
+| All Inbox / Inbox tabs | `` ` `` / `1`–`6` (`9` Spam) |
+| Switch account / Cycle Spaces | `` ⌃` ``, `⌃1`–`⌃9` / `⌃Tab` |
 | Go to Inbox / Calendar / Snoozed / Archived / Starred / Drafts | `G` then `I` / `C` / `B` / `A` / `S` / `D` (`⌘2` Calendar on macOS) |
 
 </details>
