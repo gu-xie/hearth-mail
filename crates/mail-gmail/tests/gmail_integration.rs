@@ -3587,7 +3587,7 @@ async fn writeback_ops_bulk_archive_idempotent_repair_helpers_and_invalid_id_rej
 }
 
 #[tokio::test]
-async fn official_signin_url_requests_expected_three_scopes_only() {
+async fn official_signin_url_requests_expected_five_scopes_only() {
     let secrets = Arc::new(InMemorySecretStore::new());
     let provider = GmailProvider::with_dependencies(
         GmailConfig {
@@ -3601,7 +3601,7 @@ async fn official_signin_url_requests_expected_three_scopes_only() {
         Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
     );
 
-    // Official client requests EXACTLY 3 scopes (Calendar is excluded from Gmail sign-in).
+    // Official client requests EXACTLY 5 approved scopes in one flow when calendar OAuth is enabled.
     let hearth_session = provider.start_oauth_flow().await.unwrap();
     let hearth_url = Url::parse(&hearth_session.authorize_url).unwrap();
     let hearth_query: HashMap<String, String> = hearth_url.query_pairs().into_owned().collect();
@@ -3621,13 +3621,13 @@ async fn official_signin_url_requests_expected_three_scopes_only() {
             GMAIL_MODIFY_SCOPE,
             GOOGLE_PEOPLE_CONTACTS_SCOPE,
             GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
+            GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
+            GOOGLE_CALENDAR_EVENTS_SCOPE,
         ]
     );
-    assert_eq!(hearth_scopes.len(), 3);
+    assert_eq!(hearth_scopes.len(), 5);
     assert!(!hearth_scopes.contains(&"https://www.googleapis.com/auth/gmail.send"));
     assert!(!hearth_scopes.contains(&"https://mail.google.com/"));
-    assert!(!hearth_scopes.contains(&GOOGLE_CALENDAR_LIST_READONLY_SCOPE));
-    assert!(!hearth_scopes.contains(&GOOGLE_CALENDAR_EVENTS_SCOPE));
 }
 
 #[tokio::test]
