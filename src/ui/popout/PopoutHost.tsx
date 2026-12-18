@@ -62,6 +62,7 @@ import {
 } from "../shared/platform";
 import {
   createZoomActionDeduper,
+  dispatchZoomActionOverride,
   isWindowsTopRowAccountDigit,
   readStoredZoomFactor,
   resolveZoomShortcut,
@@ -141,6 +142,7 @@ export function PopoutHost({
   const zoomDeduperRef = useRef(createZoomActionDeduper());
   const applyZoomAction = useCallback((action: ZoomAction, source: ZoomEventSource) => {
     if (!zoomDeduperRef.current.shouldApply(source, action)) return;
+    if (dispatchZoomActionOverride(action)) return;
     setZoom((previous) => stepZoomFactor(previous, action));
   }, []);
   const [accounts, setAccounts] = useState<Account[]>(() =>

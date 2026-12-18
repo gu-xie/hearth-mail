@@ -441,6 +441,26 @@
   flex-shrink: 0;
 }
 
+.attachment-lightbox-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+
+.attachment-lightbox-zoom-btn {
+  min-width: 28px;
+  padding: 0 var(--space-1-5);
+  justify-content: center;
+  font-size: var(--text-md);
+  line-height: var(--leading-none);
+}
+
+.attachment-lightbox-zoom-label {
+  min-width: 52px;
+  padding: 0 var(--space-2);
+  justify-content: center;
+}
+
 .attachment-lightbox-close {
   width: 28px;
   height: 28px;
@@ -500,7 +520,7 @@
   cursor: zoom-in;
 }
 
-.attachment-lightbox-image.actual-size {
+.attachment-lightbox-image.is-zoomed {
   max-width: none;
   max-height: none;
   cursor: zoom-out;

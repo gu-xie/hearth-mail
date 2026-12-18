@@ -15,6 +15,7 @@ import { isWindows } from "../ui/shared/platform";
 import { useWindowsMenuBar } from "../ui/shared/useWindowsMenuBar";
 import {
   createZoomActionDeduper,
+  dispatchZoomActionOverride,
   isWindowsTopRowAccountDigit,
   readStoredZoomFactor,
   resolveZoomShortcut,
@@ -81,6 +82,7 @@ export function useWindowMenusAndZoom({
   const zoomDeduperRef = useRef(createZoomActionDeduper());
   const applyZoomAction = useCallback((action: ZoomAction, source: ZoomEventSource) => {
     if (!zoomDeduperRef.current.shouldApply(source, action)) return;
+    if (dispatchZoomActionOverride(action)) return;
     setZoomFactor((prev) => stepZoomFactor(prev, action));
   }, []);
 

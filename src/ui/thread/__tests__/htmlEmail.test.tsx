@@ -259,10 +259,10 @@ describe("prepareEmailHtml", () => {
     expect(svgCheck.unresolvedCids).toEqual(["svg-attempt@example.com"]);
   });
 
-  it("keeps app CSP tight (only img-src adds blob: and http:) and uses narrow macOS ATS exception", () => {
+  it("keeps app CSP tight (only img-src adds data:/http:, frame-src/object-src add blob: for inline PDF) and uses narrow macOS ATS exception", () => {
     const tauriConf = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
     expect(tauriConf.app.security.csp).toBe(
-      "default-src 'self'; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline'",
+      "default-src 'self'; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'self' blob:",
     );
     expect(tauriConf.app.security.csp).not.toContain("cid:");
 

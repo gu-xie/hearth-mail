@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   AttachmentDownloadPhase,
@@ -6,7 +6,10 @@ import type {
 } from "../../contracts";
 import { Icon } from "./Icon";
 import { isWindows } from "./platform";
+import { registerZoomActionOverride, type ZoomAction } from "./zoom";
 import "../thread/attachments.css";
+
+export const IMAGE_ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const;
 
 export type AttachmentChipKind = "pdf" | "img" | "txt" | "doc" | "zip" | "file";
 
@@ -171,15 +174,80 @@ export function AttachmentPreviewLightbox({
 }: AttachmentPreviewLightboxProps) {
   const titleId = useId();
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   const [pdfDecodeError, setPdfDecodeError] = useState(false);
-  const [imageZoomActual, setImageZoomActual] = useState(false);
+  /** Explicit image zoom scale relative to natural dimensions, or `null` for Fit. */
+  const [imageScale, setImageScale] = useState<number | null>(null);
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
 
   const chip = classifyAttachmentChip(result.filename, result.mime_type);
+  const isInlineImage = result.inline_kind === "image" && Boolean(result.data_base64);
+
+  const syncNaturalSize = useCallback(() => {
+    const img = imgRef.current;
+    if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+    }
+  }, []);
+
+  const computeFitScale = useCallback((): number => {
+    const stage = stageRef.current;
+    const img = imgRef.current;
+    const natW = naturalSize?.width ?? img?.naturalWidth ?? 0;
+    const natH = naturalSize?.height ?? img?.naturalHeight ?? 0;
+    if (!stage || natW <= 0 || natH <= 0) return 1;
+    const style = typeof getComputedStyle === "function" ? getComputedStyle(stage) : null;
+    const padX = style
+      ? (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
+      : 0;
+    const padY = style
+      ? (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0)
+      : 0;
+    const availW = stage.clientWidth - padX;
+    const availH = stage.clientHeight - padY;
+    if (availW <= 0 || availH <= 0) return 1;
+    return Math.min(1, availW / natW, availH / natH);
+  }, [naturalSize]);
+
+  const stepImageZoom = useCallback(
+    (action: ZoomAction) => {
+      if (action === "reset") {
+        setImageScale(null);
+        return;
+      }
+      setImageScale((prev) => {
+        const current = prev ?? computeFitScale();
+        if (action === "in") {
+          const next = IMAGE_ZOOM_STEPS.find((step) => step > current + 0.01);
+          return next ?? IMAGE_ZOOM_STEPS[IMAGE_ZOOM_STEPS.length - 1];
+        }
+        for (let i = IMAGE_ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+          if (IMAGE_ZOOM_STEPS[i] < current - 0.01) {
+            return IMAGE_ZOOM_STEPS[i];
+          }
+        }
+        return IMAGE_ZOOM_STEPS[0];
+      });
+    },
+    [computeFitScale],
+  );
+
+  const toggleImageZoom = useCallback(() => {
+    setImageScale((prev) => {
+      if (prev !== null) return null;
+      return computeFitScale() < 0.95 ? 1 : 2;
+    });
+  }, [computeFitScale]);
 
   useEffect(() => {
-    setImageZoomActual(false);
-  }, [result.filename, result.data_base64]);
+    setImageScale(null);
+    setNaturalSize(null);
+    if (imgRef.current?.complete) {
+      syncNaturalSize();
+    }
+  }, [result.filename, result.data_base64, syncNaturalSize]);
 
   useEffect(() => {
     if (result.inline_kind !== "pdf" || !result.data_base64) {
@@ -217,6 +285,27 @@ export function AttachmentPreviewLightbox({
   }, [result.inline_kind, result.data_base64]);
 
   useEffect(() => {
+    if (!isInlineImage) return;
+    return registerZoomActionOverride(stepImageZoom);
+  }, [isInlineImage, stepImageZoom]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!isInlineImage || !stage) return;
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      if (event.deltaY < 0) {
+        stepImageZoom("in");
+      } else if (event.deltaY > 0) {
+        stepImageZoom("out");
+      }
+    };
+    stage.addEventListener("wheel", handleWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", handleWheel);
+  }, [isInlineImage, stepImageZoom]);
+
+  useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null;
     closeBtnRef.current?.focus();
 
@@ -225,6 +314,23 @@ export function AttachmentPreviewLightbox({
         event.preventDefault();
         event.stopPropagation();
         onClose();
+        return;
+      }
+      if (!isInlineImage || event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+      if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        event.stopPropagation();
+        stepImageZoom("in");
+      } else if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        event.stopPropagation();
+        stepImageZoom("out");
+      } else if (event.key === "0") {
+        event.preventDefault();
+        event.stopPropagation();
+        stepImageZoom("reset");
       }
     };
     window.addEventListener("keydown", handleKeyDown, true);
@@ -232,7 +338,7 @@ export function AttachmentPreviewLightbox({
       window.removeEventListener("keydown", handleKeyDown, true);
       previousFocus?.focus?.();
     };
-  }, [onClose]);
+  }, [onClose, isInlineImage, stepImageZoom]);
 
   const isSaving = downloadState?.status === "active";
   const saveLabel = isSaving
@@ -279,15 +385,47 @@ export function AttachmentPreviewLightbox({
                 {isWindows() ? "Opened in default app" : "Opened in Quick Look"}
               </span>
             )}
-            {result.inline_kind === "image" && result.data_base64 && (
-              <button
-                type="button"
-                className="btn-triage"
-                onClick={() => setImageZoomActual((prev) => !prev)}
-                title={imageZoomActual ? "Fit image to window" : "View image at actual size"}
-              >
-                <span>{imageZoomActual ? "Fit" : "100%"}</span>
-              </button>
+            {isInlineImage && (
+              <div className="attachment-lightbox-zoom-group" role="group" aria-label="Image zoom">
+                <button
+                  type="button"
+                  className="btn-triage attachment-lightbox-zoom-btn"
+                  aria-label="Zoom out"
+                  title="Zoom out (−)"
+                  disabled={imageScale !== null && imageScale <= IMAGE_ZOOM_STEPS[0]}
+                  onClick={() => stepImageZoom("out")}
+                >
+                  <span aria-hidden="true">−</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-triage attachment-lightbox-zoom-label tabular"
+                  onClick={toggleImageZoom}
+                  title={imageScale !== null ? "Fit image to window (0)" : "Zoom in"}
+                  aria-label={
+                    imageScale !== null
+                      ? `Zoom ${Math.round(imageScale * 100)}%, click to fit`
+                      : "Fit to window, click to zoom"
+                  }
+                >
+                  <span>
+                    {imageScale !== null ? `${Math.round(imageScale * 100)}%` : "Fit"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-triage attachment-lightbox-zoom-btn"
+                  aria-label="Zoom in"
+                  title="Zoom in (+)"
+                  disabled={
+                    imageScale !== null &&
+                    imageScale >= IMAGE_ZOOM_STEPS[IMAGE_ZOOM_STEPS.length - 1]
+                  }
+                  onClick={() => stepImageZoom("in")}
+                >
+                  <span aria-hidden="true">+</span>
+                </button>
+              </div>
             )}
             {onOpenNative && (
               <button
@@ -334,18 +472,27 @@ export function AttachmentPreviewLightbox({
           className="attachment-lightbox-body"
           data-inline-kind={result.inline_kind ?? ""}
         >
-          {result.inline_kind === "image" && result.data_base64 && (
-            <div className="attachment-lightbox-image-stage">
+          {isInlineImage && (
+            <div ref={stageRef} className="attachment-lightbox-image-stage">
               <img
-                className={`attachment-lightbox-image${imageZoomActual ? " actual-size" : ""}`}
+                ref={imgRef}
+                className={`attachment-lightbox-image${imageScale !== null ? " is-zoomed" : ""}`}
+                data-zoom-scale={imageScale === null ? "fit" : String(imageScale)}
                 src={`data:${result.mime_type};base64,${result.data_base64}`}
                 alt={result.filename}
-                onClick={() => setImageZoomActual((prev) => !prev)}
-                title={
-                  imageZoomActual
-                    ? "Click to fit window"
-                    : "Click for actual size"
+                onLoad={syncNaturalSize}
+                onClick={toggleImageZoom}
+                style={
+                  imageScale !== null && naturalSize
+                    ? {
+                        width: `${Math.round(naturalSize.width * imageScale)}px`,
+                        height: `${Math.round(naturalSize.height * imageScale)}px`,
+                      }
+                    : imageScale !== null
+                      ? { transform: `scale(${imageScale})` }
+                      : undefined
                 }
+                title={imageScale !== null ? "Click to fit window" : "Click to zoom in"}
               />
             </div>
           )}
