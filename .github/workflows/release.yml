@@ -285,41 +285,31 @@ jobs:
     name: Build & Notarize macOS Release
     needs: [prepare-release]
     if: needs.prepare-release.outputs.skip != 'true'
-    runs-on: macos-15
+    runs-on: [self-hosted, macOS, hearth-mail-mac]
     environment:
       name: Mac app
       url: https://github.com/gu-xie/hearth-mail/releases/latest
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - name: Checkout bumped release commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare-release.outputs.commit_sha }}
 
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 12
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          components: clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: "macos-rust-release-v1"
-
-      - name: Install Tauri CLI
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
-        with:
-          tool: tauri-cli@2.13.1
+      - name: Configure local toolchain PATH and isolated release Cargo target dir
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          if [ -n "${HEARTH_RELEASE_CARGO_TARGET_DIR:-}" ]; then
+            TARGET_DIR="$HEARTH_RELEASE_CARGO_TARGET_DIR"
+          elif [ -d "/Volumes/Storage/cargo/release-hearth-mail" ] && [ -w "/Volumes/Storage/cargo/release-hearth-mail" ]; then
+            TARGET_DIR="/Volumes/Storage/cargo/release-hearth-mail"
+          elif [ -d "/Volumes/Storage/cargo" ] && [ -w "/Volumes/Storage/cargo" ]; then
+            TARGET_DIR="/Volumes/Storage/cargo/release-hearth-mail"
+            mkdir -p "$TARGET_DIR"
+          else
+            TARGET_DIR="${{ github.workspace }}/target"
+          fi
+          echo "CARGO_TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
 
       - name: Verify bumped release version
         env:
@@ -651,7 +641,7 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - name: Exclude build paths from Windows Defender and resolve NSIS cache path
+      - name: Exclude build paths from Windows Defender and resolve Tauri tools cache path
         shell: pwsh
         run: |
           try {
@@ -660,9 +650,9 @@ jobs:
               Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
             }
           } catch {}
-          $nsisCache = Join-Path $env:LOCALAPPDATA "tauri\NSIS"
-          New-Item -ItemType Directory -Force -Path $nsisCache | Out-Null
-          "TAURI_NSIS_CACHE_DIR=$nsisCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # Tauri 2.13.1 caches NSIS under %LOCALAPPDATA%\tauri\NSIS-3.13 (plus WebView2/helpers).
+          $tauriToolsCache = Join-Path $env:LOCALAPPDATA "tauri"
+          "TAURI_TOOLS_CACHE_DIR=$tauriToolsCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -677,8 +667,8 @@ jobs:
       - name: Cache Tauri NSIS tooling
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ env.TAURI_NSIS_CACHE_DIR }}
-          key: tauri-nsis-windows-v2
+          path: ${{ env.TAURI_TOOLS_CACHE_DIR }}
+          key: tauri-tools-windows-2.13.1-v1
 
       - name: Install frontend dependencies and check bundle identity
         run: |

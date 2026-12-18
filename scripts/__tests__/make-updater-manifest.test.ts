@@ -198,9 +198,7 @@ describe("make-updater-manifest", () => {
       workflow.indexOf("  release-windows:"),
     );
     expect(macSection).toContain("needs: [prepare-release]");
-    // macOS release runs on GitHub-hosted Apple Silicon, not self-hosted
-    expect(macSection).toContain("runs-on: macos-15");
-    expect(macSection).not.toContain("runs-on: [self-hosted");
+    expect(macSection).toContain("runs-on: [self-hosted, macOS, hearth-mail-mac]");
     expect(macSection).toContain("ref: ${{ needs.prepare-release.outputs.commit_sha }}");
     expect(macSection).toContain(
       "    environment:\n      name: Mac app\n      url: https://github.com/gu-xie/hearth-mail/releases/latest",
@@ -281,7 +279,7 @@ describe("make-updater-manifest", () => {
     expect(rustJob).toContain("runs-on: windows-latest");
     expect(rustJob).toContain("cargo clippy --locked --workspace --all-targets -- -D warnings");
     expect(rustJob).toContain("cargo nextest run --locked --workspace --no-fail-fast");
-    expect(rustJob).toContain("cargo test --locked --workspace --doc");
+    expect(rustJob).not.toContain("--doc");
     expect(rustJob).not.toContain("azure/login");
     expect(rustJob).not.toContain("artifact-signing-action");
     expect(rustJob).not.toContain("id-token: write");

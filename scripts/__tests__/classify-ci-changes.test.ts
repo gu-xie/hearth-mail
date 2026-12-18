@@ -272,6 +272,28 @@ describe("classify-ci-changes", () => {
       expect(result.runBench).toBe(false);
     });
 
+    it("seeds the Windows release cache only when Cargo manifests, lockfile, or CI workflow/classifier change", () => {
+      for (const file of [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/core/Cargo.toml",
+        "src-tauri/Cargo.toml",
+        ".github/workflows/ci.yml",
+        "scripts/classify-ci-changes.mjs",
+      ]) {
+        expect(classifyChangedFiles([file]).seedReleaseCache, file).toBe(true);
+      }
+      for (const file of [
+        "README.md",
+        "src/App.tsx",
+        "crates/core/src/db.rs",
+        "src-tauri/src/lib.rs",
+        ".github/workflows/release.yml",
+      ]) {
+        expect(classifyChangedFiles([file]).seedReleaseCache, file).toBe(false);
+      }
+    });
+
     it("runs every job when workspace Cargo manifests, classifier, or ci.yml change", () => {
       for (const file of [
         "Cargo.toml",
@@ -423,6 +445,7 @@ describe("classify-ci-changes", () => {
           "run_rust=false",
           "run_windows_nsis=false",
           "run_bench=false",
+          "seed_release_cache=false",
         ].join("\n") + "\n"
       );
 
@@ -451,6 +474,7 @@ describe("classify-ci-changes", () => {
           "run_rust=true",
           "run_windows_nsis=true",
           "run_bench=true",
+          "seed_release_cache=true",
         ].join("\n") + "\n"
       );
     });
