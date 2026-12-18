@@ -1,7 +1,6 @@
 # Rust / Cargo
 /target/
 **/target/
-Cargo.lock
 
 # Node / pnpm / Vite
 node_modules/
