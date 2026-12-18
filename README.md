@@ -77,16 +77,24 @@ Get the latest release from [GitHub Releases](https://github.com/gu-xie/hearth-m
 
 No Google Cloud project or custom OAuth credentials are needed. Official releases use Hearth Mail's official Google OAuth desktop client, storing tokens solely in **macOS Keychain** or **Windows Credential Manager**. You can also connect Gmail, Google Workspace, iCloud, Fastmail, Yahoo, and other providers via **IMAP/SMTP with an app password**.
 
-| Scope | Required? | Purpose |
-|---|---|---|
-| `https://www.googleapis.com/auth/gmail.modify` | Required | Sync/read mail and attachments, organize threads, manage drafts, and send messages you explicitly send or schedule. Never permanently deletes received or sent mail. |
-| `https://www.googleapis.com/auth/contacts.readonly` | Optional | Autocomplete saved Google Contacts (names and email addresses only) and verify your account when reconnecting Contacts. |
-| `https://www.googleapis.com/auth/contacts.other.readonly` | Optional | Autocomplete previously contacted recipients (names and email addresses only). |
-| `https://www.googleapis.com/auth/calendar.calendarlist.readonly` | Optional | List subscribed Google Calendars (names, colors, access roles). Requested only when connecting Google Calendar. |
-| `https://www.googleapis.com/auth/calendar.events` | Optional | Sync, create, edit, RSVP, and delete events on calendars you can edit (`sendUpdates=none`). Requested only when connecting Google Calendar. |
+- **Gmail** *(required)* — Sync and read mail and attachments, organize threads, manage drafts, and send messages you explicitly send or schedule. Never permanently deletes received or sent mail.
+- **Google Contacts** *(optional)* — Autocomplete saved and previously contacted recipients (names and email addresses only). Gmail works if declined.
+- **Google Calendar** *(optional)* — List subscribed calendars and sync, create, edit, RSVP, and delete events (`sendUpdates=none`). Requested only when you connect Google Calendar in **Settings → Calendar** *(new connections are temporarily paused pending Google verification; existing connections and CalDAV continue to work)*.
 
-- **Optional integrations:** Gmail works if you decline Contacts. Google Calendar is authorized separately in **Settings → Calendar** (new connections are temporarily paused in public releases pending Google verification; existing connections and CalDAV continue to work).
-- **Disconnecting & revoking:** Removing an account in **Settings → Accounts & Connections** revokes its OAuth token with Google, removes stored credentials, and deletes its local mail, imported Google contacts, and synced Google calendars. You can also revoke access at [Google Account permissions](https://myaccount.google.com/permissions). Disconnecting Google Calendar alone removes its tokens and lets you choose whether to keep or delete local calendars.
+<details>
+<summary>Exact Google OAuth scopes (5)</summary>
+
+| Scope | Required | Purpose |
+|---|---|---|
+| `https://www.googleapis.com/auth/gmail.modify` | Yes | Mail, attachments, labels, drafts, and manual/scheduled send |
+| `https://www.googleapis.com/auth/contacts.readonly` | No | Saved Google Contacts autocomplete & account verification on reconnect |
+| `https://www.googleapis.com/auth/contacts.other.readonly` | No | Previously contacted recipients ("Other contacts") autocomplete |
+| `https://www.googleapis.com/auth/calendar.calendarlist.readonly` | No | Subscribed calendar list (names, colors, access roles) |
+| `https://www.googleapis.com/auth/calendar.events` | No | Calendar event sync, create, edit, RSVP, and delete (`sendUpdates=none`) |
+
+</details>
+
+- **Disconnecting & revoking:** Removing an account in **Settings → Accounts & Connections** revokes its OAuth token with Google, clears stored credentials, and deletes its local mail, imported Google contacts, and synced Google calendars. You can also revoke access at [Google Account permissions](https://myaccount.google.com/permissions). Disconnecting Google Calendar alone removes its tokens and lets you choose whether to keep or delete local calendars.
 - **Upgrading from a custom (BYO) OAuth setup:** Bring-your-own Google OAuth has been removed. Existing official accounts stay signed in; legacy custom-OAuth accounts keep all local data intact and show **Reconnect required**. Click **Reconnect** to switch to official sign-in, and obsolete custom credentials are deleted automatically once no legacy accounts remain.
 - **Unverified app screen:** While Google OAuth verification is in progress, Google may show an "unverified app" warning. You can continue past it or connect Gmail with an app password.
 
