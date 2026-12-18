@@ -1,11 +1,11 @@
-//! Google People API client for both built-in Hearth and bring-your-own (BYO) Google OAuth
-//! accounts.
+//! Google People API client for Hearth Mail's official Google OAuth accounts.
 //!
 //! Privacy invariants:
 //! - Requests ONLY `names` and `emailAddresses` (`personFields` / `readMask`).
-//! - Uses isolated `hearth.gmail.<account_id>.people_tokens` storage for incremental consent so
-//!   existing Gmail mail tokens are never overwritten, revoked, or forced to re-sign-in, and falls
-//!   back to the account's main Gmail token when contacts scopes were granted at sign-in.
+//! - Uses isolated `hearth.gmail.<account_id>.people_tokens` storage for standalone Contacts
+//!   authorization so existing Gmail mail tokens are never overwritten, revoked, or forced to
+//!   re-sign-in, and falls back to the account's main Gmail token when contacts scopes were
+//!   granted at sign-in.
 //! - Every HTTP call goes through `execute_logged_request`, logging host, path, status, and bytes
 //!   only — never email addresses, display names, or query strings.
 //! - Never logs email addresses or display names in error messages or tracing output.
@@ -19,12 +19,13 @@ use reqwest::Method;
 use serde::Deserialize;
 use url::Url;
 
-use crate::client_config::{GmailOAuthClient, GmailOAuthClientKind};
+use crate::client_config::{GmailOAuthClient, LEGACY_BYO_RECONNECT_MESSAGE};
 use crate::network::{execute_logged_request, HttpResponse, LoggedRequest, NetworkLogSink};
 use crate::oauth::{
     load_tokens_at_key, people_token_secret_key, refresh_access_token_at_key,
     token_has_any_people_scope, token_has_scope, token_secret_key, GooglePeopleScopeStatus,
-    OAuthTokens, GMAIL_MODIFY_SCOPE, GOOGLE_PEOPLE_CONTACTS_SCOPE,
+    OAuthTokens, GMAIL_MODIFY_SCOPE, GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
+    GOOGLE_PEOPLE_CONTACTS_SCOPE,
 };
 
 pub const DEFAULT_GOOGLE_PEOPLE_API_BASE_URL: &str = "https://people.googleapis.com";
@@ -40,6 +41,15 @@ const MAX_PEOPLE_PAGES: usize = 50;
 struct GmailProfileEmailResponse {
     #[serde(default)]
     email_address: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CalendarPrimaryEntryResponse {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    primary: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -147,13 +157,11 @@ fn people_scope_count(tokens: &OAuthTokens) -> u8 {
     u8::from(status.saved_contacts) + u8::from(status.other_contacts)
 }
 
-/// Resolves which `SecretStore` key holds Google People-authorized tokens for `account_id`,
-/// supporting both built-in Hearth and bring-your-own OAuth clients.
+/// Resolves which `SecretStore` key holds official Google People-authorized tokens for
+/// `account_id`.
 ///
-/// Legacy tokens with missing or empty `scope` are treated as unknown (not granted) and ignored.
-/// Prefers the isolated `people_token_secret_key`, falling back to `token_secret_key` if the
-/// main Gmail token explicitly grants contacts scopes (or grants strictly more contacts scopes
-/// than the isolated token).
+/// Legacy BYO tokens and tokens with missing or empty `scope` are ignored so they are never used
+/// or refreshed against the official client.
 pub(crate) fn resolve_people_token_key(
     secrets: &dyn SecretStore,
     account_id: &str,
@@ -161,13 +169,13 @@ pub(crate) fn resolve_people_token_key(
     let dedicated_key = people_token_secret_key(account_id);
     let dedicated = load_tokens_at_key(secrets, &dedicated_key)
         .ok()
-        .filter(token_has_any_people_scope)
+        .filter(|t| t.is_official() && token_has_any_people_scope(t))
         .map(|tokens| (dedicated_key, tokens));
 
     let main_key = token_secret_key(account_id);
     let main = load_tokens_at_key(secrets, &main_key)
         .ok()
-        .filter(token_has_any_people_scope)
+        .filter(|t| t.is_official() && token_has_any_people_scope(t))
         .map(|tokens| (main_key, tokens));
 
     match (dedicated, main) {
@@ -201,20 +209,12 @@ fn people_endpoint_url(base_url: &str, path: &str) -> Result<Url> {
     Url::parse(&full).map_err(|_| HearthError::InvalidUrl("invalid Google People API URL".into()))
 }
 
-fn people_api_error(status: u16, client_kind: GmailOAuthClientKind) -> HearthError {
+fn people_api_error(status: u16) -> HearthError {
     let message = match status {
         401 => "Google contacts authorization expired. Grant access again in Settings → Contacts to reconnect."
             .to_string(),
-        403 => match client_kind {
-            GmailOAuthClientKind::BringYourOwn => {
-                "Google People API returned HTTP 403. Ensure the People API is enabled in your Google Cloud project and that contacts permission was granted."
-                    .to_string()
-            }
-            GmailOAuthClientKind::Hearth => {
-                "Google contacts access was denied (HTTP 403). Ensure contacts permission was granted for this account and try again."
-                    .to_string()
-            }
-        },
+        403 => "Google contacts access was denied (HTTP 403). Ensure contacts permission was granted for this account and try again."
+            .to_string(),
         429 => "Google People API rate limit reached (HTTP 429). Try refreshing again shortly."
             .to_string(),
         _ => format!("Google People API returned HTTP {status}"),
@@ -297,22 +297,70 @@ async fn fetch_people_me_emails_with_token(
         .collect())
 }
 
-/// Verifies that an incremental-consent token belongs to `expected_email` (case-insensitive).
+async fn fetch_calendar_primary_email_with_token(
+    http: &reqwest::Client,
+    sink: &dyn NetworkLogSink,
+    calendar_api_base_url: &str,
+    access_token: &str,
+) -> Result<Option<String>> {
+    let url =
+        people_endpoint_url(calendar_api_base_url, "/calendar/v3/users/me/calendarList/primary")?;
+    let resp = execute_logged_request(
+        http,
+        sink,
+        LoggedRequest {
+            provider_id: PEOPLE_PROVIDER_ID,
+            purpose: NetworkLogPurpose::OAuth,
+            method: Method::GET,
+            url: url.as_str(),
+            bearer_token: Some(access_token),
+            content_type: None,
+            body: None,
+            retry_attempt: None,
+        },
+    )
+    .await?;
+    if !(200..300).contains(&resp.status) {
+        return Ok(None);
+    }
+    let parsed: CalendarPrimaryEntryResponse = serde_json::from_slice(&resp.body).map_err(|_| {
+        HearthError::Serialization("invalid Google Calendar primary entry response".to_string())
+    })?;
+    if parsed.primary == Some(false) {
+        return Ok(None);
+    }
+    Ok(parsed.id.map(|s| s.trim().to_string()).filter(|s| {
+        let lower = s.to_ascii_lowercase();
+        !lower.is_empty()
+            && lower.contains('@')
+            && !lower.ends_with("@group.calendar.google.com")
+            && !lower.ends_with("@resource.calendar.google.com")
+    }))
+}
+
+/// Verifies that a newly exchanged token belongs to `expected_email` (case-insensitive) using only
+/// the scopes actually present on `tokens` (never trusting `login_hint` as proof of identity).
 ///
-/// Returns `Err(HearthError::Provider { provider: "google_people", message: "Signed in as a different account" })`
-/// if the token belongs to a different Google account. Never includes email addresses in errors.
-pub(crate) async fn verify_incremental_token_email(
+/// Checks, in order of granted scopes:
+/// 1. `gmail.modify` -> `GET /gmail/v1/users/me/profile`
+/// 2. `contacts.readonly` -> `GET /v1/people/me?personFields=emailAddresses`
+/// 3. `calendar.calendarlist.readonly` -> `GET /calendar/v3/users/me/calendarList/primary`
+///
+/// Fails closed if no granted scope can confirm the account identity. Never includes email
+/// addresses in returned errors.
+pub(crate) async fn verify_token_email(
     http: &reqwest::Client,
     sink: &dyn NetworkLogSink,
     gmail_api_base_url: &str,
     people_api_base_url: &str,
+    calendar_api_base_url: &str,
     tokens: &OAuthTokens,
     expected_email: &str,
 ) -> Result<()> {
     let expected = expected_email.trim();
     if expected.is_empty() {
         return Err(HearthError::Config(
-            "Expected account email is required to verify Google contacts consent".to_string(),
+            "Expected account email is required to verify Google account authorization".to_string(),
         ));
     }
 
@@ -321,9 +369,7 @@ pub(crate) async fn verify_incremental_token_email(
         message: DIFFERENT_ACCOUNT_ERROR_MESSAGE.to_string(),
     };
 
-    let mut tried_gmail_profile = false;
     if token_has_scope(tokens, GMAIL_MODIFY_SCOPE) {
-        tried_gmail_profile = true;
         if let Some(email) = fetch_gmail_profile_email_with_token(
             http,
             sink,
@@ -355,11 +401,11 @@ pub(crate) async fn verify_incremental_token_email(
         }
     }
 
-    if !tried_gmail_profile {
-        if let Some(email) = fetch_gmail_profile_email_with_token(
+    if token_has_scope(tokens, GOOGLE_CALENDAR_LIST_READONLY_SCOPE) {
+        if let Some(email) = fetch_calendar_primary_email_with_token(
             http,
             sink,
-            gmail_api_base_url,
+            calendar_api_base_url,
             &tokens.access_token,
         )
         .await?
@@ -389,6 +435,12 @@ async fn authed_people_get(
     url: &str,
 ) -> Result<HttpResponse> {
     let mut tokens = load_tokens_at_key(secrets, token_key)?;
+    if tokens.is_legacy_byo() {
+        return Err(HearthError::AuthDeadToken {
+            provider: PEOPLE_PROVIDER_ID.to_string(),
+            reason: LEGACY_BYO_RECONNECT_MESSAGE.to_string(),
+        });
+    }
 
     let needs_refresh = tokens
         .expires_at
@@ -456,22 +508,19 @@ async fn authed_people_get(
 }
 
 /// Fetches saved contacts (`people.connections.list`) and/or other contacts (`otherContacts.list`)
-/// for a Google account (built-in Hearth or BYO), returning names and emails only.
+/// for an official Google OAuth account, returning names and emails only.
 ///
 /// Fetches only the list(s) explicitly allowed by the resolved token's granted scopes.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn fetch_people_contacts<F>(
+pub(crate) async fn fetch_people_contacts(
     http: &reqwest::Client,
     sink: &dyn NetworkLogSink,
     secrets: &dyn SecretStore,
     people_api_base_url: &str,
     oauth_token_url: &str,
-    resolve_client: F,
+    oauth_client: &GmailOAuthClient,
     account_id: &str,
-) -> Result<Vec<OptionalContactCard>>
-where
-    F: Fn(GmailOAuthClientKind) -> Result<GmailOAuthClient>,
-{
+) -> Result<Vec<OptionalContactCard>> {
     let (token_key, tokens) = resolve_people_token_key(secrets, account_id).ok_or_else(|| {
         HearthError::Config(
             "Google contacts permission is not authorized for this account".to_string(),
@@ -485,8 +534,6 @@ where
         ));
     }
 
-    let client_kind = tokens.client_kind;
-    let oauth_client = resolve_client(client_kind)?;
     let mut all_cards: Vec<OptionalContactCard> = Vec::new();
 
     if scope_status.saved_contacts {
@@ -507,13 +554,13 @@ where
                 sink,
                 secrets,
                 oauth_token_url,
-                &oauth_client,
+                oauth_client,
                 &token_key,
                 url.as_str(),
             )
             .await?;
             if !(200..300).contains(&resp.status) {
-                return Err(people_api_error(resp.status, client_kind));
+                return Err(people_api_error(resp.status));
             }
             let parsed: PeopleConnectionsResponse =
                 serde_json::from_slice(&resp.body).map_err(|_| {
@@ -552,13 +599,13 @@ where
                 sink,
                 secrets,
                 oauth_token_url,
-                &oauth_client,
+                oauth_client,
                 &token_key,
                 url.as_str(),
             )
             .await?;
             if !(200..300).contains(&resp.status) {
-                return Err(people_api_error(resp.status, client_kind));
+                return Err(people_api_error(resp.status));
             }
             let parsed: OtherContactsResponse =
                 serde_json::from_slice(&resp.body).map_err(|_| {
@@ -585,6 +632,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client_config::LegacyOAuthClientKind;
     use crate::network::InMemoryNetworkLogSink;
     use crate::oauth::{save_tokens_at_key, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE};
     use hearth_core::InMemorySecretStore;
@@ -693,20 +741,19 @@ mod tests {
                 "{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}"
             )),
             expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
-            client_kind: GmailOAuthClientKind::BringYourOwn,
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         save_tokens_at_key(
             secrets.as_ref(),
-            &people_token_secret_key("acc-byo-1"),
+            &people_token_secret_key("acc-official-1"),
             &tokens,
         )
         .unwrap();
 
         let client = reqwest::Client::new();
-        let byo = GmailOAuthClient {
+        let official = GmailOAuthClient {
             client_id: FAKE_ID.to_string(),
             client_secret: Some("synthetic-secret".to_string()),
-            project_id: None,
         };
         let base = format!("http://{addr}");
         let cards = fetch_people_contacts(
@@ -715,11 +762,8 @@ mod tests {
             secrets.as_ref(),
             &base,
             &format!("{base}/token"),
-            |kind| {
-                assert_eq!(kind, GmailOAuthClientKind::BringYourOwn);
-                Ok(byo.clone())
-            },
-            "acc-byo-1",
+            &official,
+            "acc-official-1",
         )
         .await
         .unwrap();
@@ -822,7 +866,7 @@ mod tests {
                 "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}"
             )),
             expires_at: Some(Utc::now() - ChronoDuration::minutes(5)),
-            client_kind: GmailOAuthClientKind::Hearth,
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         save_tokens_at_key(
             secrets.as_ref(),
@@ -835,7 +879,6 @@ mod tests {
         let hearth = GmailOAuthClient {
             client_id: HEARTH_ID.to_string(),
             client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
-            project_id: None,
         };
         let base = format!("http://{addr}");
         let cards = fetch_people_contacts(
@@ -844,10 +887,7 @@ mod tests {
             secrets.as_ref(),
             &base,
             &format!("{base}/token"),
-            |kind| {
-                assert_eq!(kind, GmailOAuthClientKind::Hearth);
-                Ok(hearth.clone())
-            },
+            &hearth,
             "acc-hearth-1",
         )
         .await
@@ -861,7 +901,7 @@ mod tests {
         // Refreshed token keeps client_kind == Hearth and scopes.
         let updated =
             load_tokens_at_key(secrets.as_ref(), &token_secret_key("acc-hearth-1")).unwrap();
-        assert_eq!(updated.client_kind, GmailOAuthClientKind::Hearth);
+        assert_eq!(updated.client_kind, LegacyOAuthClientKind::Hearth);
         assert_eq!(updated.access_token, "synthetic-hearth-refreshed-access");
         assert!(GooglePeopleScopeStatus::from_tokens(&updated).all_granted());
     }
@@ -882,7 +922,7 @@ mod tests {
                 token_type: "Bearer".to_string(),
                 scope,
                 expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
-                client_kind: GmailOAuthClientKind::BringYourOwn,
+                client_kind: LegacyOAuthClientKind::Hearth,
             };
             save_tokens_at_key(
                 secrets.as_ref(),
@@ -904,19 +944,17 @@ mod tests {
             assert!(resolve_people_token_key(secrets.as_ref(), account_id).is_none());
 
             let client = reqwest::Client::new();
+            let oauth_client = GmailOAuthClient {
+                client_id: FAKE_ID.to_string(),
+                client_secret: None,
+            };
             let err = fetch_people_contacts(
                 &client,
                 sink.as_ref(),
                 secrets.as_ref(),
                 "http://127.0.0.1:1",
                 "http://127.0.0.1:1/token",
-                |_| {
-                    Ok(GmailOAuthClient {
-                        client_id: FAKE_ID.to_string(),
-                        client_secret: None,
-                        project_id: None,
-                    })
-                },
+                &oauth_client,
                 account_id,
             )
             .await
@@ -963,7 +1001,7 @@ mod tests {
                 "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}"
             )),
             expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
-            client_kind: GmailOAuthClientKind::Hearth,
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         save_tokens_at_key(
             secrets.as_ref(),
@@ -978,19 +1016,17 @@ mod tests {
         assert!(status.is_partial());
 
         let base = format!("http://{addr}");
+        let oauth_client = GmailOAuthClient {
+            client_id: FAKE_ID.to_string(),
+            client_secret: None,
+        };
         let cards = fetch_people_contacts(
             &reqwest::Client::new(),
             sink.as_ref(),
             secrets.as_ref(),
             &base,
             &format!("{base}/token"),
-            |_| {
-                Ok(GmailOAuthClient {
-                    client_id: FAKE_ID.to_string(),
-                    client_secret: None,
-                    project_id: None,
-                })
-            },
+            &oauth_client,
             "acc-saved-only",
         )
         .await
@@ -1033,7 +1069,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: Some(GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE.to_string()),
             expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
-            client_kind: GmailOAuthClientKind::BringYourOwn,
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         save_tokens_at_key(
             secrets.as_ref(),
@@ -1054,13 +1090,7 @@ mod tests {
             secrets.as_ref(),
             &base2,
             &format!("{base2}/token"),
-            |_| {
-                Ok(GmailOAuthClient {
-                    client_id: FAKE_ID.to_string(),
-                    client_secret: None,
-                    project_id: None,
-                })
-            },
+            &oauth_client,
             "acc-other-only",
         )
         .await
@@ -1073,22 +1103,34 @@ mod tests {
     }
 
     #[test]
-    fn people_api_error_wording_adapts_403_by_client_kind_and_preserves_429_and_5xx() {
-        let hearth_403 = people_api_error(403, GmailOAuthClientKind::Hearth).to_string();
-        assert!(hearth_403.contains("403"), "{hearth_403}");
+    fn people_api_error_wording_never_mentions_google_cloud_project() {
+        let err_403 = people_api_error(403).to_string();
+        assert!(err_403.contains("403"), "{err_403}");
         assert!(
-            !hearth_403.contains("your Google Cloud project"),
-            "built-in 403 must not mention 'your Google Cloud project': {hearth_403}"
+            !err_403.contains("Google Cloud"),
+            "403 must not mention Google Cloud project: {err_403}"
         );
 
-        let byo_403 = people_api_error(403, GmailOAuthClientKind::BringYourOwn).to_string();
-        assert!(byo_403.contains("403"), "{byo_403}");
-        assert!(byo_403.contains("your Google Cloud project"), "{byo_403}");
-
-        let err_429 = people_api_error(429, GmailOAuthClientKind::Hearth).to_string();
+        let err_429 = people_api_error(429).to_string();
         assert!(err_429.contains("429"), "{err_429}");
 
-        let err_503 = people_api_error(503, GmailOAuthClientKind::Hearth).to_string();
+        let err_503 = people_api_error(503).to_string();
         assert!(err_503.contains("503"), "{err_503}");
+    }
+
+    #[test]
+    fn legacy_byo_people_tokens_are_ignored_as_unauthorized() {
+        let secrets = InMemorySecretStore::new();
+        let legacy = OAuthTokens {
+            access_token: "old".to_string(),
+            refresh_token: Some("old-r".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some(GOOGLE_PEOPLE_CONTACTS_SCOPE.to_string()),
+            expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
+            client_kind: LegacyOAuthClientKind::BringYourOwn,
+        };
+        save_tokens_at_key(&secrets, &people_token_secret_key("acc-old"), &legacy).unwrap();
+        assert!(resolve_people_token_key(&secrets, "acc-old").is_none());
+        assert!(!people_scope_status_for_account(&secrets, "acc-old").any_granted());
     }
 }

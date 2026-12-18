@@ -3,7 +3,6 @@ import {
   HEARTH_EVENTS,
   listenHearthEvent,
   type Account,
-  type GmailOAuthClientKind,
 } from "../../contracts";
 import {
   defaultGmailSetupApi,
@@ -18,7 +17,6 @@ export interface GmailConnectState {
   phase: GmailConnectPhase;
   error: string | null;
   account: Account | null;
-  clientKind: GmailOAuthClientKind | null;
   reconnectingAccountId?: string | null;
 }
 
@@ -53,7 +51,7 @@ export function classifyGoogleSignInError(error: string): ClassifiedGoogleSignIn
       kind: "user_cap",
       title: "Google sign-in is temporarily capped",
       message:
-        "Google's sign-in limit or app verification gate blocked this sign-in. You can connect right away with an app password instead — no Cloud Console setup required.",
+        "Google's sign-in limit or app verification gate blocked this sign-in. You can connect right away with an app password instead.",
       recommendAppPassword: true,
     };
   }
@@ -67,7 +65,7 @@ export function classifyGoogleSignInError(error: string): ClassifiedGoogleSignIn
       kind: "org_restricted",
       title: "Blocked by your Google Workspace organization",
       message:
-        "Your organization restricts third-party Google sign-in. You can try an app password instead, or use a custom Internal OAuth client under Advanced.",
+        "Your organization restricts third-party Google sign-in. You can ask your Workspace administrator to approve Hearth Mail, or try an app password instead.",
       recommendAppPassword: true,
     };
   }
@@ -95,9 +93,9 @@ export function classifyGoogleSignInError(error: string): ClassifiedGoogleSignIn
   if (/not\s*available|unavailable|not\s*configured|embedded/i.test(raw)) {
     return {
       kind: "unavailable",
-      title: "Built-in Google sign-in isn't available",
+      title: "Google sign-in isn't available",
       message:
-        "This build does not include Hearth's built-in Google sign-in client. Use an app password instead, or set up your own OAuth client under Advanced.",
+        "This build does not include Hearth Mail's official Google sign-in. Download an official release or use an app password instead.",
       recommendAppPassword: true,
     };
   }
@@ -120,7 +118,6 @@ export function useGmailConnect(api: GmailSetupApi = defaultGmailSetupApi()) {
     phase: "idle",
     error: null,
     account: null,
-    clientKind: null,
     reconnectingAccountId: null,
   });
 
@@ -138,13 +135,13 @@ export function useGmailConnect(api: GmailSetupApi = defaultGmailSetupApi()) {
                 phase: "connected",
                 error: null,
                 account: payload.account ?? null,
-                clientKind: prev.clientKind,
+                reconnectingAccountId: null,
               }
             : {
                 phase: "failed",
                 error: payload.error ?? "Sign-in did not finish",
                 account: null,
-                clientKind: prev.clientKind,
+                reconnectingAccountId: null,
               },
       );
     })
@@ -160,19 +157,17 @@ export function useGmailConnect(api: GmailSetupApi = defaultGmailSetupApi()) {
   }, []);
 
   const connect = useCallback(
-    async (clientKind?: GmailOAuthClientKind, accountId?: string) => {
-      const resolvedKind: GmailOAuthClientKind = clientKind ?? "bring_your_own";
+    async (accountId?: string) => {
       setState({
         phase: "starting",
         error: null,
         account: null,
-        clientKind: resolvedKind,
         reconnectingAccountId: accountId ?? null,
       });
       try {
         const start = accountId
-          ? await api.startGmailLogin(clientKind, accountId)
-          : await api.startGmailLogin(clientKind);
+          ? await api.startGmailLogin(accountId)
+          : await api.startGmailLogin();
         await api.openUrl(start.authorize_url);
         setState((prev) =>
           prev.phase === "starting" ? { ...prev, phase: "waiting" } : prev,
@@ -182,7 +177,6 @@ export function useGmailConnect(api: GmailSetupApi = defaultGmailSetupApi()) {
           phase: "failed",
           error: errorMessage(err),
           account: null,
-          clientKind: resolvedKind,
           reconnectingAccountId: null,
         });
       }
@@ -196,7 +190,6 @@ export function useGmailConnect(api: GmailSetupApi = defaultGmailSetupApi()) {
         phase: "idle",
         error: null,
         account: null,
-        clientKind: null,
         reconnectingAccountId: null,
       }),
     [],

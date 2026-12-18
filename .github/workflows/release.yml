@@ -186,7 +186,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Embed the official Hearth Mail Google OAuth client at compile time ONLY in official
           # releases. Empty values are tolerated (the build omits "Sign in with Google" and falls
-          # back to IMAP + app password / bring-your-own OAuth). Never echo or log these values.
+          # back to IMAP + app password). Never echo or log these values.
           HEARTH_GOOGLE_CLIENT_ID: ${{ vars.HEARTH_GOOGLE_CLIENT_ID }}
           HEARTH_GOOGLE_CLIENT_SECRET: ${{ secrets.HEARTH_GOOGLE_CLIENT_SECRET }}
         run: cargo tauri build --ci --bundles app

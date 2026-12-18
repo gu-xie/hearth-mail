@@ -6,10 +6,6 @@ export {
   type GoogleSignInDisclosureProps,
 } from "./GoogleSignInControl";
 export {
-  GmailClientSetup,
-  type GmailClientSetupProps,
-} from "./GmailClientSetup";
-export {
   classifyGoogleSignInError,
   useGmailConnect,
   type ClassifiedGoogleSignInError,
@@ -19,16 +15,11 @@ export {
 } from "./useGmailConnect";
 export {
   EMPTY_GMAIL_CLIENT_STATUS,
-  GOOGLE_CLOUD_CHECKLIST,
   browserGmailSetupApi,
   defaultGmailSetupApi,
-  describeGmailClientStatus,
   isTauriRuntime,
-  looksLikeClientSecretFile,
-  looksLikeGoogleClientId,
   tauriGmailSetupApi,
   type GmailSetupApi,
-  type GoogleCloudChecklistStep,
 } from "./gmailSetup";
 export {
   GoogleWorkspaceAuthFallback,

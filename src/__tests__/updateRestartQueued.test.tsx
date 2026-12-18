@@ -89,27 +89,13 @@ describe("Update install-and-restart queued-send guard", () => {
     vi.spyOn(hearthApi, "listOutbox").mockImplementation(async () => [...outboxRef.items]);
     vi.spyOn(hearthApi, "getConnectionsHealth").mockResolvedValue({
       accounts: [],
-      gmail_client: {
-        configured: true,
-        source: "keychain",
-        client_id_hint: "synthetic",
-        has_client_secret: false,
-        project_id: null,
-        hearth_oauth_available: true,
-      },
+      gmail_client: { hearth_oauth_available: true },
       classifier: null,
       drafting: null,
       demo_mode: false,
       checked_at: "2026-12-15T12:00:00Z",
     });
-    vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({
-      configured: true,
-      source: "keychain",
-      client_id_hint: "synthetic",
-      has_client_secret: false,
-      project_id: null,
-      hearth_oauth_available: true,
-    });
+    vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({ hearth_oauth_available: true });
     vi.spyOn(hearthApi, "listImapAccountConfigs").mockResolvedValue([]);
     vi.spyOn(hearthApi, "getContactSourcesStatus").mockResolvedValue({
       macos_contacts: {

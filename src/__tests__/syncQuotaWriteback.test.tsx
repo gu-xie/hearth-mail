@@ -83,24 +83,10 @@ beforeEach(() => {
   vi.spyOn(hearthApi, "listSenderRules").mockResolvedValue([]);
   vi.spyOn(hearthApi, "listSenderBundlePrefs").mockResolvedValue([]);
   vi.spyOn(hearthApi, "listUnresolvedOps").mockResolvedValue([]);
-  vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({
-    configured: false,
-    source: "none",
-    client_id_hint: null,
-    has_client_secret: false,
-    project_id: null,
-    hearth_oauth_available: true,
-  });
+  vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({ hearth_oauth_available: true });
   vi.spyOn(hearthApi, "getConnectionsHealth").mockResolvedValue({
     accounts: [],
-    gmail_client: {
-      configured: false,
-      source: "none",
-      client_id_hint: null,
-      has_client_secret: false,
-      project_id: null,
-      hearth_oauth_available: true,
-    },
+    gmail_client: { hearth_oauth_available: true },
     classifier: null,
     drafting: null,
     demo_mode: false,
@@ -301,7 +287,7 @@ describe("Sync quota, dead-token Reconnect, and write-back status UI", () => {
       reconnectBtn.click();
     });
 
-    expect(startOAuth).toHaveBeenCalledWith("gmail", "hearth", GMAIL_ACCOUNT.id);
+    expect(startOAuth).toHaveBeenCalledWith("gmail", GMAIL_ACCOUNT.id);
     expect(openUrl).toHaveBeenCalledWith(
       "https://accounts.google.com/o/oauth2/v2/auth?login_hint=alex%40synthetic.example",
     );
@@ -380,14 +366,7 @@ describe("Sync quota, dead-token Reconnect, and write-back status UI", () => {
           reconnect_reason: "Gmail rejected your app password.",
         },
       ],
-      gmail_client: {
-        configured: false,
-        source: "none",
-        client_id_hint: null,
-        has_client_secret: false,
-        project_id: null,
-        hearth_oauth_available: true,
-      },
+      gmail_client: { hearth_oauth_available: true },
       classifier: null,
       drafting: null,
       demo_mode: false,
@@ -522,7 +501,6 @@ describe("Sync quota, dead-token Reconnect, and write-back status UI", () => {
           smtp_host: null,
           reconnect_required: true,
           reconnect_reason: "Refresh token was revoked.",
-          oauth_client_kind: "hearth",
         },
         {
           account_id: IMAP_ACCOUNT.id,
@@ -540,14 +518,7 @@ describe("Sync quota, dead-token Reconnect, and write-back status UI", () => {
           reconnect_reason: "Gmail rejected your app password.",
         },
       ],
-      gmail_client: {
-        configured: false,
-        source: "none",
-        client_id_hint: null,
-        has_client_secret: false,
-        project_id: null,
-        hearth_oauth_available: true,
-      },
+      gmail_client: { hearth_oauth_available: true },
       classifier: null,
       drafting: null,
       demo_mode: false,

@@ -28,7 +28,6 @@ import {
 
 export interface GoogleWorkspaceAuthFallbackProps {
   onTryAgain: () => void;
-  onUseGoogleSignInAdvanced?: () => void;
 }
 
 /**
@@ -37,7 +36,6 @@ export interface GoogleWorkspaceAuthFallbackProps {
  */
 export function GoogleWorkspaceAuthFallback({
   onTryAgain,
-  onUseGoogleSignInAdvanced,
 }: GoogleWorkspaceAuthFallbackProps) {
   const [adminNoteOpen, setAdminNoteOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -68,15 +66,6 @@ export function GoogleWorkspaceAuthFallback({
           <Icon name="copy" size={14} />
           <span>Ask your admin</span>
         </button>
-        {onUseGoogleSignInAdvanced && (
-          <button
-            type="button"
-            className="hearth-btn small"
-            onClick={onUseGoogleSignInAdvanced}
-          >
-            Use Google sign-in (Advanced)
-          </button>
-        )}
       </div>
 
       {adminNoteOpen && (
@@ -100,7 +89,6 @@ export interface ImapAccountFormProps {
   submitLabel?: string;
   onConnected: (result: ConnectImapAccountResult) => void;
   onBack?: () => void;
-  onUseGoogleSignInAdvanced?: () => void;
 }
 
 export function ImapAccountForm({
@@ -110,7 +98,6 @@ export function ImapAccountForm({
   submitLabel = "Test & connect",
   onConnected,
   onBack,
-  onUseGoogleSignInAdvanced,
 }: ImapAccountFormProps) {
   const meta = getImapPresetMeta(preset);
   const [values, setValues] = useState<ImapFormValues>(() =>
@@ -392,10 +379,7 @@ export function ImapAccountForm({
       )}
 
       {showGoogleFallback && (
-        <GoogleWorkspaceAuthFallback
-          onTryAgain={handleTryAgain}
-          onUseGoogleSignInAdvanced={onUseGoogleSignInAdvanced}
-        />
+        <GoogleWorkspaceAuthFallback onTryAgain={handleTryAgain} />
       )}
 
       {testResult && !testResult.ok && !showGoogleFallback && (

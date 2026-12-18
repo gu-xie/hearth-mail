@@ -9,7 +9,7 @@ use hearth_core::{
     HearthError, ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapPreset,
     ImapTlsMode, MailProviderKind,
 };
-use hearth_mail_gmail::{token_secret_key, GmailOAuthClientKind};
+use hearth_mail_gmail::token_secret_key;
 use hearth_ops::OpEventSink;
 
 use crate::events::{AccountAuthChangedEvent, OAuthCompleteEvent, EVENT_OAUTH_COMPLETE};
@@ -89,44 +89,22 @@ pub async fn list_accounts(state: State<'_, AppState>) -> Result<Vec<AccountView
     list_accounts_with_state(&state)
 }
 
-pub(crate) fn resolve_gmail_oauth_reconnect_context(
+pub(crate) fn resolve_gmail_oauth_reconnect_hint(
     state: &AppState,
-    client_kind: Option<GmailOAuthClientKind>,
     account_id: Option<&str>,
-) -> Result<(GmailOAuthClientKind, Option<String>), String> {
+) -> Result<Option<String>, String> {
     if let Some(acc_id) = account_id.map(str::trim).filter(|s| !s.is_empty()) {
         let account = storage::get_account(&state.db, acc_id).map_err(err_str)?;
         if account.provider != MailProviderKind::Gmail {
             return Err("In-place Google reconnect is only available for Gmail accounts.".to_string());
         }
-        let login_hint = {
-            let trimmed = account.email.trim();
-            if trimmed.is_empty() || trimmed == crate::connections_health::LEGACY_PLACEHOLDER_EMAIL {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        };
-        let resolved_kind = client_kind
-            .or_else(|| {
-                hearth_mail_gmail::oauth::load_tokens(state.secrets.as_ref(), &account.id)
-                    .ok()
-                    .map(|t| t.client_kind)
-            })
-            .unwrap_or_else(|| {
-                if state.gmail_provider.oauth_client_status().hearth_oauth_available {
-                    GmailOAuthClientKind::Hearth
-                } else {
-                    GmailOAuthClientKind::BringYourOwn
-                }
-            });
-        return Ok((resolved_kind, login_hint));
+        let trimmed = account.email.trim();
+        if trimmed.is_empty() || trimmed == crate::connections_health::LEGACY_PLACEHOLDER_EMAIL {
+            return Ok(None);
+        }
+        return Ok(Some(trimmed.to_string()));
     }
-
-    Ok((
-        client_kind.unwrap_or(GmailOAuthClientKind::BringYourOwn),
-        None,
-    ))
+    Ok(None)
 }
 
 /// Post-reconnect cleanup for a Gmail account after OAuth sign-in succeeds: clears rate-limit
@@ -180,7 +158,6 @@ pub async fn start_oauth_login(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: MailProviderKind,
-    client_kind: Option<GmailOAuthClientKind>,
     account_id: Option<String>,
 ) -> Result<OAuthLoginStart, String> {
     state.ensure_storage_ready()?;
@@ -201,14 +178,11 @@ pub async fn start_oauth_login(
                 )
                 .to_string());
             }
-            let (resolved_kind, login_hint) = resolve_gmail_oauth_reconnect_context(
-                &state,
-                client_kind,
-                account_id.as_deref(),
-            )?;
+            let login_hint =
+                resolve_gmail_oauth_reconnect_hint(&state, account_id.as_deref())?;
             let session = state
                 .gmail_provider
-                .start_oauth_flow_for_kind_with_hint(resolved_kind, login_hint.as_deref())
+                .start_oauth_flow_with_hint(login_hint.as_deref())
                 .await
                 .map_err(err_str)?;
             let start = OAuthLoginStart {
@@ -219,18 +193,19 @@ pub async fn start_oauth_login(
             };
             let bg_state = state.inner().clone();
             let verifier = session.code_verifier.clone();
+            let expected_email = login_hint;
             let started_at = Utc::now();
             tokio::spawn(async move {
                 let outcome = match session.wait_for_callback(Duration::from_secs(300)).await {
                     Ok(cb) => {
-                        crate::onboarding::finish_gmail_login_for_kind(
+                        crate::onboarding::finish_gmail_login_for_account(
                             &bg_state.gmail_provider,
                             &bg_state.db,
                             bg_state.secrets.as_ref(),
                             &cb.code,
                             &verifier,
                             &cb.redirect_uri,
-                            resolved_kind,
+                            expected_email.as_deref(),
                         )
                         .await
                     }
@@ -344,6 +319,7 @@ pub async fn disconnect_account_with_sink(
     crate::contact_sources::cleanup_account_contact_sources(state, &account_id);
     crate::google_calendar::cleanup_account_google_calendar(state, &account_id);
     storage::delete_account(&state.db, &account_id).map_err(err_str)?;
+    crate::onboarding::cleanup_legacy_oauth_client_if_unused(&state.db, state.secrets.as_ref());
     state.sync_account_recovery_manifest();
     let _ = crate::attachments::clear_preview_cache_at(preview_cache_dir);
 
@@ -795,9 +771,12 @@ pub async fn switch_account_to_app_password_with_sink(
         }
     };
 
-    // Clean up OAuth tokens for the switched account (leaving hearth.gmail.oauth_client and any
-    // other OAuth accounts untouched).
+    // Clean up OAuth tokens for the switched account (and obsolete legacy client if unused).
     let _ = state.secrets.delete_secret(&token_secret_key(&account.id));
+    state
+        .gmail_provider
+        .delete_legacy_byo_isolated_tokens(&account.id);
+    crate::onboarding::cleanup_legacy_oauth_client_if_unused(&state.db, state.secrets.as_ref());
     state.sync_account_recovery_manifest();
     if let Ok(ds_state) = hearth_core::get_draft_sync_state(&state.db) {
         sink.emit_draft_sync_state_changed(ds_state);

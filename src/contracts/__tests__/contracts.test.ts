@@ -29,7 +29,6 @@ import {
   type DraftSuggestionKind,
   type DraftSyncRequestedEvent,
   type DraftSyncState,
-  type GmailOAuthClientKind,
   type GmailOAuthClientStatus,
   type GooglePeopleAccountStatus,
   type ListThreadsRequest,
@@ -408,17 +407,10 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(typeof hearthApi.listImapAccountConfigs).toBe("function");
   });
 
-  it("exposes official Hearth Google OAuth client kind and availability contracts", () => {
-    const kinds: GmailOAuthClientKind[] = ["hearth", "bring_your_own"];
-    expect(kinds).toEqual(["hearth", "bring_your_own"]);
-
+  it("exposes official Hearth Google OAuth availability contracts without BYO client kinds", () => {
     const status: GmailOAuthClientStatus = {
-      configured: false,
-      source: "none",
-      client_id_hint: null,
-      has_client_secret: false,
-      project_id: null,
       hearth_oauth_available: true,
+      google_calendar_oauth_enabled: false,
     };
     const health: AccountHealth = {
       account_id: "acc-hearth-1",
@@ -430,10 +422,10 @@ describe("Hearth Mail Phase 0 contracts", () => {
       needs_attention: false,
       detail: "Connected and syncing.",
       reconnect_required: false,
-      oauth_client_kind: "hearth",
     };
     expect(status.hearth_oauth_available).toBe(true);
-    expect(health.oauth_client_kind).toBe("hearth");
+    expect(status.google_calendar_oauth_enabled).toBe(false);
+    expect(health.provider).toBe("gmail");
   });
 
   it("exposes quota/write-back commands, error kinds, op queue items, and network log telemetry", () => {

@@ -73,14 +73,6 @@ export function getSettingsSearchItems(
       sectionLabel: "Accounts & Connections",
       keywords: "self aliases reply all exclude email addresses",
     },
-    {
-      id: "accounts-oauth",
-      title: "Custom Google OAuth client",
-      description: `Bring your own Google Cloud OAuth credentials stored in ${p.storeShort}.`,
-      tab: "accounts",
-      sectionLabel: "Accounts & Connections",
-      keywords: "byo google cloud console client id secret oauth",
-    },
     // Calendar
     {
       id: "calendar-defaults",
@@ -94,7 +86,7 @@ export function getSettingsSearchItems(
     {
       id: "calendar-google",
       title: "Google Calendar sync (two-way)",
-      description: `Connect Google Calendar via incremental OAuth with tokens isolated in ${p.store}.`,
+      description: `Connect Google Calendar via optional Google OAuth with tokens isolated in ${p.store}.`,
       tab: "calendar",
       sectionLabel: "Calendar",
       keywords: "google calendar sync oauth two-way meet events rsvp gmail",

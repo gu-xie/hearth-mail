@@ -1497,7 +1497,7 @@ mod tests {
     };
     use hearth_mail_gmail::{
         network::DatabaseNetworkLogSink as GmailDbNetworkLogSink, GmailConfig,
-        GmailOAuthClientKind, GmailProvider, OAuthTokens,
+        LegacyOAuthClientKind, GmailProvider, OAuthTokens,
     };
     use hearth_ops::{
         OpEventSink, OpStatusEvent as OpsStatusEvent, ThreadUpdatedEvent as OpsThreadUpdatedEvent,
@@ -1689,7 +1689,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
             expires_at: Some(now + Duration::hours(1)),
-            client_kind: GmailOAuthClientKind::default(),
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), &gmail_acc.id, &tokens).unwrap();
 

@@ -273,13 +273,7 @@ describe("mailto handler & compose prefill", () => {
               onSaveConfig={async (c) => c}
               onFinish={() => {}}
               onExploreDemo={() => {}}
-              initialClientStatus={{
-                configured: false,
-                source: "none",
-                client_id_hint: null,
-                has_client_secret: false,
-                hearth_oauth_available: true,
-              }}
+              initialClientStatus={{ hearth_oauth_available: true }}
             />
           )}
         </div>

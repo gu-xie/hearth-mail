@@ -4,10 +4,10 @@ Hearth Mail's source code is open source under the GNU Affero General Public Lic
 
 ## Official Google OAuth Client
 
-- Official signed and notarized macOS releases published by [`gu-xie/hearth-mail`](https://github.com/gu-xie/hearth-mail) embed Hearth Mail's own Google OAuth client at build time to power **Sign in with Google**.
+- Official signed macOS (notarized) and Windows releases published by [`gu-xie/hearth-mail`](https://github.com/gu-xie/hearth-mail) embed Hearth Mail's own Google OAuth client at build time to power **Sign in with Google**.
 - **Forks, modified builds, and third-party redistributions MUST NOT ship, reuse, or extract Hearth Mail's Google OAuth client ID or client secret.**
 - If you build or distribute a fork and want **Sign in with Google**, you MUST create and configure your own Google Cloud OAuth client (with your own app identity, privacy policy, and Google OAuth verification).
-- If you build from source without setting the release build-time OAuth environment variables (`HEARTH_GOOGLE_CLIENT_ID` / `HEARTH_GOOGLE_CLIENT_SECRET`), Hearth Mail compiles cleanly with **Sign in with Google** hidden and falls back to IMAP + app passwords and bring-your-own OAuth.
+- If you build from source without setting the release build-time OAuth environment variables (`HEARTH_GOOGLE_CLIENT_ID` / `HEARTH_GOOGLE_CLIENT_SECRET`), Hearth Mail compiles cleanly with **Sign in with Google** hidden and falls back to IMAP + app passwords.
 
 ## Name, Logo, and Branding
 

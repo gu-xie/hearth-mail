@@ -345,11 +345,14 @@ fn google_people_eligibility(state: &AppState, account: &Account) -> (bool, Opti
         );
     }
 
-    if load_tokens(state.secrets.as_ref(), &account.id).is_err() {
-        return (
-            false,
-            Some("Reconnect this Gmail account before enabling Google contacts.".to_string()),
-        );
+    match load_tokens(state.secrets.as_ref(), &account.id) {
+        Ok(tokens) if tokens.is_official() => {}
+        _ => {
+            return (
+                false,
+                Some("Reconnect this Gmail account before enabling Google contacts.".to_string()),
+            );
+        }
     }
 
     (true, None)
@@ -775,8 +778,8 @@ fn finish_status_with_event(
     Ok(status)
 }
 
-/// Runs incremental Google contacts consent (`include_granted_scopes=true`, `login_hint`) using
-/// the account's own OAuth `client_kind`, verifies account email match, stores isolated People
+/// Runs standalone Google contacts OAuth (`login_hint`, no `include_granted_scopes`) using
+/// Hearth Mail's official OAuth client, verifies account email match, stores isolated People
 /// tokens without altering Gmail mail tokens or signing the account out, then enables and imports.
 pub async fn grant_google_people_contacts_access_with_deps<F>(
     state: &AppState,
@@ -805,14 +808,11 @@ where
             .unwrap_or_else(|| "Google contacts are unavailable for this account.".to_string()));
     }
 
-    let main_tokens = load_tokens(state.secrets.as_ref(), &account.id)
-        .map_err(|_| "Reconnect this Gmail account before enabling Google contacts.".to_string())?;
-    let client_kind = main_tokens.client_kind;
     let started_at = Utc::now();
 
     let session = state
         .gmail_provider
-        .start_people_incremental_oauth_for_kind(client_kind, Some(&account.email))
+        .start_people_oauth(Some(&account.email))
         .await
         .map_err(format_people_error)?;
 
@@ -843,13 +843,12 @@ where
         Ok(cb) => {
             state
                 .gmail_provider
-                .exchange_people_code_for_kind(
+                .exchange_people_code(
                     &account.id,
                     &account.email,
                     &cb.code,
                     &verifier,
                     &cb.redirect_uri,
-                    client_kind,
                 )
                 .await
         }
@@ -1185,7 +1184,7 @@ mod tests {
         token_secret_key, OAuthTokens, GMAIL_MODIFY_SCOPE, GOOGLE_PEOPLE_CONTACTS_SCOPE,
         GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
     };
-    use hearth_mail_gmail::{GmailConfig, GmailOAuthClient, GmailOAuthClientKind, GmailProvider};
+    use hearth_mail_gmail::{GmailConfig, GmailOAuthClient, LegacyOAuthClientKind, GmailProvider};
     use hearth_ops::{OpEventSink, OpStatusEvent, ThreadUpdatedEvent};
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1244,7 +1243,7 @@ mod tests {
         }
     }
 
-    fn seed_gmail_account(state: &AppState, id: &str, email: &str, kind: GmailOAuthClientKind) {
+    fn seed_gmail_account(state: &AppState, id: &str, email: &str, kind: LegacyOAuthClientKind) {
         let now = Utc::now();
         let acct = Account {
             id: id.to_string(),
@@ -1292,7 +1291,10 @@ mod tests {
         let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
         state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
             GmailConfig {
-                client_id: "000000000000-synthetic.apps.googleusercontent.com".to_string(),
+                hearth_oauth_client: Some(GmailOAuthClient {
+                    client_id: "000000000000-synthetic.apps.googleusercontent.com".to_string(),
+                    client_secret: None,
+                }),
                 ..GmailConfig::default()
             },
             secrets.clone(),
@@ -1304,13 +1306,13 @@ mod tests {
             &state,
             "acc-byo",
             "alex.byo@example.com",
-            GmailOAuthClientKind::BringYourOwn,
+            LegacyOAuthClientKind::Hearth,
         );
         seed_gmail_account(
             &state,
             "acc-hearth",
             "alex.hearth@example.com",
-            GmailOAuthClientKind::Hearth,
+            LegacyOAuthClientKind::Hearth,
         );
 
         let reader = FakeMacOsContactsReader::new(
@@ -1376,7 +1378,7 @@ mod tests {
             &state,
             "acc-work",
             "alex.work@example.com",
-            GmailOAuthClientKind::BringYourOwn,
+            LegacyOAuthClientKind::Hearth,
         );
 
         // Denied permission keeps toggle OFF and stores zero rows.
@@ -1488,7 +1490,7 @@ mod tests {
         state: &AppState,
         id: &str,
         email: &str,
-        kind: GmailOAuthClientKind,
+        kind: LegacyOAuthClientKind,
         scope: Option<&str>,
     ) {
         let now = Utc::now();
@@ -1532,7 +1534,10 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(include_granted, "true");
+        assert!(
+            include_granted.is_empty(),
+            "desktop OAuth must not emit include_granted_scopes"
+        );
         assert_eq!(login_hint, expected_login_hint);
         assert!(scope_param.contains(GOOGLE_PEOPLE_CONTACTS_SCOPE));
         assert!(scope_param.contains(GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE));
@@ -1625,13 +1630,10 @@ mod tests {
                 api_base_url: base.clone(),
                 people_api_base_url: base.clone(),
                 oauth_token_url: format!("{base}/token"),
-                client_id: "000000000000-syntheticbyo.apps.googleusercontent.com".to_string(),
-                client_secret: Some("synthetic-secret".to_string()),
                 hearth_oauth_client: Some(GmailOAuthClient {
                     client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
                         .to_string(),
                     client_secret: Some("synthetic-hearth-secret".to_string()),
-                    project_id: None,
                 }),
                 ..GmailConfig::default()
             },
@@ -1644,13 +1646,13 @@ mod tests {
             &state,
             "acc-byo",
             "alex.byo@example.com",
-            GmailOAuthClientKind::BringYourOwn,
+            LegacyOAuthClientKind::Hearth,
         );
         seed_gmail_account(
             &state,
             "acc-hearth",
             "alex.hearth@example.com",
-            GmailOAuthClientKind::Hearth,
+            LegacyOAuthClientKind::Hearth,
         );
 
         let reader = FakeMacOsContactsReader::new(
@@ -1702,7 +1704,7 @@ mod tests {
             load_tokens_at_key(secrets.as_ref(), &people_token_secret_key("acc-hearth")).unwrap();
         assert_eq!(
             hearth_people_tokens.client_kind,
-            GmailOAuthClientKind::Hearth
+            LegacyOAuthClientKind::Hearth
         );
 
         // BYO account: capture original Gmail mail token to verify it is NEVER modified.
@@ -1755,7 +1757,7 @@ mod tests {
             load_tokens_at_key(secrets.as_ref(), &people_token_secret_key("acc-byo")).unwrap();
         assert_eq!(
             byo_people_tokens.client_kind,
-            GmailOAuthClientKind::BringYourOwn
+            LegacyOAuthClientKind::Hearth
         );
 
         // Search returns imported People contacts with ZERO new network_log entries.
@@ -1929,7 +1931,6 @@ mod tests {
                     client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
                         .to_string(),
                     client_secret: Some("synthetic-hearth-secret".to_string()),
-                    project_id: None,
                 }),
                 ..GmailConfig::default()
             },
@@ -1944,7 +1945,7 @@ mod tests {
             &state,
             "acc-builtin",
             "casey.builtin@example.com",
-            GmailOAuthClientKind::Hearth,
+            LegacyOAuthClientKind::Hearth,
             Some(&full_scope),
         );
         let account = state.db.get_account("acc-builtin").unwrap().unwrap();
@@ -2071,7 +2072,7 @@ mod tests {
             &state,
             "acc-none",
             "none@example.com",
-            GmailOAuthClientKind::Hearth,
+            LegacyOAuthClientKind::Hearth,
             Some(GMAIL_MODIFY_SCOPE),
         );
         let acct_none = state.db.get_account("acc-none").unwrap().unwrap();
@@ -2116,7 +2117,7 @@ mod tests {
             &state,
             "acc-partial",
             "partial@example.com",
-            GmailOAuthClientKind::Hearth,
+            LegacyOAuthClientKind::Hearth,
             Some(&format!(
                 "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}"
             )),
@@ -2138,14 +2139,14 @@ mod tests {
             &state,
             "acc-legacy-none",
             "legacy.none@example.com",
-            GmailOAuthClientKind::BringYourOwn,
+            LegacyOAuthClientKind::Hearth,
             None,
         );
         seed_gmail_account_with_scope(
             &state,
             "acc-legacy-empty",
             "legacy.empty@example.com",
-            GmailOAuthClientKind::BringYourOwn,
+            LegacyOAuthClientKind::Hearth,
             Some("   "),
         );
         let status3 = get_contact_sources_status_with_reader(&state, &reader).unwrap();
@@ -2180,7 +2181,7 @@ mod tests {
             &state,
             "acc-disabled",
             "disabled@example.com",
-            GmailOAuthClientKind::Hearth,
+            LegacyOAuthClientKind::Hearth,
             Some(&full_scope),
         );
         let _ = set_google_people_contacts_enabled_with_deps(
@@ -2200,7 +2201,7 @@ mod tests {
             &state,
             "acc-legacy-off",
             "legacy.off@example.com",
-            GmailOAuthClientKind::BringYourOwn,
+            LegacyOAuthClientKind::Hearth,
             Some(&full_scope),
         );
         let mut raw_map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
@@ -2259,21 +2260,21 @@ mod tests {
             &state,
             "acc-old-hearth",
             "old.hearth@example.com",
-            GmailOAuthClientKind::Hearth,
+            LegacyOAuthClientKind::Hearth,
             Some(GMAIL_MODIFY_SCOPE),
         );
         seed_gmail_account_with_scope(
             &state,
             "acc-old-byo",
             "old.byo@example.com",
-            GmailOAuthClientKind::BringYourOwn,
+            LegacyOAuthClientKind::Hearth,
             Some(GMAIL_MODIFY_SCOPE),
         );
         seed_gmail_account_with_scope(
             &state,
             "acc-has-scopes",
             "granted@example.com",
-            GmailOAuthClientKind::Hearth,
+            LegacyOAuthClientKind::Hearth,
             Some(&format!(
                 "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}"
             )),
@@ -2345,7 +2346,6 @@ mod tests {
                         client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
                             .to_string(),
                         client_secret: Some("synthetic-hearth-secret".to_string()),
-                        project_id: None,
                     }),
                     ..GmailConfig::default()
                 },
@@ -2361,7 +2361,7 @@ mod tests {
                 &state,
                 "acc-err",
                 "err.user@example.com",
-                GmailOAuthClientKind::Hearth,
+                LegacyOAuthClientKind::Hearth,
                 Some(&full_scope),
             );
             // Seed an earlier imported row & last_synced_at.
@@ -2487,7 +2487,6 @@ mod tests {
                     client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
                         .to_string(),
                     client_secret: Some("synthetic-hearth-secret".to_string()),
-                    project_id: None,
                 }),
                 ..GmailConfig::default()
             },
@@ -2500,7 +2499,7 @@ mod tests {
             &state,
             "acc-target",
             "target.user@example.com",
-            GmailOAuthClientKind::Hearth,
+            LegacyOAuthClientKind::Hearth,
             Some(GMAIL_MODIFY_SCOPE),
         );
         let original_main = secrets
@@ -2603,7 +2602,10 @@ mod tests {
                 api_base_url: base.clone(),
                 people_api_base_url: base.clone(),
                 oauth_token_url: format!("{base}/token"),
-                client_id: "000000000000-syntheticbyo.apps.googleusercontent.com".to_string(),
+                hearth_oauth_client: Some(GmailOAuthClient {
+                    client_id: "000000000000-synthetic.apps.googleusercontent.com".to_string(),
+                    client_secret: None,
+                }),
                 ..GmailConfig::default()
             },
             secrets.clone(),
@@ -2615,13 +2617,13 @@ mod tests {
             &state,
             "acc-byo-on",
             "byo.on@example.com",
-            GmailOAuthClientKind::BringYourOwn,
+            LegacyOAuthClientKind::Hearth,
         );
         seed_gmail_account(
             &state,
             "acc-byo-off",
             "byo.off@example.com",
-            GmailOAuthClientKind::BringYourOwn,
+            LegacyOAuthClientKind::Hearth,
         );
         // Existing BYO ON account has isolated People token + imported row + pre-upgrade metadata.
         save_tokens_at_key(
@@ -2635,7 +2637,7 @@ mod tests {
                     "{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}"
                 )),
                 expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
-                client_kind: GmailOAuthClientKind::BringYourOwn,
+                client_kind: LegacyOAuthClientKind::Hearth,
             },
         )
         .unwrap();
@@ -2796,7 +2798,6 @@ mod tests {
                     client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
                         .to_string(),
                     client_secret: Some("synthetic-hearth-secret".to_string()),
-                    project_id: None,
                 }),
                 ..GmailConfig::default()
             },
@@ -2809,7 +2810,7 @@ mod tests {
             &state,
             "acc-noref",
             "refresh.case@example.com",
-            GmailOAuthClientKind::Hearth,
+            LegacyOAuthClientKind::Hearth,
             Some(GMAIL_MODIFY_SCOPE),
         );
         let reader = FakeMacOsContactsReader::new(
@@ -2853,7 +2854,7 @@ mod tests {
                 token_type: "Bearer".to_string(),
                 scope: Some(GOOGLE_PEOPLE_CONTACTS_SCOPE.to_string()),
                 expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
-                client_kind: GmailOAuthClientKind::Hearth,
+                client_kind: LegacyOAuthClientKind::Hearth,
             },
         )
         .unwrap();
@@ -2937,7 +2938,7 @@ mod tests {
             &state,
             "acc-priv",
             "owner.private@example.com",
-            GmailOAuthClientKind::BringYourOwn,
+            LegacyOAuthClientKind::Hearth,
         );
 
         let canary_email = "canary.contacts@example.com";
@@ -2987,6 +2988,38 @@ mod tests {
                 "app logs leaked '{forbidden}': {all_logs}"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_byo_gmail_account_is_ineligible_for_google_contacts() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-contacts-legacy-byo-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets, dir.join("config.toml"));
+        seed_gmail_account(
+            &state,
+            "acc-legacy-byo",
+            "legacy@example.com",
+            LegacyOAuthClientKind::BringYourOwn,
+        );
+        let reader = FakeMacOsContactsReader::new(
+            MacOsContactsPermission::NotDetermined,
+            MacOsContactsPermission::NotDetermined,
+            vec![],
+        );
+        let status = get_contact_sources_status_with_reader(&state, &reader).unwrap();
+        let gmail = status
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-legacy-byo")
+            .expect("legacy Gmail account should appear in status");
+        assert!(!gmail.eligible, "legacy BYO account must not be eligible");
+        assert!(!gmail.authorized);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

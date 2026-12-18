@@ -196,22 +196,10 @@ describe("DefaultMailAppRow", () => {
         <AccountsConnectionsSettings
           accounts={[]}
           defaultMailApi={api}
-          initialClientStatus={{
-            configured: false,
-            source: "none",
-            client_id_hint: null,
-            has_client_secret: false,
-            hearth_oauth_available: true,
-          }}
+          initialClientStatus={{ hearth_oauth_available: true }}
           initialHealth={{
             accounts: [],
-            gmail_client: {
-              configured: false,
-              source: "none",
-              client_id_hint: null,
-              has_client_secret: false,
-              hearth_oauth_available: true,
-            },
+            gmail_client: { hearth_oauth_available: true },
             classifier: null,
             drafting: null,
             demo_mode: false,

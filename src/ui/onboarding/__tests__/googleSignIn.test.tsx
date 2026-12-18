@@ -7,7 +7,6 @@ import type {
   AccountHealth,
   AppConfig,
   ConnectionsHealth,
-  GmailOAuthClientKind,
   GmailOAuthClientStatus,
   OAuthCompleteEvent,
   OAuthLoginStart,
@@ -15,7 +14,6 @@ import type {
 import { HEARTH_COMMANDS, HEARTH_EVENTS, hearthApi } from "../../../contracts";
 import { AccountsConnectionsSettings, DEFAULT_APP_CONFIG } from "../../settings";
 import {
-  EMPTY_GMAIL_CLIENT_STATUS,
   FirstRunWizard,
   browserImapSetupApi,
   classifyGoogleSignInError,
@@ -51,17 +49,13 @@ vi.mock("@tauri-apps/api/event", () => ({
 const NOW = "2026-12-15T12:00:00Z";
 
 const OFFICIAL_CLIENT_STATUS: GmailOAuthClientStatus = {
-  ...EMPTY_GMAIL_CLIENT_STATUS,
-  configured: false,
-  source: "none",
   hearth_oauth_available: true,
+  google_calendar_oauth_enabled: false,
 };
 
 const DEV_CLIENT_STATUS: GmailOAuthClientStatus = {
-  ...EMPTY_GMAIL_CLIENT_STATUS,
-  configured: false,
-  source: "none",
   hearth_oauth_available: false,
+  google_calendar_oauth_enabled: false,
 };
 
 const SYNTHETIC_LOGIN_START: OAuthLoginStart = {
@@ -87,12 +81,9 @@ function makeGmailApi(
 ): GmailSetupApi {
   return {
     getStatus: vi.fn(async () => status),
-    importJson: vi.fn(async () => status),
-    setClientId: vi.fn(async () => status),
-    clear: vi.fn(async () => status),
     openUrl: vi.fn(async () => {}),
     startGmailLogin: vi.fn(
-      async (_clientKind?: GmailOAuthClientKind) => SYNTHETIC_LOGIN_START,
+      async (_accountId?: string) => SYNTHETIC_LOGIN_START,
     ),
     ...overrides,
   };
@@ -135,7 +126,6 @@ function makeAccountHealth(overrides: Partial<AccountHealth> = {}): AccountHealt
     smtp_host: null,
     reconnect_required: false,
     reconnect_reason: null,
-    oauth_client_kind: "hearth",
     ...overrides,
   };
 }
@@ -170,29 +160,23 @@ function makeConnectionsApi(health: ConnectionsHealth): ConnectionsApi {
   };
 }
 
-describe("Tauri start_oauth_login clientKind IPC contract", () => {
+describe("Tauri start_oauth_login IPC contract (official-only)", () => {
   afterEach(() => {
     invokeMock.mockReset();
   });
 
-  it("passes camelCase clientKind to start_oauth_login when specified and omits it when undefined", async () => {
+  it("passes accountId to start_oauth_login when specified and never sends clientKind", async () => {
     invokeMock.mockResolvedValue(SYNTHETIC_LOGIN_START);
-
-    await tauriGmailSetupApi.startGmailLogin("hearth");
-    expect(invokeMock).toHaveBeenLastCalledWith(HEARTH_COMMANDS.START_OAUTH_LOGIN, {
-      provider: "gmail",
-      clientKind: "hearth",
-    });
-
-    await hearthApi.startOAuthLogin("gmail", "bring_your_own");
-    expect(invokeMock).toHaveBeenLastCalledWith(HEARTH_COMMANDS.START_OAUTH_LOGIN, {
-      provider: "gmail",
-      clientKind: "bring_your_own",
-    });
 
     await tauriGmailSetupApi.startGmailLogin();
     expect(invokeMock).toHaveBeenLastCalledWith(HEARTH_COMMANDS.START_OAUTH_LOGIN, {
       provider: "gmail",
+    });
+
+    await hearthApi.startOAuthLogin("gmail", "acc-123");
+    expect(invokeMock).toHaveBeenLastCalledWith(HEARTH_COMMANDS.START_OAUTH_LOGIN, {
+      provider: "gmail",
+      accountId: "acc-123",
     });
   });
 });
@@ -298,7 +282,7 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
     expect(document.querySelector('[data-testid="google-choice-app-password"]')).not.toBeNull();
     expect(document.body.textContent).toContain("Sign in with Google");
     expect(document.body.textContent).toContain("Use an app password");
-    expect(document.body.textContent).toContain("Use custom OAuth (Advanced)");
+    expect(document.body.textContent).not.toContain("Use custom OAuth (Advanced)");
     expect(document.body.textContent).not.toContain("client_secret_");
 
     // Click 2: Sign in with Google
@@ -309,7 +293,7 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
     });
 
     expect(gmailApi.startGmailLogin).toHaveBeenCalledTimes(1);
-    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith("hearth");
+    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith();
     expect(gmailApi.openUrl).toHaveBeenCalledWith(SYNTHETIC_LOGIN_START.authorize_url);
     expect(document.querySelector('[data-testid="google-signin-waiting"]')).not.toBeNull();
 
@@ -357,15 +341,7 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
       backBtn.click();
     });
     expect(document.querySelector('[data-testid="google-signin-choice"]')).not.toBeNull();
-
-    // Clicking Use custom OAuth (Advanced) opens BYO OAuth setup step
-    const advancedBtn = [...document.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Use custom OAuth (Advanced)"),
-    )!;
-    await act(async () => {
-      advancedBtn.click();
-    });
-    expect(document.querySelector("h1")?.textContent).toContain("Set up Google OAuth");
+    expect(document.body.textContent).not.toContain("Use custom OAuth");
   });
 
   it("error / cancellation / user-cap fallback shows plain message, supports Try again, and transitions directly to app password", async () => {
@@ -403,7 +379,7 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
       tryAgainBtn.click();
     });
     expect(gmailApi.startGmailLogin).toHaveBeenCalledTimes(2);
-    expect(gmailApi.startGmailLogin).toHaveBeenLastCalledWith("hearth");
+    expect(gmailApi.startGmailLogin).toHaveBeenLastCalledWith();
 
     // Simulate user cancellation
     await act(async () => {
@@ -452,7 +428,7 @@ describe("Official Hearth 'Sign in with Google' onboarding (Issue #103)", () => 
     await mountWizard({ gmailApi, initialClientStatus: DEV_CLIENT_STATUS });
 
     expect(document.body.textContent).not.toContain("Sign in with Google");
-    expect(document.body.textContent).toContain("Use Google sign-in (Advanced)");
+    expect(document.body.textContent).not.toContain("Use Google sign-in (Advanced)");
 
     await act(async () => {
       document.querySelector<HTMLButtonElement>('[data-provider-preset="gmail"]')!.click();
@@ -489,17 +465,16 @@ describe("Settings AccountsConnectionsSettings: official Hearth 'Sign in with Go
 
     const gmailApi = makeGmailApi(OFFICIAL_CLIENT_STATUS);
     const health = makeConnectionsHealth(OFFICIAL_CLIENT_STATUS, [
-      makeAccountHealth({ oauth_client_kind: "hearth" }),
+      makeAccountHealth(),
       makeAccountHealth({
-        account_id: "acc-byo-1",
-        email: "byo@synthetic.example",
-        oauth_client_kind: "bring_your_own",
+        account_id: "acc-second-1",
+        email: "second@synthetic.example",
       }),
     ]);
     const connectionsApi = makeConnectionsApi(health);
     const accounts: Account[] = [
       SYNTHETIC_GMAIL_ACCOUNT,
-      { ...SYNTHETIC_GMAIL_ACCOUNT, id: "acc-byo-1", email: "byo@synthetic.example" },
+      { ...SYNTHETIC_GMAIL_ACCOUNT, id: "acc-second-1", email: "second@synthetic.example" },
     ];
 
     await act(async () => {
@@ -520,23 +495,19 @@ describe("Settings AccountsConnectionsSettings: official Hearth 'Sign in with Go
     expect(signInBtn!.disabled).toBe(false);
     expect(signInBtn!.textContent).toContain("Sign in with Google");
 
-    // BYO disclosure is collapsed under Custom Google OAuth client (Advanced)
-    const disclosure = document.querySelector<HTMLDetailsElement>(
-      "details.hearth-embedded-disclosure",
-    );
-    expect(disclosure).not.toBeNull();
-    expect(disclosure!.open).toBe(false);
-    expect(disclosure!.textContent).toContain("Custom Google OAuth client (Advanced)");
+    // No BYO disclosure anywhere in Settings
+    expect(document.querySelector("details.hearth-embedded-disclosure")).toBeNull();
+    expect(document.body.textContent).not.toContain("Custom Google OAuth");
 
-    // Account badges distinguish official Google sign-in vs Custom OAuth
+    // Account badges use official Google sign-in label
     expect(document.body.textContent).toContain("Gmail (Google sign-in)");
-    expect(document.body.textContent).toContain("Gmail (Custom OAuth)");
+    expect(document.body.textContent).not.toContain("Gmail (Custom OAuth)");
 
-    // Clicking Sign in with Google calls startGmailLogin("hearth")
+    // Clicking Sign in with Google calls startGmailLogin()
     await act(async () => {
       signInBtn!.click();
     });
-    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith("hearth");
+    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith();
     expect(gmailApi.openUrl).toHaveBeenCalledWith(SYNTHETIC_LOGIN_START.authorize_url);
 
     // On failure/cancellation, displays plain fallback suggesting app password
@@ -588,7 +559,8 @@ describe("Settings AccountsConnectionsSettings: official Hearth 'Sign in with Go
       document.querySelector('[data-testid="settings-hearth-google-signin-btn"]'),
     ).toBeNull();
     expect(document.body.textContent).not.toContain("Sign in with Google");
-    expect(document.body.textContent).toContain("Connect Gmail");
+    expect(document.body.textContent).not.toContain("Connect Gmail");
+    expect(document.body.textContent).toContain("Add mail account");
   });
 
   it("routes signed-out Gmail Reconnect with missing token (omitted oauth_client_kind) to Hearth sign-in on official builds", async () => {
@@ -601,7 +573,6 @@ describe("Settings AccountsConnectionsSettings: official Hearth 'Sign in with Go
       makeAccountHealth({
         token: "missing",
         needs_attention: true,
-        oauth_client_kind: undefined,
       }),
     ]);
     const connectionsApi = makeConnectionsApi(missingTokenHealth);
@@ -628,7 +599,7 @@ describe("Settings AccountsConnectionsSettings: official Hearth 'Sign in with Go
     await act(async () => {
       reconnectBtn.click();
     });
-    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith("hearth", SYNTHETIC_GMAIL_ACCOUNT.id);
+    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith(SYNTHETIC_GMAIL_ACCOUNT.id);
   });
 
   it("shows Reconnect button and reason for dead-token Gmail OAuth account (reconnect_required) and invokes Hearth sign-in with accountId", async () => {
@@ -643,7 +614,6 @@ describe("Settings AccountsConnectionsSettings: official Hearth 'Sign in with Go
         reconnect_required: true,
         reconnect_reason: "Refresh token was revoked (invalid_grant).",
         needs_attention: true,
-        oauth_client_kind: "hearth",
       }),
     ]);
     const connectionsApi = makeConnectionsApi(deadTokenHealth);
@@ -672,18 +642,19 @@ describe("Settings AccountsConnectionsSettings: official Hearth 'Sign in with Go
     await act(async () => {
       reconnectBtn.click();
     });
-    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith("hearth", SYNTHETIC_GMAIL_ACCOUNT.id);
+    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith(SYNTHETIC_GMAIL_ACCOUNT.id);
   });
 
   it("summarizes built-in Hearth Google sign-in as healthy without requiring a BYO client", () => {
     const chips = summarizeHealth(
       makeConnectionsHealth(OFFICIAL_CLIENT_STATUS, [
-        makeAccountHealth({ oauth_client_kind: "hearth" }),
+        makeAccountHealth(),
       ]),
     );
     expect(chips[1]).toMatchObject({
       id: "client",
-      value: "Built-in Google sign-in",
+      label: "Google sign-in",
+      value: "Ready",
       tone: "ok",
     });
   });

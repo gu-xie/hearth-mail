@@ -1,5 +1,5 @@
-//! First-run onboarding support: the Gmail OAuth client import (Keychain only), finishing a
-//! Gmail sign-in, and opening allow-listed setup pages in the user's browser.
+//! First-run onboarding support: finishing an official Gmail sign-in, migrating legacy BYO
+//! Google OAuth accounts, and opening allow-listed setup pages in the user's browser.
 
 use std::time::Duration;
 
@@ -10,8 +10,8 @@ use hearth_mail_gmail::oauth::{
     token_has_gmail_modify_scope, token_people_scope_status, GooglePeopleScopeStatus, OAuthTokens,
 };
 use hearth_mail_gmail::{
-    client_from_parts, delete_oauth_client, parse_client_secret_json, save_oauth_client,
-    token_secret_key, GmailOAuthClientKind, GmailOAuthClientStatus, GmailProvider,
+    delete_legacy_oauth_client, token_secret_key, GmailOAuthClientStatus, GmailProvider,
+    DIFFERENT_ACCOUNT_ERROR_MESSAGE, LEGACY_BYO_RECONNECT_MESSAGE,
 };
 use tauri::State;
 use url::Url;
@@ -20,12 +20,11 @@ use crate::state::AppState;
 use crate::storage;
 
 /// Hosts the app may open in the user's browser: provider app-password setup pages, Google
-/// sign-in, Google Cloud Console / Workspace admin docs linked from onboarding, and Hearth
-/// Mail's own site (privacy policy). Opening a page is not an app network call.
+/// sign-in, Workspace admin/support docs linked from onboarding, and Hearth Mail's own site
+/// (privacy policy). Opening a page is not an app network call.
 pub const EXTERNAL_URL_ALLOWLIST: &[&str] = &[
     "accounts.google.com",
     "myaccount.google.com",
-    "console.cloud.google.com",
     "developers.google.com",
     "support.google.com",
     "admin.google.com",
@@ -98,28 +97,57 @@ pub fn gmail_client_status(state: &AppState) -> GmailOAuthClientStatus {
     state.gmail_provider.oauth_client_status()
 }
 
-pub fn import_gmail_client_json(
-    state: &AppState,
-    json: &str,
-) -> Result<GmailOAuthClientStatus, String> {
-    let client = parse_client_secret_json(json).map_err(|e| e.to_string())?;
-    save_oauth_client(state.secrets.as_ref(), &client).map_err(|e| e.to_string())?;
-    Ok(gmail_client_status(state))
+/// Deletes the legacy `hearth.gmail.oauth_client` secret from `SecretStore` once no Gmail account
+/// remains on legacy bring-your-own (BYO) OAuth tokens.
+pub fn cleanup_legacy_oauth_client_if_unused(db: &Database, secrets: &dyn SecretStore) {
+    let Ok(accounts) = db.list_accounts() else {
+        return;
+    };
+    let has_legacy_byo = accounts
+        .iter()
+        .filter(|a| a.provider == MailProviderKind::Gmail)
+        .any(|a| load_tokens(secrets, &a.id).is_ok_and(|t| t.is_legacy_byo()));
+    if !has_legacy_byo {
+        let _ = delete_legacy_oauth_client(secrets);
+    }
 }
 
-pub fn set_gmail_client_parts(
-    state: &AppState,
-    client_id: &str,
-    client_secret: Option<&str>,
-) -> Result<GmailOAuthClientStatus, String> {
-    let client = client_from_parts(client_id, client_secret).map_err(|e| e.to_string())?;
-    save_oauth_client(state.secrets.as_ref(), &client).map_err(|e| e.to_string())?;
-    Ok(gmail_client_status(state))
-}
-
-pub fn clear_gmail_client(state: &AppState) -> Result<GmailOAuthClientStatus, String> {
-    delete_oauth_client(state.secrets.as_ref()).map_err(|e| e.to_string())?;
-    Ok(gmail_client_status(state))
+/// Safe, idempotent migration for existing installations upgrading from BYO Google OAuth:
+/// - Existing official Hearth OAuth accounts are left completely untouched.
+/// - Existing legacy BYO OAuth accounts keep all local mail, drafts, contacts, calendars, and
+///   settings intact, and are marked `reconnect_required` with [`LEGACY_BYO_RECONNECT_MESSAGE`]
+///   so background sync never attempts to refresh BYO tokens with the official client.
+/// - Once no legacy BYO accounts remain, the obsolete `hearth.gmail.oauth_client` entry is
+///   deleted from `SecretStore`.
+pub fn migrate_legacy_byo_oauth_accounts(db: &Database, secrets: &dyn SecretStore) {
+    let Ok(accounts) = db.list_accounts() else {
+        return;
+    };
+    let now = Utc::now();
+    let mut legacy_count = 0usize;
+    for account in accounts
+        .into_iter()
+        .filter(|a| a.provider == MailProviderKind::Gmail)
+    {
+        if load_tokens(secrets, &account.id).is_ok_and(|t| t.is_legacy_byo()) {
+            legacy_count += 1;
+            let already_marked = db
+                .get_account_reconnect_state(&account.id)
+                .ok()
+                .flatten()
+                .is_some_and(|(required, _)| required);
+            if !already_marked {
+                let _ = db.mark_account_reconnect_required(
+                    &account.id,
+                    LEGACY_BYO_RECONNECT_MESSAGE,
+                    now,
+                );
+            }
+        }
+    }
+    if legacy_count == 0 {
+        let _ = delete_legacy_oauth_client(secrets);
+    }
 }
 
 /// Waits before each retry of the `users/me/profile` lookup after sign-in.
@@ -152,13 +180,9 @@ async fn fetch_email_with_retry(
     Err(last_err.unwrap_or_else(|| HearthError::NotFound("Gmail mailbox address".to_string())))
 }
 
-/// Finishes a Gmail sign-in: exchanges the code, reads the mailbox address, and stores the
-/// account. Signing in again with an address that is already connected refreshes that
+/// Finishes an official Gmail sign-in: exchanges the code, reads the mailbox address, and stores
+/// the account. Signing in again with an address that is already connected refreshes that
 /// account's Keychain tokens instead of adding a duplicate.
-///
-/// The address is the account's identity, so it is required: the profile lookup is retried,
-/// and if it still fails the sign-in fails with a clear error and nothing is saved (no
-/// placeholder account that a later sign-in could not match).
 pub async fn finish_gmail_login(
     gmail: &GmailProvider,
     db: &Database,
@@ -167,37 +191,29 @@ pub async fn finish_gmail_login(
     code_verifier: &str,
     redirect_uri: &str,
 ) -> hearth_core::Result<Account> {
-    finish_gmail_login_for_kind(
-        gmail,
-        db,
-        secrets,
-        code,
-        code_verifier,
-        redirect_uri,
-        GmailOAuthClientKind::BringYourOwn,
-    )
-    .await
+    finish_gmail_login_for_account(gmail, db, secrets, code, code_verifier, redirect_uri, None)
+        .await
 }
 
-/// Finishes a Gmail sign-in using the specified `client_kind` (official Hearth OAuth or
-/// bring-your-own client) and stores the resulting tokens tagged with `client_kind`.
-pub async fn finish_gmail_login_for_kind(
+/// Same as [`finish_gmail_login`], optionally enforcing that the authenticated mailbox matches
+/// `expected_email` (case-insensitive) for in-place Reconnect and legacy BYO migration.
+pub async fn finish_gmail_login_for_account(
     gmail: &GmailProvider,
     db: &Database,
     secrets: &dyn SecretStore,
     code: &str,
     code_verifier: &str,
     redirect_uri: &str,
-    client_kind: GmailOAuthClientKind,
+    expected_email: Option<&str>,
 ) -> hearth_core::Result<Account> {
-    finish_gmail_login_for_kind_with_retry(
+    finish_gmail_login_with_retry_and_expected(
         gmail,
         db,
         secrets,
         code,
         code_verifier,
         redirect_uri,
-        client_kind,
+        expected_email,
         &PROFILE_RETRY_DELAYS,
     )
     .await
@@ -212,14 +228,14 @@ pub async fn finish_gmail_login_with_retry(
     redirect_uri: &str,
     retry_delays: &[Duration],
 ) -> hearth_core::Result<Account> {
-    finish_gmail_login_for_kind_with_retry(
+    finish_gmail_login_with_retry_and_expected(
         gmail,
         db,
         secrets,
         code,
         code_verifier,
         redirect_uri,
-        GmailOAuthClientKind::BringYourOwn,
+        None,
         retry_delays,
     )
     .await
@@ -244,9 +260,9 @@ fn scopes_cover(new_scopes: GooglePeopleScopeStatus, old_scopes: GooglePeopleSco
         && (!old_scopes.other_contacts || new_scopes.other_contacts)
 }
 
-/// Preserves valid Google contacts authorization across a same-address Gmail reconnect when the
-/// new main OAuth grant lacks contacts scopes that an existing isolated People token or the
-/// previous main token held.
+/// Preserves valid *official* Google contacts authorization across a same-address Gmail reconnect
+/// when the new main OAuth grant lacks contacts scopes that an existing isolated People token or
+/// the previous main token held. Never preserves legacy BYO tokens.
 fn preserve_contacts_tokens_on_reconnect(
     db: &Database,
     secrets: &dyn SecretStore,
@@ -257,7 +273,7 @@ fn preserve_contacts_tokens_on_reconnect(
     let people_key = people_token_secret_key(account_id);
 
     if let Ok(people_tokens) = load_tokens_at_key(secrets, &people_key) {
-        if is_usable_contacts_token(&people_tokens) {
+        if people_tokens.is_official() && is_usable_contacts_token(&people_tokens) {
             let people_scopes = token_people_scope_status(&people_tokens);
             if new_scopes.any_granted() && scopes_cover(new_scopes, people_scopes) {
                 let _ = secrets.delete_secret(&people_key);
@@ -271,7 +287,7 @@ fn preserve_contacts_tokens_on_reconnect(
     }
 
     if let Ok(old_main) = load_tokens(secrets, account_id) {
-        if is_usable_contacts_token(&old_main) {
+        if old_main.is_official() && is_usable_contacts_token(&old_main) {
             let old_scopes = token_people_scope_status(&old_main);
             if !scopes_cover(new_scopes, old_scopes) {
                 let _ = save_tokens_at_key(secrets, &people_key, &old_main);
@@ -281,19 +297,19 @@ fn preserve_contacts_tokens_on_reconnect(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn finish_gmail_login_for_kind_with_retry(
+pub async fn finish_gmail_login_with_retry_and_expected(
     gmail: &GmailProvider,
     db: &Database,
     secrets: &dyn SecretStore,
     code: &str,
     code_verifier: &str,
     redirect_uri: &str,
-    client_kind: GmailOAuthClientKind,
+    expected_email: Option<&str>,
     retry_delays: &[Duration],
 ) -> hearth_core::Result<Account> {
     let new_id = format!("acc-gmail-{}", uuid::Uuid::new_v4());
     let exchanged = gmail
-        .exchange_code_for_kind(&new_id, code, code_verifier, redirect_uri, client_kind)
+        .exchange_code(&new_id, code, code_verifier, redirect_uri)
         .await?;
     if exchanged
         .scope
@@ -328,24 +344,59 @@ pub async fn finish_gmail_login_for_kind_with_retry(
             return Err(HearthError::Provider {
                 provider: "gmail".to_string(),
                 message: format!(
-                    "Signed in to Google, but Hearth Mail could not read your Gmail address ({e}). Nothing was saved; click Connect Gmail to try again."
+                    "Signed in to Google, but Hearth Mail could not read your Gmail address ({e}). Nothing was saved; click Sign in with Google to try again."
                 ),
             });
         }
     };
+
+    if let Some(expected) = expected_email.map(str::trim).filter(|s| !s.is_empty()) {
+        if !email.eq_ignore_ascii_case(expected) {
+            let _ = secrets.delete_secret(&token_secret_key(&new_id));
+            return Err(HearthError::Provider {
+                provider: "gmail".to_string(),
+                message: DIFFERENT_ACCOUNT_ERROR_MESSAGE.to_string(),
+            });
+        }
+    }
 
     let existing = db
         .list_accounts()?
         .into_iter()
         .find(|a| a.provider == MailProviderKind::Gmail && a.email.eq_ignore_ascii_case(&email));
     if let Some(mut existing) = existing {
-        let tokens = load_tokens(secrets, &new_id)?;
+        let mut tokens = load_tokens(secrets, &new_id)?;
+        let has_new_refresh = tokens
+            .refresh_token
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if !has_new_refresh {
+            let old_official_refresh = load_tokens(secrets, &existing.id)
+                .ok()
+                .filter(|old| old.is_official())
+                .and_then(|old| old.refresh_token)
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty());
+            if let Some(refresh_token) = old_official_refresh {
+                tokens.refresh_token = Some(refresh_token);
+            } else {
+                let _ = secrets.delete_secret(&token_secret_key(&new_id));
+                return Err(HearthError::Provider {
+                    provider: "gmail".to_string(),
+                    message: "Google did not return a refresh token. Try signing in again, or remove Hearth Mail in your Google Account permissions and reconnect."
+                        .to_string(),
+                });
+            }
+        }
         preserve_contacts_tokens_on_reconnect(db, secrets, &existing.id, &tokens);
+        gmail.delete_legacy_byo_isolated_tokens(&existing.id);
         save_tokens(secrets, &existing.id, &tokens)?;
         let _ = secrets.delete_secret(&token_secret_key(&new_id));
         existing.updated_at = now;
         storage::upsert_account(db, &existing)?;
         db.clear_account_reconnect_required(&existing.id, now)?;
+        cleanup_legacy_oauth_client_if_unused(db, secrets);
         return Ok(existing);
     }
 
@@ -353,6 +404,7 @@ pub async fn finish_gmail_login_for_kind_with_retry(
     account.display_name = Some(account.email.clone());
     storage::upsert_account(db, &account)?;
     hearth_core::ensure_account_draft_sync_row(db, &account.id, MailProviderKind::Gmail)?;
+    cleanup_legacy_oauth_client_if_unused(db, secrets);
     Ok(account)
 }
 
@@ -385,30 +437,6 @@ pub async fn get_gmail_oauth_client_status(
 }
 
 #[tauri::command]
-pub async fn import_gmail_oauth_client(
-    state: State<'_, AppState>,
-    json: String,
-) -> Result<GmailOAuthClientStatus, String> {
-    import_gmail_client_json(&state, &json)
-}
-
-#[tauri::command]
-pub async fn set_gmail_oauth_client(
-    state: State<'_, AppState>,
-    client_id: String,
-    client_secret: Option<String>,
-) -> Result<GmailOAuthClientStatus, String> {
-    set_gmail_client_parts(&state, &client_id, client_secret.as_deref())
-}
-
-#[tauri::command]
-pub async fn clear_gmail_oauth_client(
-    state: State<'_, AppState>,
-) -> Result<GmailOAuthClientStatus, String> {
-    clear_gmail_client(&state)
-}
-
-#[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), String> {
     if !is_allowed_external_url(&url) {
         return Err(HearthError::InvalidUrl(
@@ -434,7 +462,10 @@ pub async fn open_email_link(url: String) -> Result<(), String> {
 mod tests {
     use super::*;
     use hearth_core::InMemorySecretStore;
-    use hearth_mail_gmail::{GmailConfig, GmailOAuthClientSource, InMemoryNetworkLogSink};
+    use hearth_mail_gmail::{
+        GmailConfig, GmailOAuthClient, InMemoryNetworkLogSink, LegacyOAuthClientKind,
+        LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY,
+    };
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::Arc;
@@ -464,7 +495,7 @@ mod tests {
 
     #[test]
     fn external_url_allowlist_is_strict() {
-        assert!(is_allowed_external_url(
+        assert!(!is_allowed_external_url(
             "https://console.cloud.google.com/apis/credentials"
         ));
         assert!(is_allowed_external_url(
@@ -548,39 +579,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn client_import_goes_to_secret_store_not_config() {
-        let dir = std::env::temp_dir().join(format!("hearth-onb-{}", uuid::Uuid::new_v4()));
-        let cfg_path = dir.join("config.toml");
-        let secrets = Arc::new(InMemorySecretStore::new());
-        let state = AppState::in_memory_for_test(secrets.clone(), cfg_path.clone());
-
-        let json = format!(
-            r#"{{"installed":{{"client_id":"{FAKE_ID}","client_secret":"SYNTHETIC-not-a-secret","project_id":"synthetic"}}}}"#
-        );
-        let status = import_gmail_client_json(&state, &json).unwrap();
-        assert!(status.configured);
-        assert_eq!(status.source, GmailOAuthClientSource::Keychain);
-        assert!(secrets
-            .get_secret(hearth_mail_gmail::GMAIL_OAUTH_CLIENT_SECRET_KEY)
-            .unwrap()
-            .unwrap()
-            .contains("SYNTHETIC-not-a-secret"));
-
-        // Saving config never writes the client.
-        let cfg = state.read_config().unwrap();
-        state.update_config(cfg).unwrap();
-        let toml = std::fs::read_to_string(&cfg_path).unwrap();
-        assert!(!toml.contains("synthetictestclient"));
-        assert!(!toml.contains("SYNTHETIC-not-a-secret"));
-
-        assert!(import_gmail_client_json(&state, r#"{"web":{"client_id":"x"}}"#).is_err());
-        let pasted = set_gmail_client_parts(&state, FAKE_ID, None).unwrap();
-        assert!(!pasted.has_client_secret);
-        let cleared = clear_gmail_client(&state).unwrap();
-        assert!(!cleared.configured || cleared.source == GmailOAuthClientSource::Env);
-
-        let _ = std::fs::remove_dir_all(&dir);
+    fn official_client() -> GmailOAuthClient {
+        GmailOAuthClient {
+            client_id: FAKE_ID.to_string(),
+            client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
+        }
     }
 
     fn read_full_http_request_sync(stream: &mut std::net::TcpStream) -> String {
@@ -658,16 +661,7 @@ mod tests {
         let base = spawn_google_mock("jordan.lee@synthetic-mail.example", 4);
         let db = Database::open_in_memory().unwrap();
         let secrets = Arc::new(InMemorySecretStore::new());
-        let gmail = GmailProvider::with_dependencies(
-            GmailConfig {
-                api_base_url: base.clone(),
-                oauth_token_url: format!("{base}/token"),
-                client_id: FAKE_ID.to_string(),
-                ..GmailConfig::default()
-            },
-            secrets.clone(),
-            Arc::new(InMemoryNetworkLogSink::new()),
-        );
+        let gmail = gmail_for(&base, secrets.clone());
 
         let first = finish_gmail_login(
             &gmail,
@@ -808,7 +802,7 @@ mod tests {
             GmailConfig {
                 api_base_url: base.to_string(),
                 oauth_token_url: format!("{base}/token"),
-                client_id: FAKE_ID.to_string(),
+                hearth_oauth_client: Some(official_client()),
                 ..GmailConfig::default()
             },
             secrets,
@@ -906,80 +900,132 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn finish_login_for_kind_hearth_stores_client_kind_and_reports_in_connections_health() {
-        let base = spawn_google_mock("morgan.quinn@synthetic-mail.example", 4);
-        let dir = std::env::temp_dir().join(format!("hearth-onb-kind-{}", uuid::Uuid::new_v4()));
+    async fn migrate_legacy_byo_accounts_preserves_data_and_cleans_up_on_reconnect() {
+        let dir = std::env::temp_dir().join(format!("hearth-onb-mig-{}", uuid::Uuid::new_v4()));
         let secrets = Arc::new(InMemorySecretStore::new());
-        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
-        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
-            GmailConfig {
-                api_base_url: base.clone(),
-                oauth_token_url: format!("{base}/token"),
-                client_id: FAKE_ID.to_string(),
-                hearth_oauth_client: Some(hearth_mail_gmail::GmailOAuthClient {
-                    client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
-                        .to_string(),
-                    client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
-                    project_id: None,
-                }),
-                ..GmailConfig::default()
+        let db = Database::open_in_memory().unwrap();
+        let now = Utc::now();
+
+        let official_acc = Account {
+            id: "acc-official".to_string(),
+            provider: MailProviderKind::Gmail,
+            email: "official@synthetic-mail.example".to_string(),
+            display_name: Some("Official".to_string()),
+            avatar_url: None,
+            sync_cursor: Some("100".to_string()),
+            last_sync_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        };
+        let legacy_acc = Account {
+            id: "acc-legacy".to_string(),
+            provider: MailProviderKind::Gmail,
+            email: "legacy@synthetic-mail.example".to_string(),
+            display_name: Some("Legacy".to_string()),
+            avatar_url: None,
+            sync_cursor: Some("200".to_string()),
+            last_sync_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        };
+        storage::upsert_account(&db, &official_acc).unwrap();
+        storage::upsert_account(&db, &legacy_acc).unwrap();
+
+        save_tokens(
+            secrets.as_ref(),
+            "acc-official",
+            &OAuthTokens {
+                access_token: "off-a".to_string(),
+                refresh_token: Some("off-r".to_string()),
+                token_type: "Bearer".to_string(),
+                scope: Some(hearth_mail_gmail::GMAIL_MODIFY_SCOPE.to_string()),
+                expires_at: Some(now + chrono::Duration::minutes(30)),
+                client_kind: LegacyOAuthClientKind::Hearth,
             },
-            secrets.clone(),
-            Arc::new(InMemoryNetworkLogSink::new()),
-        ));
-
-        let account = finish_gmail_login_for_kind(
-            &state.gmail_provider,
-            &state.db,
+        )
+        .unwrap();
+        save_tokens(
             secrets.as_ref(),
-            "c-hearth-1",
-            "v-hearth-1",
+            "acc-legacy",
+            &OAuthTokens {
+                access_token: "byo-a".to_string(),
+                refresh_token: Some("byo-r".to_string()),
+                token_type: "Bearer".to_string(),
+                scope: Some(hearth_mail_gmail::GMAIL_MODIFY_SCOPE.to_string()),
+                expires_at: Some(now + chrono::Duration::minutes(30)),
+                client_kind: LegacyOAuthClientKind::BringYourOwn,
+            },
+        )
+        .unwrap();
+        secrets
+            .set_secret(LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY, r#"{"client_id":"old"}"#)
+            .unwrap();
+
+        // First migration run flags legacy BYO account, leaves official untouched, keeps client secret while BYO remains.
+        migrate_legacy_byo_oauth_accounts(&db, secrets.as_ref());
+        let off_state = db.get_account_reconnect_state("acc-official").unwrap();
+        assert!(!off_state.is_some_and(|(req, _)| req));
+        let leg_state = db
+            .get_account_reconnect_state("acc-legacy")
+            .unwrap()
+            .unwrap();
+        assert!(leg_state.0);
+        assert_eq!(leg_state.1.as_deref(), Some(LEGACY_BYO_RECONNECT_MESSAGE));
+        assert!(secrets
+            .has_secret(LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY)
+            .unwrap());
+
+        // Second run is idempotent.
+        migrate_legacy_byo_oauth_accounts(&db, secrets.as_ref());
+        assert_eq!(db.list_accounts().unwrap().len(), 2);
+
+        // Wrong-account reconnect is rejected without overwriting credentials or adding a duplicate.
+        let wrong_base = spawn_google_mock("someone.else@synthetic-mail.example", 2);
+        let wrong_gmail = gmail_for(&wrong_base, secrets.clone());
+        let err = finish_gmail_login_with_retry_and_expected(
+            &wrong_gmail,
+            &db,
+            secrets.as_ref(),
+            "cw",
+            "vw",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::Hearth,
+            Some("legacy@synthetic-mail.example"),
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains(DIFFERENT_ACCOUNT_ERROR_MESSAGE), "{err}");
+        assert_eq!(db.list_accounts().unwrap().len(), 2);
+        assert!(load_tokens(secrets.as_ref(), "acc-legacy")
+            .unwrap()
+            .is_legacy_byo());
+
+        // Matching reconnect upgrades tokens to official, preserves account id, clears reconnect flag,
+        // and removes obsolete legacy hearth.gmail.oauth_client secret.
+        let ok_base = spawn_google_mock("legacy@synthetic-mail.example", 2);
+        let ok_gmail = gmail_for(&ok_base, secrets.clone());
+        let reconnected = finish_gmail_login_with_retry_and_expected(
+            &ok_gmail,
+            &db,
+            secrets.as_ref(),
+            "cok",
+            "vok",
+            "http://127.0.0.1/cb",
+            Some("legacy@synthetic-mail.example"),
+            &FAST_RETRY,
         )
         .await
         .unwrap();
-        assert_eq!(account.email, "morgan.quinn@synthetic-mail.example");
-
-        let stored = load_tokens(secrets.as_ref(), &account.id).unwrap();
-        assert_eq!(stored.client_kind, GmailOAuthClientKind::Hearth);
-
-        let health = crate::connections_health::build_connections_health(&state, Utc::now())
-            .expect("connections health");
-        assert!(health.gmail_client.hearth_oauth_available);
-        assert_eq!(health.accounts.len(), 1);
-        assert_eq!(
-            health.accounts[0].oauth_client_kind,
-            Some(GmailOAuthClientKind::Hearth)
-        );
-
-        // Reconnecting the same address with BYO replaces tokens and updates client_kind cleanly.
-        let reconnected = finish_gmail_login_for_kind(
-            &state.gmail_provider,
-            &state.db,
-            secrets.as_ref(),
-            "c-byo-2",
-            "v-byo-2",
-            "http://127.0.0.1/cb",
-            GmailOAuthClientKind::BringYourOwn,
-        )
-        .await
-        .unwrap();
-        assert_eq!(reconnected.id, account.id);
-        assert_eq!(state.db.list_accounts().unwrap().len(), 1);
-        assert_eq!(
-            load_tokens(secrets.as_ref(), &account.id)
-                .unwrap()
-                .client_kind,
-            GmailOAuthClientKind::BringYourOwn
-        );
-        let updated_health =
-            crate::connections_health::build_connections_health(&state, Utc::now())
-                .expect("connections health");
-        assert_eq!(
-            updated_health.accounts[0].oauth_client_kind,
-            Some(GmailOAuthClientKind::BringYourOwn)
-        );
+        assert_eq!(reconnected.id, "acc-legacy");
+        assert!(load_tokens(secrets.as_ref(), "acc-legacy")
+            .unwrap()
+            .is_official());
+        let cleared = db.get_account_reconnect_state("acc-legacy").unwrap();
+        assert!(!cleared.is_some_and(|(req, _)| req));
+        assert!(!secrets
+            .has_secret(LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY)
+            .unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1031,14 +1077,13 @@ mod tests {
         let secrets = Arc::new(InMemorySecretStore::new());
         let gmail = gmail_for(&base, secrets.clone());
 
-        let err = finish_gmail_login_for_kind_with_retry(
+        let err = finish_gmail_login_with_retry(
             &gmail,
             &db,
             secrets.as_ref(),
             "c1",
             "v1",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::BringYourOwn,
             &FAST_RETRY,
         )
         .await
@@ -1063,14 +1108,13 @@ mod tests {
         let secrets = Arc::new(InMemorySecretStore::new());
         let gmail = gmail_for(&base, secrets.clone());
 
-        let first = finish_gmail_login_for_kind_with_retry(
+        let first = finish_gmail_login_with_retry(
             &gmail,
             &db,
             secrets.as_ref(),
             "c1",
             "v1",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::BringYourOwn,
             &FAST_RETRY,
         )
         .await
@@ -1087,7 +1131,7 @@ mod tests {
                 hearth_mail_gmail::GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE
             )),
             expires_at: Some(Utc::now() + chrono::Duration::minutes(30)),
-            client_kind: GmailOAuthClientKind::BringYourOwn,
+            client_kind: LegacyOAuthClientKind::Hearth,
         };
         save_tokens_at_key(
             secrets.as_ref(),
@@ -1097,14 +1141,13 @@ mod tests {
         .unwrap();
 
         // Same-email reconnect returns gmail.modify ONLY -> isolated People token MUST be kept.
-        let second = finish_gmail_login_for_kind_with_retry(
+        let second = finish_gmail_login_with_retry(
             &gmail,
             &db,
             secrets.as_ref(),
             "c2",
             "v2",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::BringYourOwn,
             &FAST_RETRY,
         )
         .await
@@ -1131,14 +1174,13 @@ mod tests {
         let secrets = Arc::new(InMemorySecretStore::new());
         let gmail_full = gmail_for(&base_full, secrets.clone());
 
-        let first = finish_gmail_login_for_kind_with_retry(
+        let first = finish_gmail_login_with_retry(
             &gmail_full,
             &db,
             secrets.as_ref(),
             "c1",
             "v1",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::BringYourOwn,
             &FAST_RETRY,
         )
         .await
@@ -1154,14 +1196,13 @@ mod tests {
             2,
         );
         let gmail_mail_only = gmail_for(&base_mail_only, secrets.clone());
-        let second = finish_gmail_login_for_kind_with_retry(
+        let second = finish_gmail_login_with_retry(
             &gmail_mail_only,
             &db,
             secrets.as_ref(),
             "c2",
             "v2",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::BringYourOwn,
             &FAST_RETRY,
         )
         .await
@@ -1182,26 +1223,24 @@ mod tests {
             4,
         );
         let gmail_none = gmail_for(&base_no_contacts, secrets.clone());
-        let third = finish_gmail_login_for_kind_with_retry(
+        let third = finish_gmail_login_with_retry(
             &gmail_none,
             &db,
             secrets.as_ref(),
             "c3",
             "v3",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::BringYourOwn,
             &FAST_RETRY,
         )
         .await
         .unwrap();
-        let fourth = finish_gmail_login_for_kind_with_retry(
+        let fourth = finish_gmail_login_with_retry(
             &gmail_none,
             &db,
             secrets.as_ref(),
             "c4",
             "v4",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::BringYourOwn,
             &FAST_RETRY,
         )
         .await

@@ -15,14 +15,15 @@ use tokio::net::TcpListener;
 use url::Url;
 
 use hearth_mail_gmail::{
-    base64_decode_lenient, base64url_encode_no_pad, compute_pkce_challenge_s256,
-    embedded_hearth_oauth_client, parse_client_secret_json, people_token_secret_key,
-    save_oauth_client, token_has_any_people_scope, token_has_scope, token_secret_key, GmailConfig,
-    GmailFetchFormat, GmailOAuthClient, GmailOAuthClientKind, GmailOAuthClientSource,
-    GmailProvider, OAuthTokens, QuotaClock, QuotaConfig, QuotaPriority, VirtualQuotaClock,
-    DEFAULT_GMAIL_SCOPES, DIFFERENT_ACCOUNT_ERROR_MESSAGE, GMAIL_MODIFY_SCOPE,
+    base64_decode_lenient, base64url_encode_no_pad, calendar_token_secret_key,
+    compute_pkce_challenge_s256, embedded_hearth_oauth_client, people_token_secret_key,
+    token_has_any_people_scope, token_has_calendar_scopes, token_has_scope, token_secret_key,
+    GmailConfig, GmailFetchFormat, GmailOAuthClient, GmailProvider, LegacyOAuthClientKind,
+    OAuthTokens, QuotaClock, QuotaConfig, QuotaPriority, VirtualQuotaClock,
+    APPROVED_GOOGLE_OAUTH_SCOPES, DIFFERENT_ACCOUNT_ERROR_MESSAGE, GMAIL_MODIFY_SCOPE,
+    GOOGLE_CALENDAR_EVENTS_SCOPE, GOOGLE_CALENDAR_LIST_READONLY_SCOPE, GOOGLE_CALENDAR_SCOPES,
     GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE, HEARTH_GMAIL_SCOPES,
-    SENT_BACKFILL_DAYS, SENT_BACKFILL_MAX_THREADS,
+    LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY, SENT_BACKFILL_DAYS, SENT_BACKFILL_MAX_THREADS,
 };
 
 #[derive(Debug, Clone)]
@@ -266,7 +267,7 @@ fn store_valid_tokens(secrets: &dyn SecretStore, account_id: &str, access_token:
         token_type: "Bearer".to_string(),
         scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
         expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
-        client_kind: GmailOAuthClientKind::default(),
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     secrets
         .set_secret(
@@ -353,7 +354,10 @@ async fn oauth_loopback_pkce_exchange_storage_and_refresh() {
         api_base_url: server.base_url.clone(),
         oauth_auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
         oauth_token_url: format!("{}/token", server.base_url),
-        client_id: "synthetic-client-id".to_string(),
+        hearth_oauth_client: Some(GmailOAuthClient {
+            client_id: "synthetic-client-id".to_string(),
+            client_secret: None,
+        }),
         ..Default::default()
     };
     let provider = GmailProvider::from_database(config, secrets.clone(), db.clone());
@@ -438,7 +442,10 @@ async fn oauth_loopback_pkce_exchange_storage_and_refresh() {
 async fn oauth_loopback_rejects_state_mismatch() {
     let secrets = Arc::new(InMemorySecretStore::new());
     let config = GmailConfig {
-        client_id: "synthetic-client-id".to_string(),
+        hearth_oauth_client: Some(GmailOAuthClient {
+            client_id: "synthetic-client-id".to_string(),
+            client_secret: None,
+        }),
         ..Default::default()
     };
     let provider = GmailProvider::with_dependencies(
@@ -1028,7 +1035,7 @@ async fn expired_token_automatically_refreshes_before_gmail_call() {
         token_type: "Bearer".to_string(),
         scope: None,
         expires_at: Some(Utc::now() - ChronoDuration::minutes(5)),
-        client_kind: GmailOAuthClientKind::default(),
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     secrets
         .set_secret(
@@ -1040,7 +1047,10 @@ async fn expired_token_automatically_refreshes_before_gmail_call() {
     let config = GmailConfig {
         api_base_url: server.base_url.clone(),
         oauth_token_url: format!("{}/token", server.base_url),
-        client_id: "synthetic-client-id".to_string(),
+        hearth_oauth_client: Some(GmailOAuthClient {
+            client_id: "synthetic-client-id".to_string(),
+            client_secret: None,
+        }),
         ..Default::default()
     };
     let provider = GmailProvider::from_database(config, secrets.clone(), db.clone());
@@ -1148,7 +1158,7 @@ async fn default_provider_identity_empty_mailbox_profile_cursor_and_trash_archiv
 }
 
 #[tokio::test]
-async fn keychain_imported_client_overrides_env_client_and_fetches_profile_email() {
+async fn official_client_ignores_legacy_keychain_client_and_fetches_profile_email() {
     let server = MockHttpServer::start(|req| {
         if req.method == "POST" && req.target == "/token" {
             let params: HashMap<String, String> =
@@ -1157,11 +1167,11 @@ async fn keychain_imported_client_overrides_env_client_and_fetches_profile_email
                     .collect();
             assert_eq!(
                 params.get("client_id").map(String::as_str),
-                Some("222222222222-keychainclient.apps.googleusercontent.com")
+                Some("222222222222-officialclient.apps.googleusercontent.com")
             );
             assert_eq!(
                 params.get("client_secret").map(String::as_str),
-                Some("SYNTHETIC-keychain-secret")
+                Some("SYNTHETIC-official-secret")
             );
             (
                 200,
@@ -1169,7 +1179,8 @@ async fn keychain_imported_client_overrides_env_client_and_fetches_profile_email
                     "access_token": "synthetic-access-token-kc",
                     "refresh_token": "synthetic-refresh-token-kc",
                     "expires_in": 3600,
-                    "token_type": "Bearer"
+                    "token_type": "Bearer",
+                    "scope": GMAIL_MODIFY_SCOPE
                 })
                 .to_string(),
             )
@@ -1187,30 +1198,30 @@ async fn keychain_imported_client_overrides_env_client_and_fetches_profile_email
 
     let db = Database::open_in_memory().unwrap();
     let secrets = Arc::new(InMemorySecretStore::new());
+    // A leftover legacy BYO OAuth client in Keychain must be ignored.
+    secrets
+        .set_secret(
+            LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY,
+            r#"{"client_id":"111111111111-legacybyo.apps.googleusercontent.com","client_secret":"SYNTHETIC-legacy-secret"}"#,
+        )
+        .unwrap();
+
     let config = GmailConfig {
         api_base_url: server.base_url.clone(),
         oauth_token_url: format!("{}/token", server.base_url),
-        // Legacy env fallback: must lose to the Keychain-imported client.
-        client_id: "111111111111-envclient.apps.googleusercontent.com".to_string(),
+        hearth_oauth_client: Some(GmailOAuthClient {
+            client_id: "222222222222-officialclient.apps.googleusercontent.com".to_string(),
+            client_secret: Some("SYNTHETIC-official-secret".to_string()),
+        }),
         ..Default::default()
     };
     let provider = GmailProvider::from_database(config, secrets.clone(), db.clone());
-    assert_eq!(provider.effective_oauth_client().1, GmailOAuthClientSource::Env);
-
-    let imported = parse_client_secret_json(
-        r#"{"installed":{"client_id":"222222222222-keychainclient.apps.googleusercontent.com","client_secret":"SYNTHETIC-keychain-secret","project_id":"synthetic-project"}}"#,
-    )
-    .unwrap();
-    save_oauth_client(secrets.as_ref(), &imported).unwrap();
-    assert_eq!(
-        provider.effective_oauth_client().1,
-        GmailOAuthClientSource::Keychain
-    );
+    assert!(provider.oauth_client_status().hearth_oauth_available);
 
     let session = provider.start_oauth_flow().await.unwrap();
     assert!(session
         .authorize_url
-        .contains("client_id=222222222222-keychainclient.apps.googleusercontent.com"));
+        .contains("client_id=222222222222-officialclient.apps.googleusercontent.com"));
 
     provider
         .exchange_code("acc-kc", "code-1", &session.code_verifier, &session.loopback_redirect_uri)
@@ -1237,14 +1248,18 @@ async fn keychain_imported_client_overrides_env_client_and_fetches_profile_email
 }
 
 #[tokio::test]
-async fn start_oauth_flow_without_any_client_explains_how_to_import() {
+async fn start_oauth_flow_without_official_client_explains_unavailable() {
     let provider = GmailProvider::with_dependencies(
-        GmailConfig::default(),
+        GmailConfig {
+            hearth_oauth_client: None,
+            ..GmailConfig::default()
+        },
         Arc::new(InMemorySecretStore::new()),
         Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
     );
     let err = provider.start_oauth_flow().await.err().unwrap().to_string();
-    assert!(err.contains("Accounts & Connections"));
+    assert!(err.contains("not available"), "{err}");
+    assert!(err.contains("app password"), "{err}");
 }
 
 
@@ -1260,7 +1275,10 @@ async fn gmail_oauth_does_not_follow_token_endpoint_redirects() {
     let provider = GmailProvider::from_database(
         GmailConfig {
             oauth_token_url: format!("{}/token", primary.base_url),
-            client_id: "synthetic-client-id".to_string(),
+            hearth_oauth_client: Some(GmailOAuthClient {
+                client_id: "synthetic-client-id".to_string(),
+                client_secret: None,
+            }),
             ..GmailConfig::default()
         },
         Arc::new(InMemorySecretStore::new()),
@@ -1638,7 +1656,7 @@ async fn oauth_revoke_prefers_refresh_token_falls_back_to_access_token_and_logs_
         token_type: "Bearer".to_string(),
         scope: None,
         expires_at: None,
-        client_kind: GmailOAuthClientKind::default(),
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-access", &access_only).unwrap();
     assert!(provider.revoke_tokens("acc-access").await.unwrap());
@@ -1653,7 +1671,7 @@ async fn oauth_revoke_prefers_refresh_token_falls_back_to_access_token_and_logs_
         token_type: "Bearer".to_string(),
         scope: None,
         expires_at: None,
-        client_kind: GmailOAuthClientKind::default(),
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-bad", &bad).unwrap();
     let err = provider.revoke_tokens("acc-bad").await.unwrap_err();
@@ -1990,7 +2008,7 @@ async fn hearth_oauth_pkce_loopback_flow_minimal_scope_state_and_error_detail() 
     );
     assert!(!unavailable.oauth_client_status().hearth_oauth_available);
     let unavail_err = unavailable
-        .start_oauth_flow_for_kind(GmailOAuthClientKind::Hearth)
+        .start_oauth_flow()
         .await
         .err()
         .expect("missing Hearth client must fail");
@@ -2016,7 +2034,6 @@ async fn hearth_oauth_pkce_loopback_flow_minimal_scope_state_and_error_detail() 
     let hearth_client = GmailOAuthClient {
         client_id: "111111111111-synthetichearth.apps.googleusercontent.com".to_string(),
         client_secret: Some("SYNTHETIC-hearth-client-secret".to_string()),
-        project_id: None,
     };
     let provider = GmailProvider::with_dependencies(
         GmailConfig {
@@ -2030,13 +2047,9 @@ async fn hearth_oauth_pkce_loopback_flow_minimal_scope_state_and_error_detail() 
         Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
     );
     assert!(provider.oauth_client_status().hearth_oauth_available);
-    assert!(!provider.oauth_client_status().configured);
 
     // 1. State mismatch is rejected.
-    let bad_state_session = provider
-        .start_oauth_flow_for_kind(GmailOAuthClientKind::Hearth)
-        .await
-        .unwrap();
+    let bad_state_session = provider.start_oauth_flow().await.unwrap();
     let bad_redirect = bad_state_session.loopback_redirect_uri.clone();
     let bad_wait = tokio::spawn(async move {
         bad_state_session
@@ -2053,10 +2066,7 @@ async fn hearth_oauth_pkce_loopback_flow_minimal_scope_state_and_error_detail() 
     assert!(mismatch_err.to_string().contains("state mismatch"));
 
     // 2. Callback error + error_description propagates cleanly.
-    let err_session = provider
-        .start_oauth_flow_for_kind(GmailOAuthClientKind::Hearth)
-        .await
-        .unwrap();
+    let err_session = provider.start_oauth_flow().await.unwrap();
     let err_redirect = err_session.loopback_redirect_uri.clone();
     let err_wait = tokio::spawn(async move {
         err_session.wait_for_callback(Duration::from_secs(5)).await
@@ -2080,10 +2090,7 @@ async fn hearth_oauth_pkce_loopback_flow_minimal_scope_state_and_error_detail() 
 
     // 3. Successful Hearth PKCE flow requests exact 3 scopes (gmail.modify + read-only contacts)
     // and stores client_kind == Hearth.
-    let session = provider
-        .start_oauth_flow_for_kind(GmailOAuthClientKind::Hearth)
-        .await
-        .unwrap();
+    let session = provider.start_oauth_flow().await.unwrap();
     let auth_url = Url::parse(&session.authorize_url).unwrap();
     let query: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
     assert_eq!(
@@ -2133,20 +2140,14 @@ async fn hearth_oauth_pkce_loopback_flow_minimal_scope_state_and_error_detail() 
 
     let cb = wait_task.await.unwrap().unwrap();
     let tokens = provider
-        .exchange_code_for_kind(
-            "acc-hearth-1",
-            &cb.code,
-            &code_verifier,
-            &cb.redirect_uri,
-            GmailOAuthClientKind::Hearth,
-        )
+        .exchange_code("acc-hearth-1", &cb.code, &code_verifier, &cb.redirect_uri)
         .await
         .unwrap();
-    assert_eq!(tokens.client_kind, GmailOAuthClientKind::Hearth);
+    assert_eq!(tokens.client_kind, LegacyOAuthClientKind::Hearth);
     assert_eq!(tokens.access_token, "synthetic-hearth-access");
 
     let persisted = hearth_mail_gmail::oauth::load_tokens(secrets.as_ref(), "acc-hearth-1").unwrap();
-    assert_eq!(persisted.client_kind, GmailOAuthClientKind::Hearth);
+    assert_eq!(persisted.client_kind, LegacyOAuthClientKind::Hearth);
     assert_eq!(persisted.refresh_token.as_deref(), Some("synthetic-hearth-refresh"));
 
     let reqs = server.requests();
@@ -2159,7 +2160,7 @@ async fn hearth_oauth_pkce_loopback_flow_minimal_scope_state_and_error_detail() 
 }
 
 #[tokio::test]
-async fn per_account_refresh_uses_each_accounts_own_oauth_client_including_legacy_tokens() {
+async fn refresh_uses_official_client_and_refuses_legacy_byo_without_network_call() {
     let server = MockHttpServer::start(|req| {
         if req.method == "POST" && req.target == "/token" {
             let params: HashMap<String, String> =
@@ -2170,47 +2171,28 @@ async fn per_account_refresh_uses_each_accounts_own_oauth_client_including_legac
                 params.get("grant_type").map(String::as_str),
                 Some("refresh_token")
             );
-            match params.get("refresh_token").map(String::as_str) {
-                Some("synthetic-refresh-hearth") => {
-                    assert_eq!(
-                        params.get("client_id").map(String::as_str),
-                        Some("111111111111-synthetichearth.apps.googleusercontent.com")
-                    );
-                    assert_eq!(
-                        params.get("client_secret").map(String::as_str),
-                        Some("SYNTHETIC-hearth-secret")
-                    );
-                    (
-                        200,
-                        json!({
-                            "access_token": "synthetic-new-hearth-access",
-                            "expires_in": 3600,
-                            "token_type": "Bearer"
-                        })
-                        .to_string(),
-                    )
-                }
-                Some("synthetic-refresh-byo") => {
-                    assert_eq!(
-                        params.get("client_id").map(String::as_str),
-                        Some("222222222222-syntheticbyo.apps.googleusercontent.com")
-                    );
-                    assert_eq!(
-                        params.get("client_secret").map(String::as_str),
-                        Some("SYNTHETIC-byo-secret")
-                    );
-                    (
-                        200,
-                        json!({
-                            "access_token": "synthetic-new-byo-access",
-                            "expires_in": 3600,
-                            "token_type": "Bearer"
-                        })
-                        .to_string(),
-                    )
-                }
-                _ => (400, json!({ "error": "invalid_grant" }).to_string()),
-            }
+            assert_eq!(
+                params.get("refresh_token").map(String::as_str),
+                Some("synthetic-refresh-hearth"),
+                "legacy BYO refresh token must never be sent to the token endpoint"
+            );
+            assert_eq!(
+                params.get("client_id").map(String::as_str),
+                Some("111111111111-synthetichearth.apps.googleusercontent.com")
+            );
+            assert_eq!(
+                params.get("client_secret").map(String::as_str),
+                Some("SYNTHETIC-hearth-secret")
+            );
+            (
+                200,
+                json!({
+                    "access_token": "synthetic-new-hearth-access",
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                })
+                .to_string(),
+            )
         } else {
             (404, json!({ "error": "not_found" }).to_string())
         }
@@ -2219,7 +2201,7 @@ async fn per_account_refresh_uses_each_accounts_own_oauth_client_including_legac
 
     let secrets = Arc::new(InMemorySecretStore::new());
 
-    // Account 1: Hearth OAuth account.
+    // Account 1: Official Hearth OAuth account.
     hearth_mail_gmail::oauth::save_tokens(
         secrets.as_ref(),
         "acc-hearth",
@@ -2229,7 +2211,7 @@ async fn per_account_refresh_uses_each_accounts_own_oauth_client_including_legac
             token_type: "Bearer".to_string(),
             scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
             expires_at: Some(Utc::now() - ChronoDuration::minutes(10)),
-            client_kind: GmailOAuthClientKind::Hearth,
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();
@@ -2247,17 +2229,6 @@ async fn per_account_refresh_uses_each_accounts_own_oauth_client_including_legac
         .set_secret(&token_secret_key("acc-byo-legacy"), &legacy_json)
         .unwrap();
 
-    // Save BYO client in Keychain, and configure embedded Hearth client in GmailConfig.
-    save_oauth_client(
-        secrets.as_ref(),
-        &GmailOAuthClient {
-            client_id: "222222222222-syntheticbyo.apps.googleusercontent.com".to_string(),
-            client_secret: Some("SYNTHETIC-byo-secret".to_string()),
-            project_id: Some("synthetic-byo-proj".to_string()),
-        },
-    )
-    .unwrap();
-
     let provider = GmailProvider::with_dependencies(
         GmailConfig {
             api_base_url: server.base_url.clone(),
@@ -2265,7 +2236,6 @@ async fn per_account_refresh_uses_each_accounts_own_oauth_client_including_legac
             hearth_oauth_client: Some(GmailOAuthClient {
                 client_id: "111111111111-synthetichearth.apps.googleusercontent.com".to_string(),
                 client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
-                project_id: None,
             }),
             ..Default::default()
         },
@@ -2275,29 +2245,26 @@ async fn per_account_refresh_uses_each_accounts_own_oauth_client_including_legac
 
     let refreshed_hearth = provider.refresh_access_token("acc-hearth").await.unwrap();
     assert_eq!(refreshed_hearth.access_token, "synthetic-new-hearth-access");
-    assert_eq!(refreshed_hearth.client_kind, GmailOAuthClientKind::Hearth);
+    assert_eq!(refreshed_hearth.client_kind, LegacyOAuthClientKind::Hearth);
 
-    let refreshed_byo = provider.refresh_access_token("acc-byo-legacy").await.unwrap();
-    assert_eq!(refreshed_byo.access_token, "synthetic-new-byo-access");
-    assert_eq!(
-        refreshed_byo.client_kind,
-        GmailOAuthClientKind::BringYourOwn
+    // Legacy BYO account is refused with AuthDeadToken and zero outbound requests.
+    let byo_err = provider
+        .refresh_access_token("acc-byo-legacy")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(byo_err, HearthError::AuthDeadToken { .. }),
+        "expected AuthDeadToken for legacy BYO token, got {byo_err:?}"
     );
+    assert_eq!(server.requests().len(), 1);
 
-    // Persisted tokens preserve each account's client_kind.
-    assert_eq!(
-        hearth_mail_gmail::oauth::load_tokens(secrets.as_ref(), "acc-hearth")
-            .unwrap()
-            .client_kind,
-        GmailOAuthClientKind::Hearth
-    );
+    // Persisted legacy token remains untouched on disk until reconnect.
     assert_eq!(
         hearth_mail_gmail::oauth::load_tokens(secrets.as_ref(), "acc-byo-legacy")
             .unwrap()
             .client_kind,
-        GmailOAuthClientKind::BringYourOwn
+        LegacyOAuthClientKind::BringYourOwn
     );
-    assert_eq!(server.requests().len(), 2);
 }
 
 
@@ -3395,11 +3362,9 @@ async fn dead_token_errors_all_map_to_auth_dead_token_and_login_hint_preserves_p
         GmailConfig {
             api_base_url: server.base_url.clone(),
             oauth_token_url: format!("{}/token", server.base_url),
-            client_id: "111111111111-syntheticclient.apps.googleusercontent.com".to_string(),
             hearth_oauth_client: Some(GmailOAuthClient {
                 client_id: "222222222222-synthetichearth.apps.googleusercontent.com".to_string(),
                 client_secret: None,
-                project_id: None,
             }),
             ..Default::default()
         },
@@ -3423,7 +3388,7 @@ async fn dead_token_errors_all_map_to_auth_dead_token_and_login_hint_preserves_p
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: Some(Utc::now() - ChronoDuration::minutes(10)),
-            client_kind: GmailOAuthClientKind::BringYourOwn,
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();
@@ -3440,7 +3405,7 @@ async fn dead_token_errors_all_map_to_auth_dead_token_and_login_hint_preserves_p
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: Some(Utc::now() - ChronoDuration::minutes(10)),
-            client_kind: GmailOAuthClientKind::BringYourOwn,
+            client_kind: LegacyOAuthClientKind::Hearth,
         },
     )
     .unwrap();
@@ -3472,10 +3437,7 @@ async fn dead_token_errors_all_map_to_auth_dead_token_and_login_hint_preserves_p
 
     // 8. Reconnect OAuth helper passes `login_hint` while preserving PKCE S256 & minimal scope.
     let session = provider
-        .start_oauth_flow_for_kind_with_hint(
-            GmailOAuthClientKind::Hearth,
-            Some("alex@example.com"),
-        )
+        .start_oauth_flow_with_hint(Some("alex@example.com"))
         .await
         .unwrap();
     let auth_url = Url::parse(&session.authorize_url).unwrap();
@@ -3622,15 +3584,13 @@ async fn writeback_ops_bulk_archive_idempotent_repair_helpers_and_invalid_id_rej
 }
 
 #[tokio::test]
-async fn byo_and_hearth_signin_urls_request_expected_contacts_scopes() {
+async fn official_signin_url_requests_expected_three_scopes_only() {
     let secrets = Arc::new(InMemorySecretStore::new());
     let provider = GmailProvider::with_dependencies(
         GmailConfig {
-            client_id: "222222222222-syntheticbyo.apps.googleusercontent.com".to_string(),
             hearth_oauth_client: Some(GmailOAuthClient {
                 client_id: "111111111111-synthetichearth.apps.googleusercontent.com".to_string(),
                 client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
-                project_id: None,
             }),
             ..Default::default()
         },
@@ -3638,13 +3598,15 @@ async fn byo_and_hearth_signin_urls_request_expected_contacts_scopes() {
         Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
     );
 
-    // Built-in client requests EXACTLY 3 scopes.
-    let hearth_session = provider
-        .start_oauth_flow_for_kind(GmailOAuthClientKind::Hearth)
-        .await
-        .unwrap();
+    // Official client requests EXACTLY 3 scopes (Calendar is excluded from Gmail sign-in).
+    let hearth_session = provider.start_oauth_flow().await.unwrap();
     let hearth_url = Url::parse(&hearth_session.authorize_url).unwrap();
     let hearth_query: HashMap<String, String> = hearth_url.query_pairs().into_owned().collect();
+    assert_eq!(
+        hearth_query.get("include_granted_scopes"),
+        None,
+        "desktop OAuth must not send include_granted_scopes"
+    );
     let hearth_scopes: Vec<&str> = hearth_query
         .get("scope")
         .unwrap()
@@ -3659,28 +3621,10 @@ async fn byo_and_hearth_signin_urls_request_expected_contacts_scopes() {
         ]
     );
     assert_eq!(hearth_scopes.len(), 3);
-
-    // BYO client keeps its existing defaults (gmail.modify, gmail.send) plus both contacts scopes.
-    let byo_session = provider
-        .start_oauth_flow_for_kind(GmailOAuthClientKind::BringYourOwn)
-        .await
-        .unwrap();
-    let byo_url = Url::parse(&byo_session.authorize_url).unwrap();
-    let byo_query: HashMap<String, String> = byo_url.query_pairs().into_owned().collect();
-    let byo_scopes: Vec<&str> = byo_query.get("scope").unwrap().split_whitespace().collect();
-    assert_eq!(
-        byo_query.get("scope").unwrap(),
-        &DEFAULT_GMAIL_SCOPES.join(" ")
-    );
-    assert_eq!(
-        byo_scopes,
-        vec![
-            GMAIL_MODIFY_SCOPE,
-            "https://www.googleapis.com/auth/gmail.send",
-            GOOGLE_PEOPLE_CONTACTS_SCOPE,
-            GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
-        ]
-    );
+    assert!(!hearth_scopes.contains(&"https://www.googleapis.com/auth/gmail.send"));
+    assert!(!hearth_scopes.contains(&"https://mail.google.com/"));
+    assert!(!hearth_scopes.contains(&GOOGLE_CALENDAR_LIST_READONLY_SCOPE));
+    assert!(!hearth_scopes.contains(&GOOGLE_CALENDAR_EVENTS_SCOPE));
 }
 
 #[tokio::test]
@@ -3712,7 +3656,6 @@ async fn initial_signin_without_gmail_modify_scope_fails_and_stores_nothing() {
             hearth_oauth_client: Some(GmailOAuthClient {
                 client_id: "111111111111-synthetichearth.apps.googleusercontent.com".to_string(),
                 client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
-                project_id: None,
             }),
             ..Default::default()
         },
@@ -3721,12 +3664,11 @@ async fn initial_signin_without_gmail_modify_scope_fails_and_stores_nothing() {
     );
 
     let err = provider
-        .exchange_code_for_kind(
+        .exchange_code(
             "acc-no-mail",
             "synthetic-code",
             "synthetic-verifier",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::Hearth,
         )
         .await
         .unwrap_err();
@@ -3740,52 +3682,42 @@ async fn initial_signin_without_gmail_modify_scope_fails_and_stores_nothing() {
 }
 
 #[tokio::test]
-async fn incremental_people_oauth_supports_hearth_and_byo_clients_and_tags_client_kind() {
+async fn standalone_people_oauth_uses_official_client_without_include_granted_scopes() {
     const HEARTH_ID: &str = "111111111111-synthetichearth.apps.googleusercontent.com";
-    const BYO_ID: &str = "222222222222-syntheticbyo.apps.googleusercontent.com";
 
     let server = MockHttpServer::start(|req| {
         if req.method == "POST" && req.target == "/token" {
             let params: HashMap<String, String> = url::form_urlencoded::parse(req.body.as_bytes())
                 .into_owned()
                 .collect();
+            assert_eq!(params.get("client_id").map(String::as_str), Some(HEARTH_ID));
+            assert_eq!(
+                params.get("client_secret").map(String::as_str),
+                Some("SYNTHETIC-hearth-secret")
+            );
             match params.get("code").map(String::as_str) {
-                Some("hearth-inc-code") => {
-                    assert_eq!(params.get("client_id").map(String::as_str), Some(HEARTH_ID));
-                    assert_eq!(
-                        params.get("client_secret").map(String::as_str),
-                        Some("SYNTHETIC-hearth-secret")
-                    );
-                    (
-                        200,
-                        json!({
-                            "access_token": "synthetic-hearth-people-access",
-                            "refresh_token": "synthetic-hearth-people-refresh",
-                            "expires_in": 3600,
-                            "token_type": "Bearer",
-                            "scope": format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
-                        })
-                        .to_string(),
-                    )
-                }
-                Some("byo-inc-code") => {
-                    assert_eq!(params.get("client_id").map(String::as_str), Some(BYO_ID));
-                    assert_eq!(
-                        params.get("client_secret").map(String::as_str),
-                        Some("SYNTHETIC-byo-secret")
-                    );
-                    (
-                        200,
-                        json!({
-                            "access_token": "synthetic-byo-people-access",
-                            "refresh_token": "synthetic-byo-people-refresh",
-                            "expires_in": 3600,
-                            "token_type": "Bearer",
-                            "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
-                        })
-                        .to_string(),
-                    )
-                }
+                Some("hearth-with-gmail-code") => (
+                    200,
+                    json!({
+                        "access_token": "synthetic-hearth-people-access",
+                        "refresh_token": "synthetic-hearth-people-refresh",
+                        "expires_in": 3600,
+                        "token_type": "Bearer",
+                        "scope": format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                    })
+                    .to_string(),
+                ),
+                Some("hearth-people-only-code") => (
+                    200,
+                    json!({
+                        "access_token": "synthetic-people-only-access",
+                        "refresh_token": "synthetic-people-only-refresh",
+                        "expires_in": 3600,
+                        "token_type": "Bearer",
+                        "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                    })
+                    .to_string(),
+                ),
                 _ => (400, json!({ "error": "invalid_grant" }).to_string()),
             }
         } else if req.method == "GET" && req.target == "/gmail/v1/users/me/profile" {
@@ -3797,7 +3729,7 @@ async fn incremental_people_oauth_supports_hearth_and_byo_clients_and_tags_clien
             (
                 200,
                 json!({
-                    "emailAddresses": [{ "value": "alex.byo@example.com" }]
+                    "emailAddresses": [{ "value": "alex.only@example.com" }]
                 })
                 .to_string(),
             )
@@ -3835,12 +3767,9 @@ async fn incremental_people_oauth_supports_hearth_and_byo_clients_and_tags_clien
             api_base_url: server.base_url.clone(),
             people_api_base_url: server.base_url.clone(),
             oauth_token_url: format!("{}/token", server.base_url),
-            client_id: BYO_ID.to_string(),
-            client_secret: Some("SYNTHETIC-byo-secret".to_string()),
             hearth_oauth_client: Some(GmailOAuthClient {
                 client_id: HEARTH_ID.to_string(),
                 client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
-                project_id: None,
             }),
             ..Default::default()
         },
@@ -3848,12 +3777,9 @@ async fn incremental_people_oauth_supports_hearth_and_byo_clients_and_tags_clien
         Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
     );
 
-    // 1. Hearth incremental consent URL and code exchange (case-insensitive email match).
+    // 1. Standalone People consent URL omits `include_granted_scopes` and preserves main mail token.
     let hearth_session = provider
-        .start_people_incremental_oauth_for_kind(
-            GmailOAuthClientKind::Hearth,
-            Some("alex.hearth@example.com"),
-        )
+        .start_people_oauth(Some("alex.hearth@example.com"))
         .await
         .unwrap();
     let hearth_url = Url::parse(&hearth_session.authorize_url).unwrap();
@@ -3863,8 +3789,9 @@ async fn incremental_people_oauth_supports_hearth_and_byo_clients_and_tags_clien
         Some(HEARTH_ID)
     );
     assert_eq!(
-        hearth_q.get("include_granted_scopes").map(String::as_str),
-        Some("true")
+        hearth_q.get("include_granted_scopes"),
+        None,
+        "desktop OAuth must not send include_granted_scopes"
     );
     assert_eq!(hearth_q.get("prompt").map(String::as_str), Some("consent"));
     assert_eq!(
@@ -3880,39 +3807,38 @@ async fn incremental_people_oauth_supports_hearth_and_byo_clients_and_tags_clien
         .unwrap()
         .contains(GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE));
 
-    // Seed original main mail token to prove incremental consent does not modify it.
+    // Seed original main mail token to prove standalone People consent does not modify it.
     let main_mail_tokens = OAuthTokens {
         access_token: "synthetic-main-mail-access".to_string(),
         refresh_token: Some("synthetic-main-mail-refresh".to_string()),
         token_type: "Bearer".to_string(),
         scope: Some(GMAIL_MODIFY_SCOPE.to_string()),
         expires_at: None,
-        client_kind: GmailOAuthClientKind::Hearth,
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-hearth-inc", &main_mail_tokens)
         .unwrap();
 
     let hearth_people_tokens = provider
-        .exchange_people_code_for_kind(
+        .exchange_people_code(
             "acc-hearth-inc",
             "alex.hearth@example.com",
-            "hearth-inc-code",
+            "hearth-with-gmail-code",
             "verifier-h",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::Hearth,
         )
         .await
         .unwrap();
     assert_eq!(
         hearth_people_tokens.client_kind,
-        GmailOAuthClientKind::Hearth
+        LegacyOAuthClientKind::Hearth
     );
     let stored_hearth = hearth_mail_gmail::oauth::load_tokens_at_key(
         secrets.as_ref(),
         &people_token_secret_key("acc-hearth-inc"),
     )
     .unwrap();
-    assert_eq!(stored_hearth.client_kind, GmailOAuthClientKind::Hearth);
+    assert_eq!(stored_hearth.client_kind, LegacyOAuthClientKind::Hearth);
     assert_eq!(
         hearth_mail_gmail::oauth::load_tokens(secrets.as_ref(), "acc-hearth-inc").unwrap(),
         main_mail_tokens
@@ -3929,49 +3855,19 @@ async fn incremental_people_oauth_supports_hearth_and_byo_clients_and_tags_clien
         .unwrap();
     assert_eq!(hearth_cards.len(), 2);
 
-    // 2. BYO incremental consent URL and code exchange (verified via /v1/people/me).
-    let byo_session = provider
-        .start_people_incremental_oauth_for_kind(
-            GmailOAuthClientKind::BringYourOwn,
-            Some("alex.byo@example.com"),
-        )
-        .await
-        .unwrap();
-    let byo_url = Url::parse(&byo_session.authorize_url).unwrap();
-    let byo_q: HashMap<String, String> = byo_url.query_pairs().into_owned().collect();
-    assert_eq!(byo_q.get("client_id").map(String::as_str), Some(BYO_ID));
-    assert_eq!(
-        byo_q.get("include_granted_scopes").map(String::as_str),
-        Some("true")
-    );
-    assert_eq!(byo_q.get("prompt").map(String::as_str), Some("consent"));
-    assert_eq!(
-        byo_q.get("login_hint").map(String::as_str),
-        Some("alex.byo@example.com")
-    );
-
-    let byo_people_tokens = provider
-        .exchange_people_code_for_kind(
-            "acc-byo-inc",
-            "ALEX.BYO@EXAMPLE.COM",
-            "byo-inc-code",
-            "verifier-b",
+    // 2. Contacts-only token verifies identity via /v1/people/me?personFields=emailAddresses.
+    let only_tokens = provider
+        .exchange_people_code(
+            "acc-people-only",
+            "ALEX.ONLY@EXAMPLE.COM",
+            "hearth-people-only-code",
+            "verifier-o",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::BringYourOwn,
         )
         .await
         .unwrap();
-    assert_eq!(
-        byo_people_tokens.client_kind,
-        GmailOAuthClientKind::BringYourOwn
-    );
-    let stored_byo = hearth_mail_gmail::oauth::load_tokens_at_key(
-        secrets.as_ref(),
-        &people_token_secret_key("acc-byo-inc"),
-    )
-    .unwrap();
-    assert_eq!(stored_byo.client_kind, GmailOAuthClientKind::BringYourOwn);
-    assert!(provider.has_people_authorization("acc-byo-inc"));
+    assert_eq!(only_tokens.client_kind, LegacyOAuthClientKind::Hearth);
+    assert!(provider.has_people_authorization("acc-people-only"));
 }
 
 #[tokio::test]
@@ -4025,7 +3921,6 @@ async fn incremental_people_consent_rejects_different_google_account_and_stores_
             hearth_oauth_client: Some(GmailOAuthClient {
                 client_id: "111111111111-synthetichearth.apps.googleusercontent.com".to_string(),
                 client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
-                project_id: None,
             }),
             ..Default::default()
         },
@@ -4035,13 +3930,12 @@ async fn incremental_people_consent_rejects_different_google_account_and_stores_
 
     // Case 1: Verified via /gmail/v1/users/me/profile.
     let err1 = provider
-        .exchange_people_code_for_kind(
+        .exchange_people_code(
             "acc-target-1",
             "alice@example.com",
             "code-with-gmail",
             "verifier-1",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::Hearth,
         )
         .await
         .unwrap_err();
@@ -4058,13 +3952,12 @@ async fn incremental_people_consent_rejects_different_google_account_and_stores_
 
     // Case 2: Verified via /v1/people/me?personFields=emailAddresses (token has contacts scopes only).
     let err2 = provider
-        .exchange_people_code_for_kind(
+        .exchange_people_code(
             "acc-target-2",
             "alice@example.com",
             "code-people-only",
             "verifier-2",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::Hearth,
         )
         .await
         .unwrap_err();
@@ -4114,7 +4007,6 @@ async fn incremental_people_consent_missing_refresh_token_reuses_existing_isolat
             hearth_oauth_client: Some(GmailOAuthClient {
                 client_id: "111111111111-synthetichearth.apps.googleusercontent.com".to_string(),
                 client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
-                project_id: None,
             }),
             ..Default::default()
         },
@@ -4124,13 +4016,12 @@ async fn incremental_people_consent_missing_refresh_token_reuses_existing_isolat
 
     // 1. No existing isolated People token -> fails cleanly and stores nothing.
     let err = provider
-        .exchange_people_code_for_kind(
+        .exchange_people_code(
             "acc-no-existing",
             "pat@example.com",
             "code-1",
             "verifier-1",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::Hearth,
         )
         .await
         .unwrap_err();
@@ -4146,7 +4037,7 @@ async fn incremental_people_consent_missing_refresh_token_reuses_existing_isolat
         token_type: "Bearer".to_string(),
         scope: Some(GOOGLE_PEOPLE_CONTACTS_SCOPE.to_string()),
         expires_at: None,
-        client_kind: GmailOAuthClientKind::Hearth,
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     hearth_mail_gmail::oauth::save_tokens_at_key(
         secrets.as_ref(),
@@ -4156,13 +4047,12 @@ async fn incremental_people_consent_missing_refresh_token_reuses_existing_isolat
     .unwrap();
 
     let updated = provider
-        .exchange_people_code_for_kind(
+        .exchange_people_code(
             "acc-has-existing",
             "pat@example.com",
             "code-2",
             "verifier-2",
             "http://127.0.0.1/cb",
-            GmailOAuthClientKind::Hearth,
         )
         .await
         .unwrap();
@@ -4171,7 +4061,7 @@ async fn incremental_people_consent_missing_refresh_token_reuses_existing_isolat
         updated.refresh_token.as_deref(),
         Some("synthetic-preserved-refresh")
     );
-    assert_eq!(updated.client_kind, GmailOAuthClientKind::Hearth);
+    assert_eq!(updated.client_kind, LegacyOAuthClientKind::Hearth);
     assert!(provider
         .people_scope_status("acc-has-existing")
         .all_granted());
@@ -4218,11 +4108,9 @@ async fn people_fetch_handles_legacy_tokens_and_client_kind_errors() {
             api_base_url: server.base_url.clone(),
             people_api_base_url: server.base_url.clone(),
             oauth_token_url: format!("{}/token", server.base_url),
-            client_id: "222222222222-syntheticbyo.apps.googleusercontent.com".to_string(),
             hearth_oauth_client: Some(GmailOAuthClient {
                 client_id: "111111111111-synthetichearth.apps.googleusercontent.com".to_string(),
                 client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
-                project_id: None,
             }),
             ..Default::default()
         },
@@ -4230,7 +4118,7 @@ async fn people_fetch_handles_legacy_tokens_and_client_kind_errors() {
         Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
     );
 
-    // 1. Legacy JSON without `client_kind` defaults to BringYourOwn and fetches when scope is present.
+    // 1. Legacy JSON without `client_kind` defaults to BringYourOwn and is refused as not authorized.
     let legacy_with_scope = json!({
         "access_token": "synthetic-legacy-ok",
         "refresh_token": "synthetic-legacy-refresh",
@@ -4249,16 +4137,21 @@ async fn people_fetch_handles_legacy_tokens_and_client_kind_errors() {
         &people_token_secret_key("acc-legacy-ok"),
     )
     .unwrap();
-    assert_eq!(loaded.client_kind, GmailOAuthClientKind::BringYourOwn);
+    assert_eq!(loaded.client_kind, LegacyOAuthClientKind::BringYourOwn);
     assert!(token_has_any_people_scope(&loaded));
+    assert!(!provider.has_people_authorization("acc-legacy-ok"));
     let mut legacy_account = sample_account(None);
     legacy_account.id = "acc-legacy-ok".to_string();
     legacy_account.email = "leg@example.com".to_string();
-    let cards = provider
+    let legacy_err = provider
         .fetch_google_people_contacts(&legacy_account)
         .await
-        .unwrap();
-    assert_eq!(cards.len(), 1);
+        .unwrap_err();
+    assert!(
+        legacy_err.to_string().contains("not authorized")
+            || matches!(legacy_err, HearthError::AuthDeadToken { .. }),
+        "expected refusal for legacy BYO people token, got {legacy_err:?}"
+    );
 
     // 2. Legacy JSON with missing scope is treated as NOT granted.
     let legacy_no_scope = json!({
@@ -4282,36 +4175,16 @@ async fn people_fetch_handles_legacy_tokens_and_client_kind_errors() {
         .people_scope_status("acc-legacy-noscope")
         .any_granted());
 
-    // 3. Built-in 403 omits "your Google Cloud project", BYO 403 includes it, 429 & 500 propagate.
-    for (acc_id, access, kind, expected_substr, forbidden_substr) in [
+    // 3. Official client 403 omits "your Google Cloud project", 429 & 500 propagate.
+    for (acc_id, access, expected_substr, forbidden_substr) in [
         (
             "acc-hearth-403",
             "token-403",
-            GmailOAuthClientKind::Hearth,
             "403",
             Some("your Google Cloud project"),
         ),
-        (
-            "acc-byo-403",
-            "token-403",
-            GmailOAuthClientKind::BringYourOwn,
-            "your Google Cloud project",
-            None,
-        ),
-        (
-            "acc-hearth-429",
-            "token-429",
-            GmailOAuthClientKind::Hearth,
-            "429",
-            None,
-        ),
-        (
-            "acc-hearth-500",
-            "token-500",
-            GmailOAuthClientKind::Hearth,
-            "500",
-            None,
-        ),
+        ("acc-hearth-429", "token-429", "429", None),
+        ("acc-hearth-500", "token-500", "500", None),
     ] {
         hearth_mail_gmail::oauth::save_tokens(
             secrets.as_ref(),
@@ -4322,7 +4195,7 @@ async fn people_fetch_handles_legacy_tokens_and_client_kind_errors() {
                 token_type: "Bearer".to_string(),
                 scope: Some(GOOGLE_PEOPLE_CONTACTS_SCOPE.to_string()),
                 expires_at: None,
-                client_kind: kind,
+                client_kind: LegacyOAuthClientKind::Hearth,
             },
         )
         .unwrap();
@@ -4444,7 +4317,7 @@ async fn sent_backfill_queries_sent_30d_caps_at_500_uses_background_quota_and_ig
         token_type: "Bearer".to_string(),
         scope: Some(GMAIL_MODIFY_SCOPE.to_string()),
         expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
-        client_kind: GmailOAuthClientKind::BringYourOwn,
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail-1", &tokens).unwrap();
 
@@ -4558,7 +4431,7 @@ async fn sent_backfill_returns_err_on_api_failure_for_retry() {
         token_type: "Bearer".to_string(),
         scope: Some(GMAIL_MODIFY_SCOPE.to_string()),
         expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
-        client_kind: GmailOAuthClientKind::BringYourOwn,
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail-1", &tokens).unwrap();
 
@@ -4605,7 +4478,7 @@ async fn gmail_send_selects_json_under_4mb_and_multipart_upload_over_4mb() {
         token_type: "Bearer".to_string(),
         scope: Some(GMAIL_MODIFY_SCOPE.to_string()),
         expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
-        client_kind: GmailOAuthClientKind::BringYourOwn,
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail-1", &tokens).unwrap();
 
@@ -4881,7 +4754,7 @@ async fn phase4_gmail_drafts_create_update_multipart_get_list_delete_and_network
         token_type: "Bearer".to_string(),
         scope: Some(GMAIL_MODIFY_SCOPE.to_string()),
         expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
-        client_kind: GmailOAuthClientKind::BringYourOwn,
+        client_kind: LegacyOAuthClientKind::Hearth,
     };
     hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail-1", &tokens).unwrap();
 
@@ -5082,9 +4955,198 @@ async fn phase4_gmail_drafts_create_update_multipart_get_list_delete_and_network
         assert!(entry.error.as_deref().is_none_or(|e| !e.contains("synthetic-drafts-access-token")));
     }
 
-    // 9. Confirm ZERO new OAuth scopes were introduced (drafts use existing gmail.modify).
-    assert!(DEFAULT_GMAIL_SCOPES.contains(&GMAIL_MODIFY_SCOPE));
+    // 9. Confirm exact 5-scope inventory (drafts use existing gmail.modify).
     assert!(HEARTH_GMAIL_SCOPES.contains(&GMAIL_MODIFY_SCOPE));
-    assert!(!DEFAULT_GMAIL_SCOPES.iter().any(|s| s.contains("compose") || s.contains("draft")));
     assert!(!HEARTH_GMAIL_SCOPES.iter().any(|s| s.contains("compose") || s.contains("draft")));
+    assert_eq!(APPROVED_GOOGLE_OAUTH_SCOPES.len(), 5);
+}
+
+#[tokio::test]
+async fn calendar_oauth_release_gate_and_standalone_identity_verification() {
+    const HEARTH_ID: &str = "111111111111-synthetichearth.apps.googleusercontent.com";
+
+    let server = MockHttpServer::start(|req| {
+        if req.method == "POST" && req.target == "/token" {
+            let params: HashMap<String, String> =
+                url::form_urlencoded::parse(req.body.as_bytes())
+                    .into_owned()
+                    .collect();
+            match params.get("code").map(String::as_str) {
+                Some("cal-code-ok") => (
+                    200,
+                    json!({
+                        "access_token": "synthetic-cal-access",
+                        "refresh_token": "synthetic-cal-refresh",
+                        "expires_in": 3600,
+                        "token_type": "Bearer",
+                        "scope": GOOGLE_CALENDAR_SCOPES.join(" ")
+                    })
+                    .to_string(),
+                ),
+                Some("cal-code-wrong") => (
+                    200,
+                    json!({
+                        "access_token": "synthetic-cal-wrong-access",
+                        "refresh_token": "synthetic-cal-wrong-refresh",
+                        "expires_in": 3600,
+                        "token_type": "Bearer",
+                        "scope": GOOGLE_CALENDAR_SCOPES.join(" ")
+                    })
+                    .to_string(),
+                ),
+                Some("cal-code-no-refresh") => (
+                    200,
+                    json!({
+                        "access_token": "synthetic-cal-access-2",
+                        "expires_in": 3600,
+                        "token_type": "Bearer",
+                        "scope": GOOGLE_CALENDAR_SCOPES.join(" ")
+                    })
+                    .to_string(),
+                ),
+                _ => (400, json!({ "error": "invalid_grant" }).to_string()),
+            }
+        } else if req.method == "GET" && req.target == "/calendar/v3/users/me/calendarList/primary" {
+            let auth = req
+                .headers
+                .get("authorization")
+                .map(String::as_str)
+                .unwrap_or("");
+            if auth.contains("synthetic-cal-wrong-access") {
+                (
+                    200,
+                    json!({ "id": "other@example.com", "primary": true }).to_string(),
+                )
+            } else {
+                (
+                    200,
+                    json!({ "id": "Alice@example.com", "primary": true }).to_string(),
+                )
+            }
+        } else {
+            (404, json!({ "error": "not_found" }).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let official_client = GmailOAuthClient {
+        client_id: HEARTH_ID.to_string(),
+        client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
+    };
+
+    // 1. Disabled by release gate -> start_calendar_oauth returns a clear Config error.
+    let gated = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            calendar_api_base_url: server.base_url.clone(),
+            oauth_token_url: format!("{}/token", server.base_url),
+            hearth_oauth_client: Some(official_client.clone()),
+            google_calendar_oauth_enabled: false,
+            ..Default::default()
+        },
+        secrets.clone(),
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+    assert!(!gated.is_google_calendar_oauth_enabled());
+    assert!(!gated.oauth_client_status().google_calendar_oauth_enabled);
+    let gate_err = gated
+        .start_calendar_oauth(Some("alice@example.com"))
+        .await
+        .err()
+        .expect("calendar OAuth should be blocked when gated")
+        .to_string();
+    assert!(gate_err.contains("temporarily unavailable"), "{gate_err}");
+    assert!(gate_err.contains("CalDAV"), "{gate_err}");
+
+    // 2. Enabled -> standalone authorize URL requests exact 2 calendar scopes and omits include_granted_scopes.
+    let enabled = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            calendar_api_base_url: server.base_url.clone(),
+            oauth_token_url: format!("{}/token", server.base_url),
+            hearth_oauth_client: Some(official_client),
+            google_calendar_oauth_enabled: true,
+            ..Default::default()
+        },
+        secrets.clone(),
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+    let session = enabled
+        .start_calendar_oauth(Some("alice@example.com"))
+        .await
+        .unwrap();
+    let auth_url = Url::parse(&session.authorize_url).unwrap();
+    let q: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+    assert_eq!(q.get("include_granted_scopes"), None);
+    let scopes: Vec<&str> = q.get("scope").unwrap().split_whitespace().collect();
+    assert_eq!(
+        scopes,
+        vec![GOOGLE_CALENDAR_LIST_READONLY_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE]
+    );
+
+    // 3. Wrong Google account rejected via calendarList/primary and nothing persisted.
+    let wrong_err = enabled
+        .exchange_calendar_code(
+            "acc-cal-wrong",
+            "alice@example.com",
+            "cal-code-wrong",
+            "v-1",
+            "http://127.0.0.1/cb",
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        wrong_err.to_string().contains(DIFFERENT_ACCOUNT_ERROR_MESSAGE),
+        "{wrong_err}"
+    );
+    assert!(!secrets
+        .has_secret(&calendar_token_secret_key("acc-cal-wrong"))
+        .unwrap());
+
+    // 4. Matching account stores isolated official token without touching main mail token.
+    let main_tokens = OAuthTokens {
+        access_token: "synthetic-main-access".to_string(),
+        refresh_token: Some("synthetic-main-refresh".to_string()),
+        token_type: "Bearer".to_string(),
+        scope: Some(GMAIL_MODIFY_SCOPE.to_string()),
+        expires_at: None,
+        client_kind: LegacyOAuthClientKind::Hearth,
+    };
+    hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-cal-ok", &main_tokens).unwrap();
+
+    let cal_tokens = enabled
+        .exchange_calendar_code(
+            "acc-cal-ok",
+            "alice@example.com",
+            "cal-code-ok",
+            "v-2",
+            "http://127.0.0.1/cb",
+        )
+        .await
+        .unwrap();
+    assert_eq!(cal_tokens.client_kind, LegacyOAuthClientKind::Hearth);
+    assert!(token_has_calendar_scopes(&cal_tokens));
+    assert!(enabled.has_calendar_authorization("acc-cal-ok"));
+    assert_eq!(
+        hearth_mail_gmail::oauth::load_tokens(secrets.as_ref(), "acc-cal-ok").unwrap(),
+        main_tokens
+    );
+
+    // 5. Reconnect omitting refresh_token preserves existing official refresh token.
+    let updated = enabled
+        .exchange_calendar_code(
+            "acc-cal-ok",
+            "alice@example.com",
+            "cal-code-no-refresh",
+            "v-3",
+            "http://127.0.0.1/cb",
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.access_token, "synthetic-cal-access-2");
+    assert_eq!(
+        updated.refresh_token.as_deref(),
+        Some("synthetic-cal-refresh")
+    );
 }

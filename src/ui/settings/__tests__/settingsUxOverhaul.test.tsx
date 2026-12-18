@@ -10,7 +10,7 @@ import {
   filterCommandPaletteItems,
 } from "../../inbox/commandPaletteModel";
 import { DEFAULT_SPLIT_CATEGORIES } from "../../inbox/inboxState";
-import { EMPTY_GMAIL_CLIENT_STATUS, browserGmailSetupApi } from "../../onboarding";
+import { browserGmailSetupApi } from "../../onboarding";
 import { setPlatformOverrideForTest } from "../../shared/platform";
 import { AiSettings } from "../AiSettings";
 import { AccountsConnectionsSettings } from "../AccountsConnectionsSettings";
@@ -717,11 +717,7 @@ describe("Settings UX Overhaul", () => {
         <AccountsConnectionsSettings
           accounts={SAMPLE_ACCOUNTS}
           gmailSetupApi={browserGmailSetupApi}
-          initialClientStatus={{
-            ...EMPTY_GMAIL_CLIENT_STATUS,
-            configured: true,
-            source: "keychain",
-          }}
+          initialClientStatus={{ hearth_oauth_available: true }}
           config={DEFAULT_APP_CONFIG}
         />,
       );

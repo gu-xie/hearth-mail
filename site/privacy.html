@@ -32,7 +32,7 @@
     <div class="container-prose">
       <div class="prose-header">
         <h1>Privacy Policy</h1>
-        <p class="prose-meta">Effective date: December 16, 2026 &middot; Applies to Hearth Mail (macOS and Windows) and hearthmail.app</p>
+        <p class="prose-meta">Effective date: December 17, 2026 &middot; Applies to Hearth Mail (macOS and Windows) and hearthmail.app</p>
       </div>
 
       <p>
@@ -69,52 +69,58 @@
 
       <h2 id="google-data">1. Google user data accessed</h2>
       <p>
-        When you sign in with Google using Hearth Mail's official sign-in, Hearth Mail requests
-        these Google API scopes:
+        Hearth Mail connects directly to Google using its official Google OAuth application. You do
+        not need to create a Google Cloud project or provide Google OAuth credentials.
+        Authentication occurs through Google's authorization interface.
+      </p>
+      <p>
+        When you sign in with Google, Hearth Mail requests the following Google API scopes (one
+        required for Gmail, and two optional for Google Contacts):
       </p>
       <ul>
         <li>
-          <code>https://www.googleapis.com/auth/gmail.modify</code>: read, organize and send mail.
-          Hearth Mail uses it to list and fetch your threads, messages, labels, drafts, and
-          attachments; to apply your own actions (archive, mark read or unread, star, report spam,
-          move to Trash or back, apply or remove labels) in Gmail; to sync drafts (including
-          attachments and inline images) with your Gmail Drafts folder unless you turn draft sync
-          off for that account; and to send messages you write, only when you explicitly send them
-          or at a scheduled time you choose. It never permanently deletes mail.
+          <code>https://www.googleapis.com/auth/gmail.modify</code> <strong>(required)</strong>:
+          <code>gmail.modify</code> allows Hearth Mail to synchronize and display your messages and
+          attachments, organize conversations, manage drafts, and send messages you explicitly send
+          or schedule. Hearth Mail does not permanently delete received or sent Gmail messages.
+          Discarding a synchronized draft deletes that draft from Gmail.
         </li>
         <li>
-          <code>https://www.googleapis.com/auth/contacts.readonly</code>: optional. Reads the names
-          and email addresses of your saved contacts for recipient autocomplete.
+          <code>https://www.googleapis.com/auth/contacts.readonly</code> <strong>(optional)</strong>
+          and saved contacts, paired with <code>contacts.other.readonly</code> below.
         </li>
         <li>
-          <code>https://www.googleapis.com/auth/contacts.other.readonly</code>: optional. Reads the
-          names and email addresses of your "Other contacts" (people you have emailed) for
-          recipient autocomplete.
+          <code>https://www.googleapis.com/auth/contacts.other.readonly</code> <strong>(optional)</strong>:
+          <code>contacts.readonly</code> and <code>contacts.other.readonly</code> are optional
+          permissions used to suggest saved contacts and previously contacted recipients when
+          composing email. Hearth Mail requests names and email addresses from these collections.
+          When reconnecting Google permissions, Hearth Mail may also read your own account email
+          addresses to verify the selected account. Hearth Mail does not create, modify or delete
+          your Google contacts. Disabling Google Contacts removes imported contact records from the
+          local database.
         </li>
       </ul>
       <p>
-        You can decline either contacts permission on Google's consent screen and still use Hearth
-        Mail. If you instead connect with your own Google Cloud OAuth client (Settings, Accounts
-        &amp; Connections, Advanced), that client may also request
-        <code>https://www.googleapis.com/auth/gmail.send</code>, under your own Google Cloud
-        project.
+        You can decline either or both Google Contacts permissions on Google's consent screen and
+        still use Gmail in Hearth Mail.
       </p>
       <p>
         If you separately choose <strong>Connect Google Calendar</strong> in Settings &rarr;
-        Calendar, Hearth Mail runs an optional incremental Google OAuth prompt for:
+        Calendar, Hearth Mail runs a separate, optional Google OAuth authorization for:
       </p>
       <ul>
         <li>
-          <code>https://www.googleapis.com/auth/calendar.calendarlist.readonly</code>: optional.
-          Lists your Google Calendars (names, colors, and access roles) so Hearth Mail can display
-          them locally.
+          <code>https://www.googleapis.com/auth/calendar.calendarlist.readonly</code> <strong>(optional)</strong>:
+          <code>calendar.calendarlist.readonly</code> allows Hearth Mail to discover your
+          subscribed calendars, names, colors and access roles.
         </li>
         <li>
-          <code>https://www.googleapis.com/auth/calendar.events</code>: optional. Syncs events
-          two-way between Google Calendar and your encrypted local database. Hearth Mail always
-          sends edits with <code>sendUpdates=none</code> so it never emails attendees
-          automatically, stores calendar tokens separately from Gmail mail tokens in your operating
-          system keychain, and never uploads Private Event Notes.
+          <code>https://www.googleapis.com/auth/calendar.events</code> <strong>(optional)</strong>:
+          <code>calendar.events</code> allows Hearth Mail to synchronize, create, edit, respond to
+          and delete events on calendars you own or have permission to edit. Google Calendar is
+          optional. Hearth Mail sends edits with <code>sendUpdates=none</code> so it never emails
+          attendees automatically, stores calendar tokens separately from Gmail mail tokens in your
+          operating system credential store, and never uploads Private Event Notes.
         </li>
       </ul>
 
@@ -156,9 +162,8 @@
         </li>
         <li>
           <strong>macOS Keychain, or Windows Credential Manager on Windows:</strong> Google OAuth
-          access and refresh tokens, IMAP/SMTP app passwords, any user-supplied OAuth client
-          credentials, any optional AI provider API keys, and the 256-bit key that encrypts the
-          local mail database (<code>hearth.db.encryption_key</code>) are stored exclusively in
+          access and refresh tokens, IMAP/SMTP and CalDAV app passwords, any optional AI provider
+          API keys, and the 256-bit key that encrypts the local mail database (<code>hearth.db.encryption_key</code>) are stored exclusively in
           macOS Keychain, or Windows Credential Manager on Windows, under service name
           <code>com.hearthmail.app</code>. Secrets are never stored in SQLite,
           <code>config.toml</code>, logs, or OS task files.
@@ -322,7 +327,8 @@
           <strong>What Left My Mac / What Left My PC:</strong> Every outbound network request made
           by Hearth Mail (Gmail and IMAP/SMTP mail sync, mutations, manual and scheduled sends
           including from the background send helper, Gmail draft sync, OAuth exchanges, Google
-          Contacts fetches, AI calls, and GitHub update and release-note checks) is recorded
+          Contacts fetches, Google Calendar and CalDAV sync, AI calls, and GitHub update and
+          release-note checks) is recorded
           locally in SQLite with method or command, host, path (without query strings, passwords,
           tokens, or message bodies), status code, byte counts, and duration, and can be inspected
           anytime under <strong>Settings &rarr; What Left My Mac</strong> (<strong>What Left My
@@ -332,13 +338,16 @@
 
       <h2 id="human-access-ai">5. Human access and AI</h2>
       <p>
-        No person at Hearth Mail can read your Google user data, because it never leaves your
-        device. Hearth Mail does not use Google user data to train or improve any machine-learning
-        or AI model. Your mail text reaches an AI model only if you set one up: a model on your own
-        computer or network, or a cloud provider you choose with your own API key. A cloud provider
-        receives only the text described in section 4, only to provide the sorting or drafting
-        feature you turned on, and only after you opt in. Choose a provider whose terms do not
-        allow training on your data. Hearth Mail cannot control a provider's practices.
+        No person at Hearth Mail can read your Google user data, because Hearth Mail operates no
+        servers that receive, store, or proxy your data. Your Google user data leaves your device
+        only to synchronize directly with Google's APIs (and to an external AI provider only if you
+        explicitly opt in and supply your own API key). Hearth Mail does not use Google user data
+        to train or improve any machine-learning or AI model. Your mail text reaches an AI model
+        only if you set one up: a model on your own computer or network, or a cloud provider you
+        choose with your own API key. A cloud provider receives only the text described in section
+        4, only to provide the sorting or drafting feature you turned on, and only after you opt in.
+        Choose a provider whose terms do not allow training on your data. Hearth Mail cannot
+        control a provider's practices.
       </p>
 
       <h2 id="sharing">6. Data sharing, transfer, and no-selling commitment</h2>
@@ -350,9 +359,10 @@
       <ul>
         <li>
           <strong>Google LLC</strong> (<code>accounts.google.com</code>,
-          <code>oauth2.googleapis.com</code>, <code>gmail.googleapis.com</code>, and
-          <code>people.googleapis.com</code> if you enable Google Contacts) to authenticate and
-          sync your Google account directly.
+          <code>oauth2.googleapis.com</code>, <code>gmail.googleapis.com</code>,
+          <code>people.googleapis.com</code> if you enable Google Contacts, and
+          <code>www.googleapis.com</code> for Google Calendar API v3 if you enable Google Calendar)
+          to authenticate and sync your Google account directly.
         </li>
         <li>
           <strong>IMAP/SMTP mail providers you configure</strong> (such as iCloud, Fastmail, Yahoo,
@@ -409,6 +419,12 @@
           labels, local drafts, draft attachments and inline images, scheduled sends, and queued
           operations from your local SQLite database. Disconnect also deletes the Google contacts
           Hearth Mail imported for that account.
+        </li>
+        <li>
+          <strong>Disconnecting Google Calendar:</strong> Disconnecting Google Calendar stops
+          synchronization and removes its locally stored authorization tokens. Previously
+          synchronized calendars and events may remain on your device unless you choose to delete
+          them.
         </li>
         <li>
           <strong>Revoke directly at Google:</strong> You can also revoke Hearth Mail's access at
