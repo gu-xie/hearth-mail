@@ -79,7 +79,7 @@ No Google Cloud project or custom OAuth credentials are needed. Official release
 
 - **Gmail** *(required)* — Sync and read mail and attachments, organize threads, manage drafts, and send messages you explicitly send or schedule. Never permanently deletes received or sent mail.
 - **Google Contacts** *(optional)* — Autocomplete saved and previously contacted recipients (names and email addresses only). Gmail works if declined.
-- **Google Calendar** *(optional)* — List subscribed calendars and sync, create, edit, RSVP, and delete events (`sendUpdates=none`). Requested only when you connect Google Calendar in **Settings → Calendar** *(new connections are temporarily paused pending Google verification; existing connections and CalDAV continue to work)*.
+- **Google Calendar** *(optional)* — List subscribed calendars and sync, create, edit, RSVP, and delete events (`sendUpdates=none`). Requested only when you connect Google Calendar in **Settings → Calendar**.
 
 <details>
 <summary>Exact Google OAuth scopes (5)</summary>
@@ -150,7 +150,7 @@ Source builds without `HEARTH_GOOGLE_CLIENT_ID` compile with **Sign in with Goog
 
 - `HEARTH_GOOGLE_CLIENT_ID` — development OAuth client ID
 - `HEARTH_GOOGLE_CLIENT_SECRET` — development OAuth client secret (if applicable)
-- `HEARTH_ENABLE_GOOGLE_CALENDAR_OAUTH` — optional (`1`/`true` or `0`/`false`; enabled by default in debug/test builds, disabled in release builds until verification completes)
+- `HEARTH_ENABLE_GOOGLE_CALENDAR_OAUTH` — optional (`1`/`true` or `0`/`false`; enabled by default; set `0`/`false` at build time to disable new Google Calendar connections)
 
 Third-party forks must use their own Google OAuth credentials and must not reuse or redistribute Hearth Mail's official credentials. See [`TRADEMARKS.md`](TRADEMARKS.md).
 
