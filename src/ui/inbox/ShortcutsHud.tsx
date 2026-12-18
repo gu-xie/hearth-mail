@@ -59,7 +59,6 @@ function getShortcutGroups(): ShortcutGroup[] {
           keys: [formatShortcut({ shift: true, key: "E" })],
         },
         { label: "Snooze", keys: ["B"] },
-        { label: "Timeblock on Calendar", keys: ["T"] },
         { label: "Toggle Calendar Peek", keys: ["P"] },
         { label: "Trash", keys: ["Delete", "D"] },
         { label: "Move to category", keys: ["V"] },

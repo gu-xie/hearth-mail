@@ -279,7 +279,7 @@ Computed strictly from the provider URL (never user-chosen):
 | `undo_sweep_run` | `(run_id: String) -> UndoSweepResult` (atomically reverts persisted `sweep_runs` batch) | `hearthApi.undoSweepRun(runId)` |
 | `list_sweep_runs` | `(limit: Option<usize>) -> Vec<SweepRun>` | `hearthApi.listSweepRuns(limit?)` |
 | `list_calendars` | `() -> Vec<Calendar>` (`src-tauri/src/commands/calendar.rs`) | `hearthApi.listCalendars()` |
-| `create_calendar` | `(req: CreateCalendarRequest) -> Calendar` | `hearthApi.createCalendar(req)` |
+| `create_calendar` | `(req: CreateCalendarRequest) -> Calendar` (returns config error; local-only calendars are not supported) | `hearthApi.createCalendar(req)` |
 | `update_calendar` | `(req: UpdateCalendarRequest) -> Calendar` | `hearthApi.updateCalendar(req)` |
 | `delete_calendar` | `(calendar_id: String) -> ()` | `hearthApi.deleteCalendar(calendarId)` |
 | `list_calendar_events` | `(req: Option<ListCalendarEventsRequest>) -> Vec<CalendarEvent>` | `hearthApi.listCalendarEvents(req?)` |

@@ -64,27 +64,10 @@ export function useCalendarState({
 
   const demoApi: CalendarWorkspaceApi = useMemo<CalendarWorkspaceApi>(
     () => ({
-      createCalendar: async (req) => {
-        const now = new Date().toISOString();
-        const created: Calendar = {
-          id: `cal-demo-${++demoSeqRef.current}`,
-          account_id: req.account_id ?? null,
-          space_id: req.space_id ?? null,
-          provider: "local",
-          provider_calendar_id: null,
-          name: req.name.trim(),
-          color_preset: req.color_preset,
-          is_primary: false,
-          is_visible: true,
-          is_read_only: false,
-          is_local_only: req.is_local_only ?? true,
-          sync_token: null,
-          sort_order: demoCalendars.length,
-          created_at: now,
-          updated_at: now,
-        };
-        setDemoCalendars((prev) => [...prev, created]);
-        return created;
+      createCalendar: async () => {
+        throw new Error(
+          "Local-only calendars are not supported. Connect Google Calendar or a CalDAV calendar in Settings.",
+        );
       },
       updateCalendar: async (req) => {
         let updated: Calendar | null = null;

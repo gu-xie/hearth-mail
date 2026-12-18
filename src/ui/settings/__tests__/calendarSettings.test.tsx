@@ -501,14 +501,14 @@ describe("Settings → Calendar & Direct CalDAV", () => {
           id: "cal-primary",
           account_id: null,
           space_id: null,
-          provider: "local" as const,
-          provider_calendar_id: null,
-          name: "Personal",
+          provider: "google" as const,
+          provider_calendar_id: "primary@example.com",
+          name: "Work",
           color_preset: "cobalt" as const,
           is_primary: true,
           is_visible: true,
           is_read_only: false,
-          is_local_only: true,
+          is_local_only: false,
           sync_token: null,
           sort_order: 0,
           created_at: "2026-01-01T00:00:00Z",
@@ -578,5 +578,98 @@ describe("Settings → Calendar & Direct CalDAV", () => {
       createUrlSpy.mockRestore();
       revokeUrlSpy.mockRestore();
     }
+  });
+
+  it("lets users choose a default calendar excluding local-only and read-only calendars", async () => {
+    const icsApi: CalendarIcsSettingsApi = {
+      listCalendars: vi.fn(async () => [
+        {
+          id: "cal-local",
+          account_id: null,
+          space_id: null,
+          provider: "local" as const,
+          provider_calendar_id: null,
+          name: "Legacy Local",
+          color_preset: "emerald" as const,
+          is_primary: true,
+          is_visible: true,
+          is_read_only: false,
+          is_local_only: true,
+          sync_token: null,
+          sort_order: 0,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "cal-work",
+          account_id: "acc-1",
+          space_id: null,
+          provider: "google" as const,
+          provider_calendar_id: "work@example.com",
+          name: "Work",
+          color_preset: "cobalt" as const,
+          is_primary: true,
+          is_visible: true,
+          is_read_only: false,
+          is_local_only: false,
+          sync_token: null,
+          sort_order: 1,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "cal-holidays",
+          account_id: "acc-1",
+          space_id: null,
+          provider: "google" as const,
+          provider_calendar_id: "holidays@example.com",
+          name: "Holidays",
+          color_preset: "violet" as const,
+          is_primary: false,
+          is_visible: true,
+          is_read_only: true,
+          is_local_only: false,
+          sync_token: null,
+          sort_order: 2,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]),
+      importIcsEvents: vi.fn(),
+      exportCalendarIcs: vi.fn(),
+    };
+    const onChange = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarSettings
+          config={makeConfig()}
+          onChange={onChange}
+          icsApi={icsApi}
+        />,
+      );
+    });
+
+    const select = container.querySelector<HTMLSelectElement>(
+      '[data-testid="calendar-default-calendar-select"]',
+    )!;
+    expect(select).toBeTruthy();
+    const optionValues = Array.from(select.options).map((o) => o.value);
+    expect(optionValues).toEqual(["", "cal-work"]);
+    expect(select.textContent).not.toContain("Legacy Local");
+    expect(select.textContent).not.toContain("Holidays");
+
+    await act(async () => {
+      select.value = "cal-work";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        calendar: expect.objectContaining({ default_calendar_id: "cal-work" }),
+      }),
+    );
   });
 });

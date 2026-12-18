@@ -218,8 +218,6 @@ export interface SplitInboxViewProps {
   /** Local calendars & events for Calendar Peek rail and inline invite conflict detection. */
   calendars?: readonly Calendar[];
   calendarEvents?: readonly CalendarEvent[];
-  /** Creates a local focus timeblock linked to the given email thread. */
-  onTimeblockThread?: (thread: Thread) => void;
   /** Saves an explicitly confirmed RSVP for an inline .ics invite. */
   onConfirmInviteRsvp?: (
     thread: Thread,
@@ -482,7 +480,6 @@ export function SplitInboxView({
   onSwitchToCalendar,
   calendars = [],
   calendarEvents = [],
-  onTimeblockThread,
   onConfirmInviteRsvp,
   onCompose,
   onReply,
@@ -3016,8 +3013,7 @@ export function SplitInboxView({
     onToggleCalendarPeek: onSwitchToCalendar
       ? () => setCalendarPeekOpen((open) => !open)
       : undefined,
-    onTimeblockThread,
-    onGoDrafts: () => handleSelectFolder("drafts"),
+      onGoDrafts: () => handleSelectFolder("drafts"),
     onGoSnoozed: () => handleSelectFolder("snoozed"),
     onGoArchived: () => handleSelectFolder("archived"),
     onGoStarred: () => handleSelectFolder("starred"),
@@ -3142,16 +3138,6 @@ export function SplitInboxView({
         run: () => onSwitchToCalendar({ startShareMode: true }),
       });
     }
-    if (onTimeblockThread && selectedThread && !isSpamThread(selectedThread)) {
-      windows.push({
-        id: "timeblock-selected-thread",
-        label: "Timeblock Thread on Calendar",
-        group: "Triage",
-        hint: "T",
-        keywords: "calendar timeblock focus schedule reply",
-        run: () => onTimeblockThread(selectedThread),
-      });
-    }
     if (nativeWindow && enableTauriEvents) {
       const accountId = defaultComposeAccountId ?? accounts[0]?.id;
       windows.push({
@@ -3248,8 +3234,7 @@ export function SplitInboxView({
     enableTauriEvents,
     calendarPeekOpen,
     onSwitchToCalendar,
-    onTimeblockThread,
-  ]);
+    ]);
 
   const activeAccount = accounts.find((a) => a.id === state.accountId) ?? null;
   const activeAccountTitle = activeAccount
@@ -4864,7 +4849,6 @@ export function SplitInboxView({
               ? (eventId) => onSwitchToCalendar({ focusEventId: eventId })
               : undefined
           }
-          onTimeblockThread={onTimeblockThread}
           calendarPeekOpen={calendarPeekOpen}
           onToggleCalendarPeek={
             onSwitchToCalendar
@@ -4881,14 +4865,6 @@ export function SplitInboxView({
               activeFetchedThread
                 ? extractInviteFromMessages(activeFetchedThread.messages)
                 : null
-            }
-            canTimeblockThread={Boolean(
-              readerThread && !isSpamThread(readerThread) && onTimeblockThread,
-            )}
-            onTimeblockThread={
-              readerThread && !isSpamThread(readerThread) && onTimeblockThread
-                ? () => onTimeblockThread(readerThread)
-                : undefined
             }
             onProposeTimes={() => onSwitchToCalendar({ startShareMode: true })}
             onOpenCalendar={(eventId) => onSwitchToCalendar({ focusEventId: eventId })}

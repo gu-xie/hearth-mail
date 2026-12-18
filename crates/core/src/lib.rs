@@ -25,7 +25,7 @@ pub use calendar::{
     sanitize_video_url, Calendar, CalendarAttendee, CalendarEvent, CalendarProviderKind,
     CreateCalendarEventRequest, CreateCalendarRequest, EventStatus, ImportIcsRequest,
     ImportIcsResult, ListCalendarEventsRequest, PrivateEventNote, RsvpStatus,
-    UpdateCalendarEventRequest, UpdateCalendarRequest, DEFAULT_LOCAL_CALENDAR_ID,
+    UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
 pub use sweep::{
     CommitSweepItem, CommitSweepRequest, CommitSweepResult, SweepBucket, SweepBucketKind,

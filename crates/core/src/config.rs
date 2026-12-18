@@ -749,6 +749,8 @@ pub struct CalendarConfig {
     #[serde(default = "default_secondary_timezones")]
     pub secondary_timezones: Vec<String>,
     #[serde(default)]
+    pub default_calendar_id: Option<String>,
+    #[serde(default)]
     pub caldav_accounts: Vec<CalDavAccountConfig>,
 }
 
@@ -760,6 +762,7 @@ impl Default for CalendarConfig {
             work_day_start_hour: default_work_day_start_hour(),
             work_day_end_hour: default_work_day_end_hour(),
             secondary_timezones: default_secondary_timezones(),
+            default_calendar_id: None,
             caldav_accounts: Vec::new(),
         }
     }

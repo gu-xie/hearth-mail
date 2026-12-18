@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Calendar, CalendarEvent } from "../../contracts";
 import { Icon } from "../shared/Icon";
-import { KeyboardHint } from "../shared/KeyboardHint";
 import {
   startWindowDragOnMouseDown,
   toggleWindowMaximizeOnDoubleClick,
@@ -24,8 +23,6 @@ export interface CalendarPeekRailProps {
   calendars: readonly Calendar[];
   events: readonly CalendarEvent[];
   activeInvite?: ExtractedThreadInvite | null;
-  canTimeblockThread?: boolean;
-  onTimeblockThread?: () => void;
   onProposeTimes?: () => void;
   onOpenCalendar: (focusEventId?: string) => void;
   onClose: () => void;
@@ -35,8 +32,6 @@ export function CalendarPeekRail({
   calendars,
   events,
   activeInvite = null,
-  canTimeblockThread = false,
-  onTimeblockThread,
   onProposeTimes,
   onOpenCalendar,
   onClose,
@@ -209,7 +204,7 @@ export function CalendarPeekRail({
               <button
                 key={`${ev.id}:${ev.start_at}`}
                 type="button"
-                className={`cal-peek-event ${calendarColorClass(cal?.color_preset ?? "cobalt")} ${ev.is_timeblock ? "is-timeblock" : ""}`}
+                className={`cal-peek-event ${calendarColorClass(cal?.color_preset ?? "cobalt")}`}
                 onClick={() => onOpenCalendar(ev.id)}
               >
                 <span className="cal-ev-meta tabular">
@@ -225,19 +220,6 @@ export function CalendarPeekRail({
       </div>
 
       <footer className="cal-peek-footer">
-        {canTimeblockThread && onTimeblockThread && (
-          <button
-            type="button"
-            className="hearth-btn-ghost cal-peek-action-btn"
-            data-testid="peek-timeblock-btn"
-            onClick={onTimeblockThread}
-            title="Block focus time for this thread (T)"
-          >
-            <Icon name="clock" size={12} />
-            <span>Timeblock thread</span>
-            <KeyboardHint subtle>T</KeyboardHint>
-          </button>
-        )}
         {onProposeTimes && (
           <button
             type="button"

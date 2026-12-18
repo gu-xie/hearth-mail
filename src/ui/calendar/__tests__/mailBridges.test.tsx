@@ -8,7 +8,6 @@ import {
   CalendarWorkspace,
   ThreadInviteCard,
   extractInviteFromMessages,
-  findNextFreeTimeblockSlot,
   parseFirstIcsInvite,
   type CalendarWorkspaceApi,
 } from "../index";
@@ -27,14 +26,14 @@ const SAMPLE_CALENDARS: Calendar[] = [
     id: "cal-work",
     account_id: null,
     space_id: null,
-    provider: "local",
-    provider_calendar_id: null,
+    provider: "google",
+    provider_calendar_id: "work@example.com",
     name: "Product",
     color_preset: "cobalt",
     is_primary: true,
     is_visible: true,
     is_read_only: false,
-    is_local_only: true,
+    is_local_only: false,
     sync_token: null,
     sort_order: 0,
     created_at: "2026-01-01T00:00:00Z",
@@ -102,38 +101,6 @@ describe("Mail ↔ Calendar bridges", () => {
     expect(invite!.location).toBe("Studio B");
     expect(invite!.videoUrl).toBe("https://meet.google.com/abc-defg-hij");
     expect(invite!.attendees).toHaveLength(1);
-  });
-
-  it("finds next free 45m working-hours slot for Email-to-Timeblock", () => {
-    const now = new Date(2026, 11, 17, 9, 5, 0);
-    const busy: CalendarEvent = {
-      id: "ev-busy",
-      calendar_id: "cal-work",
-      uid: "busy@example.com",
-      provider_event_id: null,
-      title: "Morning Standup",
-      description: "",
-      location: null,
-      video_url: null,
-      start_at: new Date(2026, 11, 17, 9, 30, 0).toISOString(),
-      end_at: new Date(2026, 11, 17, 10, 30, 0).toISOString(),
-      timezone: "UTC",
-      is_all_day: false,
-      rrule: null,
-      status: "confirmed",
-      self_rsvp: "accepted",
-      organizer_email: null,
-      organizer_name: null,
-      linked_thread_id: null,
-      is_timeblock: false,
-      attendees: [],
-      created_at: now.toISOString(),
-      updated_at: now.toISOString(),
-    };
-    const slot = findNextFreeTimeblockSlot([busy], now, 45);
-    expect(slot.startAt.getHours()).toBe(10);
-    expect(slot.startAt.getMinutes()).toBe(30);
-    expect(slot.endAt.getTime() - slot.startAt.getTime()).toBe(45 * 60_000);
   });
 
   it("renders ThreadInviteCard with conflict check and requires explicit confirmation before RSVP", async () => {
@@ -204,9 +171,8 @@ describe("Mail ↔ Calendar bridges", () => {
     expect(onConfirmRsvp).toHaveBeenCalledWith(invite, "accepted");
   });
 
-  it("renders CalendarPeekRail with proposed invite banner and bridge actions", async () => {
+  it("renders CalendarPeekRail with proposed invite banner and Propose times action (no timeblock)", async () => {
     const invite = parseFirstIcsInvite(SAMPLE_ICS)!;
-    const onTimeblock = vi.fn();
     const onPropose = vi.fn();
     const onOpenCalendar = vi.fn();
     const onClose = vi.fn();
@@ -221,8 +187,6 @@ describe("Mail ↔ Calendar bridges", () => {
           calendars={SAMPLE_CALENDARS}
           events={[]}
           activeInvite={invite}
-          canTimeblockThread
-          onTimeblockThread={onTimeblock}
           onProposeTimes={onPropose}
           onOpenCalendar={onOpenCalendar}
           onClose={onClose}
@@ -232,14 +196,13 @@ describe("Mail ↔ Calendar bridges", () => {
 
     expect(container.querySelector('[data-testid="calendar-peek-rail"]')).toBeTruthy();
     expect(container.querySelector('[data-testid="cal-peek-proposed-invite"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="peek-timeblock-btn"]')).toBeNull();
 
     await act(async () => {
-      (container!.querySelector('[data-testid="peek-timeblock-btn"]') as HTMLButtonElement).click();
       (
         container!.querySelector('[data-testid="peek-propose-times-btn"]') as HTMLButtonElement
       ).click();
     });
-    expect(onTimeblock).toHaveBeenCalledTimes(1);
     expect(onPropose).toHaveBeenCalledTimes(1);
   });
 

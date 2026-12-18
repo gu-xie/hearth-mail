@@ -1119,16 +1119,6 @@
   text-decoration: line-through;
 }
 
-.cal-event.is-timeblock {
-  background: var(--bg-surface);
-  border-color: var(--border-strong);
-}
-
-.cal-event.is-timeblock::before {
-  background: transparent;
-  border-right: var(--space-1) dotted var(--accent-text);
-}
-
 .cal-ev-head {
   display: flex;
   align-items: flex-start;
@@ -2019,16 +2009,6 @@
   bottom: 0;
   width: var(--space-1);
   background: var(--space-color, var(--accent));
-}
-
-.cal-peek-event.is-timeblock {
-  background: var(--bg-surface);
-  border-color: var(--border-strong);
-}
-
-.cal-peek-event.is-timeblock::before {
-  background: transparent;
-  border-right: var(--space-1) dotted var(--accent-text);
 }
 
 .cal-peek-proposed {

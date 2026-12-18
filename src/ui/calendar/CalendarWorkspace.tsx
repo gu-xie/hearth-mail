@@ -19,7 +19,6 @@ import type {
   CreateCalendarRequest,
   PrivateEventNote,
   Space,
-  SpaceColorPreset,
   UpdateCalendarEventRequest,
   UpdateCalendarRequest,
 } from "../../contracts";
@@ -64,20 +63,12 @@ import {
   isSameLocalDay,
   layoutDayEvents,
   parseNaturalEventInput,
+  resolveDefaultCalendar,
   startOfLocalDay,
   type CalendarViewMode,
   type ShareTimeSlot,
 } from "./calendarState";
 import "./calendar.css";
-
-const COLOR_PRESETS: SpaceColorPreset[] = [
-  "cobalt",
-  "emerald",
-  "amber",
-  "rose",
-  "violet",
-  "teal",
-];
 
 export interface CalendarWorkspaceApi {
   createCalendar: (req: CreateCalendarRequest) => Promise<Calendar>;
@@ -281,10 +272,6 @@ export function CalendarWorkspace({
   const [quickAddInput, setQuickAddInput] = useState("");
   const quickAddInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [newCalOpen, setNewCalOpen] = useState(false);
-  const [newCalName, setNewCalName] = useState("");
-  const [newCalColor, setNewCalColor] = useState<SpaceColorPreset>("cobalt");
-
   const [privateNoteDraft, setPrivateNoteDraft] = useState("");
   const [privateNoteSaved, setPrivateNoteSaved] = useState(false);
   const [editingTitle, setEditingTitle] = useState("");
@@ -405,7 +392,7 @@ export function CalendarWorkspace({
   const visibleCalendarIds = useMemo(() => {
     const set = new Set<string>();
     for (const c of calendars) {
-      if (!c.is_visible) continue;
+      if (!c.is_visible || c.is_local_only || c.provider === "local") continue;
       if (activeSpaceId && activeSpaceId !== "all" && c.space_id && c.space_id !== activeSpaceId) {
         continue;
       }
@@ -568,7 +555,6 @@ export function CalendarWorkspace({
     if (
       !inspectorOpen ||
       quickAddOpen ||
-      newCalOpen ||
       !selectedEvent ||
       pendingFocusEventIdRef.current !== selectedEvent.id
     ) {
@@ -579,7 +565,7 @@ export function CalendarWorkspace({
     pendingFocusEventIdRef.current = null;
     input.focus();
     input.select();
-  }, [inspectorOpen, quickAddOpen, newCalOpen, selectedEvent?.id, draftEvent?.start_at]);
+  }, [inspectorOpen, quickAddOpen, selectedEvent?.id, draftEvent?.start_at]);
 
   useEffect(() => {
     if (selectedEvent?.id === DRAFT_EVENT_ID) {
@@ -755,9 +741,18 @@ export function CalendarWorkspace({
     return { todayList, needsRsvp, later };
   }, [upcomingWindowEvents, today, todayKey, nowMs]);
 
+  const defaultCalendarId = calendarConfig?.default_calendar_id ?? null;
+
   const parsedQuickAdd = useMemo(
-    () => parseNaturalEventInput(quickAddInput, anchorDate, calendars, allEvents),
-    [quickAddInput, anchorDate, calendars, allEvents],
+    () =>
+      parseNaturalEventInput(
+        quickAddInput,
+        anchorDate,
+        calendars,
+        allEvents,
+        defaultCalendarId,
+      ),
+    [quickAddInput, anchorDate, calendars, allEvents, defaultCalendarId],
   );
 
   const activeSecondaryTzs = useMemo(
@@ -888,8 +883,12 @@ export function CalendarWorkspace({
 
   const handleCommitQuickAdd = useCallback(async () => {
     if (!quickAddInput.trim()) return;
+    const p = parsedQuickAdd;
+    if (!p.calendarId) {
+      showToast("Connect Google Calendar or a CalDAV calendar in Settings first.");
+      return;
+    }
     try {
-      const p = parsedQuickAdd;
       const created = await api.createEvent({
         calendar_id: p.calendarId,
         title: p.title,
@@ -942,33 +941,6 @@ export function CalendarWorkspace({
     },
     [api, onCalendarsChanged, showToast, formatErrorMessage],
   );
-
-  const handleCreateCalendar = useCallback(async () => {
-    const trimmed = newCalName.trim();
-    if (!trimmed) return;
-    try {
-      await api.createCalendar({
-        name: trimmed,
-        color_preset: newCalColor,
-        space_id: activeSpaceId && activeSpaceId !== "all" ? activeSpaceId : null,
-        is_local_only: true,
-      });
-      setNewCalName("");
-      setNewCalOpen(false);
-      onCalendarsChanged?.();
-      showToast(`Created local calendar "${trimmed}"`);
-    } catch (err) {
-      showToast(formatErrorMessage(err, "Could not create calendar."));
-    }
-  }, [
-    newCalName,
-    newCalColor,
-    activeSpaceId,
-    api,
-    onCalendarsChanged,
-    showToast,
-    formatErrorMessage,
-  ]);
 
   const handleDiscardDraft = useCallback((closeInspector = true) => {
     setDraftEvent(null);
@@ -1322,11 +1294,16 @@ export function CalendarWorkspace({
         );
         return;
       }
-      const targetCal =
-        calendars.find((c) => !c.is_read_only && visibleCalendarIds.has(c.id) && c.is_primary) ??
-        calendars.find((c) => !c.is_read_only && visibleCalendarIds.has(c.id));
+      const targetCal = resolveDefaultCalendar(calendars, defaultCalendarId, {
+        visibleOnly: visibleCalendarIds,
+      });
       if (!targetCal) {
-        showToast("No visible writable calendar available.");
+        const hasAnyWritable = Boolean(resolveDefaultCalendar(calendars, defaultCalendarId));
+        showToast(
+          hasAnyWritable
+            ? "No visible writable calendar available."
+            : "Connect Google Calendar or a CalDAV calendar in Settings first.",
+        );
         return;
       }
       const nowIso = new Date().toISOString();
@@ -1361,7 +1338,15 @@ export function CalendarWorkspace({
       setPrivateNoteSaved(false);
       openInspectorForEvent(DRAFT_EVENT_ID, anchorEl);
     },
-    [shareMode, calendars, visibleCalendarIds, localTzIana, showToast, openInspectorForEvent],
+    [
+      shareMode,
+      calendars,
+      defaultCalendarId,
+      visibleCalendarIds,
+      localTzIana,
+      showToast,
+      openInspectorForEvent,
+    ],
   );
 
   // Discard an unsaved slot-click draft whenever the user clicks outside the floating popup.
@@ -2096,7 +2081,7 @@ export function CalendarWorkspace({
 
   const handleStageWheel = useCallback(
     (e: ReactWheelEvent<HTMLElement>) => {
-      if (e.ctrlKey || e.metaKey || quickAddOpen || newCalOpen) return;
+      if (e.ctrlKey || e.metaKey || quickAddOpen) return;
       const rawTarget = e.target as Node | null;
       const target =
         rawTarget instanceof HTMLElement ? rawTarget : rawTarget?.parentElement ?? null;
@@ -2154,7 +2139,7 @@ export function CalendarWorkspace({
         stepPeriod(dir);
       }
     },
-    [quickAddOpen, newCalOpen, stepPeriod],
+    [quickAddOpen, stepPeriod],
   );
 
   const handleCopySharedTimes = useCallback(
@@ -2163,11 +2148,13 @@ export function CalendarWorkspace({
       try {
         const formatted = formatSharedSlotsText(shareSlots, localTzShort);
         if (sharePlaceHolds) {
-          const primaryCal = calendars.find((c) => c.is_primary)?.id ?? calendars[0]?.id;
-          if (primaryCal) {
+          const targetCal = resolveDefaultCalendar(calendars, defaultCalendarId);
+          if (!targetCal) {
+            showToast("Connect Google Calendar or a CalDAV calendar in Settings to place holds.");
+          } else {
             for (const slot of shareSlots) {
               await api.createEvent({
-                calendar_id: primaryCal,
+                calendar_id: targetCal.id,
                 title: "Hold (Shared Availability)",
                 start_at: slot.startIso,
                 end_at: slot.endIso,
@@ -2201,6 +2188,7 @@ export function CalendarWorkspace({
       localTzIana,
       sharePlaceHolds,
       calendars,
+      defaultCalendarId,
       api,
       onEventsChanged,
       onInsertSharedTimesToCompose,
@@ -2422,10 +2410,6 @@ export function CalendarWorkspace({
           setQuickAddOpen(false);
           return;
         }
-        if (calendarsOpen && newCalOpen) {
-          setNewCalOpen(false);
-          return;
-        }
         if (shareMode) {
           setShareMode(false);
           setShareSlots([]);
@@ -2528,7 +2512,6 @@ export function CalendarWorkspace({
     quickAddOpen,
     shortcutsHudOpen,
     calendarsOpen,
-    newCalOpen,
     shareMode,
     inspectorOpen,
     handleCloseInspector,
@@ -2713,79 +2696,21 @@ export function CalendarWorkspace({
               className="cal-section-toggle"
               aria-expanded={calendarsOpen}
               data-testid="cal-calendars-toggle"
-              onClick={() => {
-                if (calendarsOpen) {
-                  setCalendarsOpen(false);
-                  setNewCalOpen(false);
-                } else {
-                  setCalendarsOpen(true);
-                }
-              }}
+              onClick={() => setCalendarsOpen((o) => !o)}
             >
               <Icon name={calendarsOpen ? "chevronDown" : "chevronRight"} size={12} />
               <span className="type-caps">Calendars</span>
             </button>
             <div className="cal-section-head-right">
               <span className="cal-section-count tabular">{visibleCalendarIds.size}</span>
-              <button
-                type="button"
-                className="cal-section-action"
-                aria-label="New calendar"
-                title="New local calendar"
-                onClick={() => {
-                  if (!calendarsOpen) {
-                    setCalendarsOpen(true);
-                    setNewCalOpen(true);
-                  } else {
-                    setNewCalOpen((o) => !o);
-                  }
-                }}
-              >
-                <Icon name="plus" size={12} />
-              </button>
             </div>
           </div>
 
           {calendarsOpen && (
             <>
-              {newCalOpen && (
-                <div className="cal-inline-create">
-                  <input
-                    type="text"
-                    className="hearth-input"
-                    placeholder="Calendar name..."
-                    value={newCalName}
-                    onChange={(e) => setNewCalName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void handleCreateCalendar();
-                      if (e.key === "Escape") {
-                        e.stopPropagation();
-                        setNewCalOpen(false);
-                      }
-                    }}
-                  />
-                  <div className="cal-preset-row">
-                    {COLOR_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        aria-label={`Color ${preset}`}
-                        className={`cal-preset-swatch ${calendarColorClass(preset)} ${newCalColor === preset ? "is-active" : ""}`}
-                        onClick={() => setNewCalColor(preset)}
-                      />
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className="hearth-btn-primary"
-                    onClick={() => void handleCreateCalendar()}
-                  >
-                    Create local calendar
-                  </button>
-                </div>
-              )}
-
-              {calendars.map((cal) => {
+              {calendars
+                .filter((c) => !c.is_local_only && c.provider !== "local")
+                .map((cal) => {
                 const space = cal.space_id ? spaces.find((s) => s.id === cal.space_id) : null;
                 return (
                   <button
@@ -2794,7 +2719,7 @@ export function CalendarWorkspace({
                     className="nav-item"
                     data-testid={`calendar-toggle-${cal.id}`}
                     onClick={() => void handleToggleCalendarVisible(cal)}
-                    title={`${cal.name}${space ? ` · ${space.name}` : ""}${cal.is_local_only ? " · Local only" : ""}`}
+                    title={`${cal.name}${space ? ` · ${space.name}` : ""}`}
                   >
                     <span className="nav-item-left">
                       <span
@@ -2803,9 +2728,6 @@ export function CalendarWorkspace({
                         {cal.is_visible && <Icon name="check" size={12} />}
                       </span>
                       <span className="truncate">{cal.name}</span>
-                    </span>
-                    <span className="nav-item-right">
-                      {cal.is_local_only && <Icon name="lock" size={12} />}
                     </span>
                   </button>
                 );
@@ -3292,7 +3214,6 @@ export function CalendarWorkspace({
                                 ? "is-tentative"
                                 : "",
                               item.event.self_rsvp === "declined" ? "is-declined" : "",
-                              item.event.is_timeblock ? "is-timeblock" : "",
                             ]
                               .filter(Boolean)
                               .join(" ");
@@ -4086,7 +4007,7 @@ export function CalendarWorkspace({
                     </>
                   ) : (
                     <div className="cal-insp-section-head">
-                      <span className="cal-tz-offset">Local-only event · Zero network</span>
+                      <span className="cal-tz-offset">Cached locally · Private notes stay on device</span>
                       <span className="cal-privacy-pill">
                         <Icon name="lock" size={12} />
                         <span>Encrypted</span>

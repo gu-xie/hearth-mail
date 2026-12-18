@@ -10,7 +10,6 @@ export { ThreadInviteCard } from "./ThreadInviteCard";
 export type { ThreadInviteCardProps } from "./ThreadInviteCard";
 export {
   extractInviteFromMessages,
-  findNextFreeTimeblockSlot,
   parseFirstIcsInvite,
 } from "./icsPreview";
 export type { ExtractedThreadInvite } from "./icsPreview";
@@ -43,6 +42,7 @@ export {
   isSameLocalDay,
   layoutDayEvents,
   parseNaturalEventInput,
+  resolveDefaultCalendar,
   startOfLocalDay,
   startOfWeekMonday,
 } from "./calendarState";
