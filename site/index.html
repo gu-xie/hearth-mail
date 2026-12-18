@@ -10,7 +10,7 @@
   <link rel="apple-touch-icon" href="/assets/hearth-icon.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body class="showcase">
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="site-header">
@@ -20,9 +20,10 @@
         <span>Hearth Mail</span>
       </a>
       <nav class="site-nav" aria-label="Primary">
-        <a href="/#keyboard">Features</a>
-        <a href="/#calendar" class="nav-hide-sm">Calendar</a>
-        <a href="/#privacy" class="nav-hide-sm">Privacy</a>
+        <a href="#keyboard">Shortcuts</a>
+        <a href="#features" class="nav-hide-sm">Local AI</a>
+        <a href="#calendar" class="nav-hide-sm">Calendar</a>
+        <a href="#privacy" class="nav-hide-sm">Privacy</a>
         <a href="https://github.com/gu-xie/hearth-mail" class="nav-hide-sm">GitHub</a>
         <a class="nav-cta" href="https://github.com/gu-xie/hearth-mail/releases/latest">Download</a>
       </nav>
@@ -31,40 +32,81 @@
 
   <main id="main">
     <section class="hero" aria-labelledby="hero-title">
+      <svg class="waves" viewBox="0 0 1440 680" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="spectrum">
+            <stop stop-color="#ff812e"/>
+            <stop offset=".42" stop-color="#ff477d"/>
+            <stop offset="1" stop-color="#7864ff"/>
+          </linearGradient>
+          <path id="strand" d="M-160 340 C260 -280 280 690 740 365 S1180 -80 1600 290"/>
+        </defs>
+        <g fill="none" stroke="url(#spectrum)">
+            <use href="#strand" transform="translate(0 0) rotate(0.0 720 320)"/>
+            <use href="#strand" transform="translate(0 7) rotate(-0.42 720 320)"/>
+            <use href="#strand" transform="translate(0 14) rotate(-0.84 720 320)"/>
+            <use href="#strand" transform="translate(0 21) rotate(-1.26 720 320)"/>
+            <use href="#strand" transform="translate(0 28) rotate(-1.68 720 320)"/>
+            <use href="#strand" transform="translate(0 35) rotate(-2.1 720 320)"/>
+            <use href="#strand" transform="translate(0 42) rotate(-2.52 720 320)"/>
+            <use href="#strand" transform="translate(0 49) rotate(-2.94 720 320)"/>
+            <use href="#strand" transform="translate(0 56) rotate(-3.36 720 320)"/>
+            <use href="#strand" transform="translate(0 63) rotate(-3.78 720 320)"/>
+            <use href="#strand" transform="translate(0 70) rotate(-4.2 720 320)"/>
+            <use href="#strand" transform="translate(0 77) rotate(-4.62 720 320)"/>
+            <use href="#strand" transform="translate(0 84) rotate(-5.04 720 320)"/>
+            <use href="#strand" transform="translate(0 91) rotate(-5.46 720 320)"/>
+            <use href="#strand" transform="translate(0 98) rotate(-5.88 720 320)"/>
+            <use href="#strand" transform="translate(0 105) rotate(-6.3 720 320)"/>
+            <use href="#strand" transform="translate(0 112) rotate(-6.72 720 320)"/>
+            <use href="#strand" transform="translate(0 119) rotate(-7.14 720 320)"/>
+            <use href="#strand" transform="translate(0 126) rotate(-7.56 720 320)"/>
+            <use href="#strand" transform="translate(0 133) rotate(-7.9799999999999995 720 320)"/>
+            <use href="#strand" transform="translate(0 140) rotate(-8.4 720 320)"/>
+            <use href="#strand" transform="translate(0 147) rotate(-8.82 720 320)"/>
+            <use href="#strand" transform="translate(0 154) rotate(-9.24 720 320)"/>
+            <use href="#strand" transform="translate(0 161) rotate(-9.66 720 320)"/>
+            <use href="#strand" transform="translate(0 168) rotate(-10.08 720 320)"/>
+            <use href="#strand" transform="translate(0 175) rotate(-10.5 720 320)"/>
+            <use href="#strand" transform="translate(0 182) rotate(-10.92 720 320)"/>
+            <use href="#strand" transform="translate(0 189) rotate(-11.34 720 320)"/>
+            <use href="#strand" transform="translate(0 196) rotate(-11.76 720 320)"/>
+            <use href="#strand" transform="translate(0 203) rotate(-12.18 720 320)"/>
+            <use href="#strand" transform="translate(0 210) rotate(-12.6 720 320)"/>
+            <use href="#strand" transform="translate(0 217) rotate(-13.02 720 320)"/>
+        </g>
+      </svg>
       <div class="container">
-        <a class="eyebrow" href="https://github.com/gu-xie/hearth-mail">
-          <span class="pill">Open source</span>
-          Free &middot; AGPL-3.0 &middot; macOS &amp; Windows
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
-        </a>
-        <h1 id="hero-title">Inbox zero at keyboard speed.</h1>
-        <p class="hero-lead">
-          A keyboard-first mail client for Mac and Windows. AI sorts and drafts on a model you run, and Hearth never sees your mail.
-        </p>
+        <a class="eyebrow" href="https://github.com/gu-xie/hearth-mail">Free &amp; open source ↗</a>
+        <h1 id="hero-title">Your inbox, <em>in motion.</em></h1>
+        <p class="hero-lead">Mail and calendar for Mac and Windows. Sort your inbox and draft replies with AI that runs on your computer. Hearth never sees your mail.</p>
         <div class="cta-row">
-          <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>
-            Download for Mac
-          </a>
-          <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>
-            Download for Windows
-          </a>
-          <a class="button button-lg" href="https://github.com/gu-xie/hearth-mail">
-            View on GitHub
-          </a>
+          <a class="button button-primary button-lg" href="/download.html">Download Hearth Mail ↓</a>
+          <a class="button button-lg" href="#keyboard">Try Archive</a>
         </div>
-        <p class="hero-footnote">Mac: Apple Silicon. Windows 10/11: x64.</p>
-        <p class="hero-footnote hero-tagline">For people who live in their inbox and keep their hands on the keyboard.</p>
-
-        <div class="hero-stage">
+        <p class="hero-footnote">macOS on Apple Silicon &nbsp; · &nbsp; Windows 10/11 x64</p>
+        <fieldset class="hero-stage">
+          <legend class="visually-hidden">Explore Hearth Mail screenshots</legend>
+          <div class="switcher">
+            <label><input type="radio" name="view" class="visually-hidden" checked>Inbox</label>
+            <label><input type="radio" name="view" class="visually-hidden">Peek</label>
+            <label><input type="radio" name="view" class="visually-hidden">Calendar</label>
+          </div>
           <figure class="hero-shot">
             <picture>
               <source srcset="/assets/hearth-main.png" media="(prefers-color-scheme: dark)" width="2560" height="1560">
               <img src="/assets/hearth-main-light.png" alt="Hearth Mail window with synthetic demo mail: a sidebar with split-inbox categories, Drafts, and Sent, a thread list, and an open thread from Maya Lin." width="2560" height="1560">
             </picture>
+            <picture>
+              <source srcset="/assets/hearth-calendar-peek.png" media="(prefers-color-scheme: dark)" width="2560" height="1560">
+              <img src="/assets/hearth-calendar-peek-light.png" alt="Hearth Mail inbox with the collapsible right-hand Calendar Peek rail open beside an email thread, showing today's schedule and Propose times." width="2560" height="1560">
+            </picture>
+            <picture>
+              <source srcset="/assets/hearth-calendar.png" media="(prefers-color-scheme: dark)" width="2560" height="1560">
+              <img src="/assets/hearth-calendar-light.png" alt="Hearth Mail Calendar workspace with synthetic demo events: Week view, dual timezone gutter (PT and CST), Mini Month calendar, Up-Next Join pill, and Event Inspector with local Meeting Prep from recent mail and RSVP controls." width="2560" height="1560">
+            </picture>
           </figure>
-        </div>
+        </fieldset>
       </div>
     </section>
 
@@ -72,8 +114,21 @@
       <div class="container">
         <div class="section-head">
           <p class="section-kicker">Keyboard-first</p>
-          <h2 class="section-heading" id="keyboard-title">Every action is one key.</h2>
+          <h2 class="section-heading" id="keyboard-title">One thread at a time.</h2>
           <p class="section-sub">Archive, reply, search and undo without touching the mouse.</p>
+        </div>
+        <div class="practice">
+          <div>
+            <h3>Try archiving a thread</h3>
+            <p>Choose Archive to clear the first message. Undo brings it back.</p>
+            <input class="visually-hidden" id="archive-demo" type="checkbox" aria-label="Archive the sample thread">
+            <label for="archive-demo"><span><kbd>E</kbd> Archive</span><span><kbd>Z</kbd> Undo</span></label>
+          </div>
+          <div class="threads">
+            <div><strong>Studio Team</strong>Friday’s design review</div>
+            <div><strong>North Press</strong>Proofs ready for pickup</div>
+            <div><strong>Garden Club</strong>Saturday planting day</div>
+          </div>
         </div>
         <div class="keys-grid">
           <article class="card key-card"><div class="keys"><kbd>J</kbd><kbd>K</kbd></div><h3>Move through threads</h3><p>Next and previous thread.</p></article>
