@@ -136,7 +136,7 @@ import { useCalendarState } from "./app/useCalendarState";
 import { useDraftSync } from "./app/useDraftSync";
 import {
   CalendarWorkspace,
-  findNextFreeTimeblockSlot,
+  resolveDefaultCalendar,
   getLocalTimezoneIana,
   type ExtractedThreadInvite,
   type MeetingPrepBrief,
@@ -1728,51 +1728,6 @@ function MainApp() {
     [],
   );
 
-  const handleTimeblockThread = useCallback(
-    async (thread: Thread) => {
-      const targetCal =
-        calendarList.find((c) => c.is_local_only && !c.is_primary) ??
-        calendarList.find((c) => c.is_primary) ??
-        calendarList[0];
-      if (!targetCal) return;
-      const { startAt, endAt } = findNextFreeTimeblockSlot(
-        calendarEvents,
-        new Date(),
-        45,
-        config.calendar?.work_day_start_hour ?? 9,
-        config.calendar?.work_day_end_hour ?? 18,
-      );
-      try {
-        const created = await calendarApi.createEvent({
-          calendar_id: targetCal.id,
-          title: `Reply: ${thread.subject || "(No subject)"}`,
-          description: thread.snippet || "",
-          start_at: startAt.toISOString(),
-          end_at: endAt.toISOString(),
-          timezone: getLocalTimezoneIana(),
-          linked_thread_id: thread.id,
-          is_timeblock: true,
-          self_rsvp: "accepted",
-        });
-        void refreshEvents();
-        setSentNotice({
-          message: `Timeblocked "${thread.subject || "thread"}" on Calendar`,
-        });
-        setCalendarFocusEventId(created.id);
-      } catch {
-        setSentNotice({ message: "Could not create calendar timeblock." });
-      }
-    },
-    [
-      calendarList,
-      calendarEvents,
-      calendarApi,
-      refreshEvents,
-      config.calendar?.work_day_start_hour,
-      config.calendar?.work_day_end_hour,
-    ],
-  );
-
   const [caldavSyncing, setCaldavSyncing] = useState(false);
 
   const handleSyncCaldav = useCallback(async () => {
@@ -1835,8 +1790,16 @@ function MainApp() {
       invite: ExtractedThreadInvite,
       rsvp: "accepted" | "tentative" | "declined" | "needs_action",
     ) => {
-      const targetCal = calendarList.find((c) => c.is_primary) ?? calendarList[0];
-      if (!targetCal) return;
+      const targetCal = resolveDefaultCalendar(
+        calendarList,
+        config.calendar?.default_calendar_id,
+      );
+      if (!targetCal) {
+        setSentNotice({
+          message: "Connect Google Calendar or a CalDAV calendar in Settings first.",
+        });
+        return;
+      }
       const existing = calendarEvents.find((ev) => ev.uid === invite.uid);
       if (existing) {
         await calendarApi.updateEvent({
@@ -1866,7 +1829,7 @@ function MainApp() {
       void refreshEvents();
       setSentNotice({ message: `Saved RSVP for "${invite.title}" on Calendar` });
     },
-    [calendarList, calendarEvents, calendarApi, refreshEvents],
+    [calendarList, calendarEvents, calendarApi, refreshEvents, config.calendar?.default_calendar_id],
   );
 
   const handlePrepMeeting = useCallback(
@@ -2084,7 +2047,6 @@ function MainApp() {
               onSwitchToCalendar={handleOpenCalendar}
               calendars={calendarList}
               calendarEvents={calendarEvents}
-              onTimeblockThread={(thr) => void handleTimeblockThread(thr)}
               onConfirmInviteRsvp={handleConfirmInviteRsvp}
               accountTabSources={shownAccountTabSources}
               openThreadRequest={openThreadRequest}

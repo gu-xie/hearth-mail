@@ -17,6 +17,7 @@ import {
   formatSharedSlotsText,
   layoutDayEvents,
   parseNaturalEventInput,
+  resolveDefaultCalendar,
   type CalendarWorkspaceApi,
 } from "../index";
 import { setPlatformOverrideForTest } from "../../shared/platform";
@@ -33,14 +34,14 @@ const SAMPLE_CALENDARS: Calendar[] = [
     id: "cal-work",
     account_id: null,
     space_id: null,
-    provider: "local",
-    provider_calendar_id: null,
+    provider: "google",
+    provider_calendar_id: "product@example.com",
     name: "Product",
     color_preset: "cobalt",
     is_primary: true,
     is_visible: true,
     is_read_only: false,
-    is_local_only: true,
+    is_local_only: false,
     sync_token: null,
     sort_order: 0,
     created_at: "2026-01-01T00:00:00Z",
@@ -50,14 +51,14 @@ const SAMPLE_CALENDARS: Calendar[] = [
     id: "cal-personal",
     account_id: null,
     space_id: null,
-    provider: "local",
-    provider_calendar_id: null,
+    provider: "caldav",
+    provider_calendar_id: "https://cal.example.com/personal/",
     name: "Personal",
     color_preset: "emerald",
     is_primary: false,
     is_visible: true,
     is_read_only: false,
-    is_local_only: true,
+    is_local_only: false,
     sync_token: null,
     sort_order: 1,
     created_at: "2026-01-01T00:00:00Z",
@@ -955,13 +956,14 @@ describe("CalendarWorkspace UI", () => {
     });
     expect(onSecondaryTimezonesChange).toHaveBeenCalledWith([]);
 
-    // Clicking '+' on Calendars auto-expands the section and shows the inline creator
+    // No '+' local calendar creator button; expanding Calendars lists synced calendars
+    expect(container.querySelector('button[aria-label="New calendar"]')).toBeNull();
     await act(async () => {
-      (container!.querySelector('button[aria-label="New calendar"]') as HTMLButtonElement).click();
+      calToggle.click();
     });
     expect(calToggle.getAttribute("aria-expanded")).toBe("true");
     expect(container.querySelector('[data-testid="calendar-toggle-cal-work"]')).toBeTruthy();
-    expect(container.querySelector(".cal-inline-create")).toBeTruthy();
+    expect(container.querySelector(".cal-inline-create")).toBeNull();
   });
 
   it("defaults popup to Coming Up instead of oldest event, shows Today/Needs RSVP/Next 14 Days, and navigates on click", async () => {
@@ -1852,5 +1854,100 @@ describe("CalendarWorkspace UI", () => {
     } finally {
       Object.defineProperty(window, "innerWidth", { value: prevWidth, configurable: true });
     }
+  });
+
+  it("resolves default_calendar_id skipping read-only/local calendars and honors it on slot click", async () => {
+    const localCal: Calendar = {
+      ...SAMPLE_CALENDARS[0],
+      id: "cal-local",
+      provider: "local",
+      is_local_only: true,
+      is_primary: true,
+    };
+    const readOnlyCal: Calendar = {
+      ...SAMPLE_CALENDARS[0],
+      id: "cal-ro",
+      is_read_only: true,
+    };
+    expect(resolveDefaultCalendar([localCal, readOnlyCal], "cal-local")).toBeNull();
+    expect(
+      resolveDefaultCalendar([localCal, SAMPLE_CALENDARS[0], SAMPLE_CALENDARS[1]], "cal-personal")
+        ?.id,
+    ).toBe("cal-personal");
+    expect(resolveDefaultCalendar([localCal, SAMPLE_CALENDARS[0], SAMPLE_CALENDARS[1]], null)?.id)
+      .toBe("cal-work");
+    expect(resolveDefaultCalendar([localCal, SAMPLE_CALENDARS[0], SAMPLE_CALENDARS[1]], "missing")
+      ?.id).toBe("cal-work");
+
+    const api = createStubApi();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={[localCal, ...SAMPLE_CALENDARS]}
+          events={[]}
+          calendarConfig={{
+            default_view: "week",
+            week_starts_on: "monday",
+            work_day_start_hour: 9,
+            work_day_end_hour: 18,
+            secondary_timezones: [],
+            default_calendar_id: "cal-personal",
+            caldav_accounts: [],
+          }}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    const firstSlot = container.querySelector(".cal-hour-slot") as HTMLElement;
+    await act(async () => {
+      firstSlot.click();
+    });
+    const saveBtn = container.querySelector(
+      '[data-testid="cal-draft-save-btn"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      saveBtn.click();
+    });
+    expect(api.createEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ calendar_id: "cal-personal" }),
+    );
+
+    // With 0 writable synced calendars, Share Times copy shows combined toast instead of overwriting warning
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={[localCal, readOnlyCal]}
+          events={[]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+    await act(async () => {
+      (container!.querySelector('[data-testid="cal-share-times-btn"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (container!.querySelector(".cal-hour-slot") as HTMLElement).click();
+    });
+    await act(async () => {
+      (container!.querySelector(".cal-send-cta") as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="cal-toast"]')?.textContent).toContain(
+      "connect Google Calendar or a CalDAV calendar in Settings to place holds",
+    );
+    expect(api.createEvent).toHaveBeenCalledTimes(1);
   });
 });

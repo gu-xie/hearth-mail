@@ -740,6 +740,7 @@ export interface CalendarConfig {
   work_day_start_hour: number;
   work_day_end_hour: number;
   secondary_timezones: string[];
+  default_calendar_id?: string | null;
   caldav_accounts: CalDavAccountConfig[];
 }
 

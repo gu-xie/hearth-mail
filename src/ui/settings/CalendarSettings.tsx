@@ -17,7 +17,10 @@ import {
   type ImportIcsResult,
   type TestCalDavRequest,
 } from "../../contracts";
-import { DEFAULT_SECONDARY_TIMEZONES } from "../calendar/calendarState";
+import {
+  DEFAULT_SECONDARY_TIMEZONES,
+  resolveDefaultCalendar,
+} from "../calendar/calendarState";
 import { Icon } from "../shared/Icon";
 import {
   deviceNoun,
@@ -73,6 +76,7 @@ const DEFAULT_CALENDAR_CONFIG: CalendarConfig = {
   work_day_start_hour: 9,
   work_day_end_hour: 18,
   secondary_timezones: ["pt"],
+  default_calendar_id: null,
   caldav_accounts: [],
 };
 
@@ -151,6 +155,7 @@ export function resolveCalendarConfig(config: AppConfig): CalendarConfig {
     secondary_timezones: Array.isArray(c.secondary_timezones)
       ? c.secondary_timezones
       : ["pt"],
+    default_calendar_id: c.default_calendar_id ?? null,
     caldav_accounts: Array.isArray(c.caldav_accounts) ? c.caldav_accounts : [],
   };
 }
@@ -181,6 +186,26 @@ export function CalendarSettings({
   const [icsStatus, setIcsStatus] = useState<string | null>(null);
   const [icsError, setIcsError] = useState<string | null>(null);
   const resolvedIcsApi = icsApi ?? (isTauriRuntime() ? TAURI_ICS_API : null);
+  const [availableCalendars, setAvailableCalendars] = useState<Calendar[]>([]);
+
+  const refreshCalendars = useCallback(async () => {
+    if (!resolvedIcsApi) return;
+    try {
+      const list = await resolvedIcsApi.listCalendars();
+      if (Array.isArray(list)) {
+        setAvailableCalendars(
+          list.filter((c) => !c.is_read_only && !c.is_local_only && c.provider !== "local"),
+        );
+      }
+    } catch {
+      // Keep prior calendar list if backend listing is unavailable.
+    }
+  }, [resolvedIcsApi]);
+
+  const notifyCalendarsChanged = useCallback(() => {
+    void refreshCalendars();
+    onCalendarsChanged?.();
+  }, [refreshCalendars, onCalendarsChanged]);
 
   const handleImportIcsFile = useCallback(
     async (file: File) => {
@@ -191,11 +216,9 @@ export function CalendarSettings({
       try {
         const text = await file.text();
         const cals = await resolvedIcsApi.listCalendars();
-        const target =
-          cals.find((c) => !c.is_read_only && c.is_primary) ??
-          cals.find((c) => !c.is_read_only);
+        const target = resolveDefaultCalendar(cals, calCfg.default_calendar_id);
         if (!target) {
-          setIcsError("No writable calendar available to import into.");
+          setIcsError("Connect Google Calendar or a CalDAV calendar first to import events.");
           return;
         }
         const res = await resolvedIcsApi.importIcsEvents({
@@ -204,7 +227,7 @@ export function CalendarSettings({
         });
         const count = res.imported.length + res.updated_count;
         setIcsStatus(`Imported ${count} event${count === 1 ? "" : "s"} from ${file.name}.`);
-        onCalendarsChanged?.();
+        notifyCalendarsChanged();
       } catch (err) {
         setIcsError(
           err instanceof Error ? err.message : `Could not import ${file.name}.`,
@@ -213,7 +236,7 @@ export function CalendarSettings({
         setIcsBusy(false);
       }
     },
-    [resolvedIcsApi, onCalendarsChanged],
+    [resolvedIcsApi, calCfg.default_calendar_id, notifyCalendarsChanged],
   );
 
   const handleExportPrimaryIcs = useCallback(async () => {
@@ -223,7 +246,11 @@ export function CalendarSettings({
     setIcsError(null);
     try {
       const cals = await resolvedIcsApi.listCalendars();
-      const primary = cals.find((c) => c.is_primary) ?? cals[0];
+      const synced = cals.filter((c) => !c.is_local_only && c.provider !== "local");
+      const primary =
+        resolveDefaultCalendar(synced, calCfg.default_calendar_id) ??
+        synced.find((c) => c.is_primary) ??
+        synced[0];
       if (!primary) {
         setIcsError("No calendar available to export.");
         return;
@@ -247,7 +274,7 @@ export function CalendarSettings({
     } finally {
       setIcsBusy(false);
     }
-  }, [resolvedIcsApi]);
+  }, [resolvedIcsApi, calCfg.default_calendar_id]);
   const [gcalStatus, setGcalStatus] = useState<string | null>(null);
   const [gcalError, setGcalError] = useState<string | null>(null);
   const [caldavExpanded, setCaldavExpanded] = useState(
@@ -313,7 +340,8 @@ export function CalendarSettings({
   useEffect(() => {
     void refreshGoogleAccounts();
     void refreshAccounts();
-  }, [refreshGoogleAccounts, refreshAccounts]);
+    void refreshCalendars();
+  }, [refreshGoogleAccounts, refreshAccounts, refreshCalendars]);
 
   const handleConnectGoogleCalendar = async (accountId: string) => {
     if (!resolvedGoogleApi) {
@@ -329,7 +357,7 @@ export function CalendarSettings({
         `Connected Google Calendar for ${res.email} (${res.calendar_count} calendar${res.calendar_count === 1 ? "" : "s"}).`,
       );
       await refreshGoogleAccounts();
-      onCalendarsChanged?.();
+      notifyCalendarsChanged();
     } catch (err) {
       setGcalError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -352,7 +380,7 @@ export function CalendarSettings({
         );
       }
       await refreshGoogleAccounts();
-      onCalendarsChanged?.();
+      notifyCalendarsChanged();
     } catch (err) {
       setGcalError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -375,7 +403,7 @@ export function CalendarSettings({
         "Disconnected Google Calendar (your Gmail mail connection is unchanged).",
       );
       await refreshGoogleAccounts();
-      onCalendarsChanged?.();
+      notifyCalendarsChanged();
     } catch (err) {
       setGcalError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -462,7 +490,7 @@ export function CalendarSettings({
         `Connected "${created.display_name}" and synced calendars directly to this ${deviceNoun()}.`,
       );
       await refreshAccounts();
-      onCalendarsChanged?.();
+      notifyCalendarsChanged();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -485,7 +513,7 @@ export function CalendarSettings({
         );
       }
       await refreshAccounts();
-      onCalendarsChanged?.();
+      notifyCalendarsChanged();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -503,7 +531,7 @@ export function CalendarSettings({
       setConfirmRemoveId(null);
       setStatusMessage("Disconnected CalDAV account and removed credentials.");
       await refreshAccounts();
-      onCalendarsChanged?.();
+      notifyCalendarsChanged();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -540,6 +568,39 @@ export function CalendarSettings({
         </div>
 
         <div className="hearth-form-grid">
+          <label className="hearth-field">
+            <span className="hearth-field-label">Default calendar</span>
+            <select
+              className="hearth-select"
+              data-testid="calendar-default-calendar-select"
+              value={
+                calCfg.default_calendar_id &&
+                availableCalendars.some((c) => c.id === calCfg.default_calendar_id)
+                  ? calCfg.default_calendar_id
+                  : ""
+              }
+              disabled={availableCalendars.length === 0}
+              onChange={(e) =>
+                updateCalendarConfig({
+                  default_calendar_id: e.target.value || null,
+                })
+              }
+            >
+              {availableCalendars.length === 0 ? (
+                <option value="">Connect a calendar below</option>
+              ) : (
+                <>
+                  <option value="">Automatic (primary calendar)</option>
+                  {availableCalendars.map((cal) => (
+                    <option key={cal.id} value={cal.id}>
+                      {cal.name}
+                    </option>
+                  ))}
+                </>
+              )}
+            </select>
+          </label>
+
           <label className="hearth-field">
             <span className="hearth-field-label">Default view</span>
             <select

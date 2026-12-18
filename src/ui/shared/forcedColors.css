@@ -1961,11 +1961,6 @@
     background: Highlight !important;
   }
 
-  :root .cal-peek-event.is-timeblock::before {
-    background: transparent !important;
-    border-right: 4px dotted Highlight !important;
-  }
-
   :root .cal-peek-rail {
     background: Canvas !important;
     border-left: 1px solid CanvasText !important;

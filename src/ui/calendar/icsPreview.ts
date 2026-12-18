@@ -1,5 +1,4 @@
-import type { CalendarAttendee, CalendarEvent, Message } from "../../contracts";
-import { findConflictingEvent } from "./calendarState";
+import type { CalendarAttendee, Message } from "../../contracts";
 
 export interface ExtractedThreadInvite {
   uid: string;
@@ -254,48 +253,3 @@ export function extractInviteFromMessages(
   return null;
 }
 
-/**
- * Finds the next available 45-minute window starting at the next half-hour mark
- * during working hours (09:00–18:00) for Email-to-Timeblock.
- */
-export function findNextFreeTimeblockSlot(
-  events: readonly CalendarEvent[],
-  now: Date = new Date(),
-  durationMinutes = 45,
-  workStartHour = 9,
-  workEndHour = 18,
-): { startAt: Date; endAt: Date } {
-  const safeStart = Math.max(0, Math.min(22, Math.floor(workStartHour)));
-  const safeEnd = Math.max(safeStart + 1, Math.min(23, Math.floor(workEndHour)));
-  const candidate = new Date(now.getTime());
-  candidate.setSeconds(0, 0);
-  const mins = candidate.getMinutes();
-  if (mins === 0) {
-    candidate.setMinutes(30);
-  } else if (mins <= 30) {
-    candidate.setMinutes(30);
-  } else {
-    candidate.setHours(candidate.getHours() + 1, 0, 0, 0);
-  }
-
-  for (let attempt = 0; attempt < 96; attempt++) {
-    const hr = candidate.getHours();
-    if (hr < safeStart) {
-      candidate.setHours(safeStart, 0, 0, 0);
-    } else if (hr >= safeEnd) {
-      candidate.setDate(candidate.getDate() + 1);
-      candidate.setHours(safeStart, 0, 0, 0);
-    }
-    const endAt = new Date(candidate.getTime() + durationMinutes * 60_000);
-    if (!findConflictingEvent(events, candidate, endAt)) {
-      return { startAt: new Date(candidate.getTime()), endAt };
-    }
-    candidate.setMinutes(candidate.getMinutes() + 30);
-  }
-
-  const fallbackStart = new Date(now.getTime() + 30 * 60_000);
-  return {
-    startAt: fallbackStart,
-    endAt: new Date(fallbackStart.getTime() + durationMinutes * 60_000),
-  };
-}

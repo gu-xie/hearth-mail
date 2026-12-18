@@ -1430,6 +1430,14 @@ mod tests {
             false,
             &ts(ChronoDuration::days(2)),
         );
+        db.create_caldav_calendar(
+            "Work",
+            crate::types::SpaceColorPreset::Cobalt,
+            "https://cal.example.com/work/",
+            None,
+        )
+        .unwrap();
+        let cal_id = db.list_calendars().unwrap()[0].id.clone();
         db.with_connection(|conn| {
             conn.execute(
                 "INSERT INTO calendar_events (
@@ -1437,11 +1445,11 @@ mod tests {
                     start_at, end_at, timezone, is_all_day, status,
                     self_rsvp, linked_thread_id, is_timeblock, created_at, updated_at
                  ) VALUES (
-                    'ev-1', 'cal-local-personal', 'uid-1', 'Weekly sync', '',
+                    'ev-1', ?3, 'uid-1', 'Weekly sync', '',
                     ?1, ?2, 'UTC', 0, 'confirmed',
                     'accepted', 't-invite', 0, ?1, ?1
                  )",
-                params![ts(ChronoDuration::days(2)), ts(ChronoDuration::days(1))],
+                params![ts(ChronoDuration::days(2)), ts(ChronoDuration::days(1)), cal_id],
             )?;
             Ok(())
         })

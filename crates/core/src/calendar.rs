@@ -15,8 +15,6 @@ use crate::error::{HearthError, Result};
 use crate::ics::{export_events_to_ics, extract_video_url, parse_ics_events};
 use crate::types::SpaceColorPreset;
 
-pub const DEFAULT_LOCAL_CALENDAR_ID: &str = "cal-local-personal";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CalendarProviderKind {
@@ -495,57 +493,11 @@ impl Database {
         })
     }
 
-    pub fn create_calendar(&self, req: &CreateCalendarRequest) -> Result<Calendar> {
-        let name = req.name.trim();
-        if name.is_empty() {
-            return Err(HearthError::Config(
-                "Calendar name cannot be empty.".to_string(),
-            ));
-        }
-        if name.chars().count() > 48 {
-            return Err(HearthError::Config(
-                "Calendar name must be 48 characters or fewer.".to_string(),
-            ));
-        }
-        let now = Utc::now();
-        let now_str = now.to_rfc3339();
-        let id = format!("cal-{}", Uuid::new_v4());
-
-        self.with_connection(|conn| {
-            let max_order: i64 = conn.query_row(
-                "SELECT COALESCE(MAX(sort_order), -1) FROM calendars",
-                [],
-                |row| row.get(0),
-            )?;
-            let sort_order = max_order + 1;
-            conn.execute(
-                "INSERT INTO calendars (
-                    id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
-                    is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
-                    created_at, updated_at
-                ) VALUES (?1, ?2, ?3, 'local', NULL, ?4, ?5, 0, 1, 0, ?6, NULL, ?7, ?8, ?9)",
-                params![
-                    id,
-                    req.account_id,
-                    req.space_id,
-                    name,
-                    req.color_preset.as_str(),
-                    i64::from(req.is_local_only),
-                    sort_order,
-                    now_str,
-                    now_str,
-                ],
-            )?;
-            let cal = conn.query_row(
-                "SELECT id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
-                        is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
-                        created_at, updated_at
-                 FROM calendars WHERE id = ?1",
-                params![id],
-                row_to_calendar,
-            )?;
-            Ok(cal)
-        })
+    pub fn create_calendar(&self, _req: &CreateCalendarRequest) -> Result<Calendar> {
+        Err(HearthError::Config(
+            "Local-only calendars are not supported. Connect Google Calendar or a CalDAV calendar in Settings."
+                .to_string(),
+        ))
     }
 
     pub fn create_caldav_calendar(
@@ -771,25 +723,17 @@ impl Database {
 
     pub fn delete_calendar(&self, calendar_id: &str) -> Result<()> {
         self.with_connection(|conn| {
-            let is_primary: Option<i64> = conn
+            let exists: Option<i64> = conn
                 .query_row(
-                    "SELECT is_primary FROM calendars WHERE id = ?1",
+                    "SELECT 1 FROM calendars WHERE id = ?1",
                     params![calendar_id],
                     |row| row.get(0),
                 )
                 .optional()?;
-            match is_primary {
-                None => {
-                    return Err(HearthError::Config(format!(
-                        "Calendar not found: {calendar_id}"
-                    )))
-                }
-                Some(1) => {
-                    return Err(HearthError::Config(
-                        "Cannot delete the primary local calendar.".to_string(),
-                    ))
-                }
-                _ => {}
+            if exists.is_none() {
+                return Err(HearthError::Config(format!(
+                    "Calendar not found: {calendar_id}"
+                )));
             }
             conn.execute("DELETE FROM calendars WHERE id = ?1", params![calendar_id])?;
             Ok(())
@@ -1410,20 +1354,30 @@ mod tests {
     #[test]
     fn calendar_crud_private_notes_and_ics_isolation() {
         let db = Database::open_in_memory().expect("in-memory db opens");
-        let initial = db.list_calendars().expect("lists seeded calendar");
-        assert!(initial.iter().any(|c| c.id == DEFAULT_LOCAL_CALENDAR_ID && c.is_primary));
+        let initial = db.list_calendars().expect("lists calendars");
+        assert!(initial.is_empty(), "migration 0019 removes seeded local calendars");
 
-        let work = db
+        // Creating a local-only calendar is rejected.
+        assert!(db
             .create_calendar(&CreateCalendarRequest {
-                name: "Product".to_string(),
+                name: "Local".to_string(),
                 color_preset: SpaceColorPreset::Cobalt,
                 space_id: None,
                 account_id: None,
                 is_local_only: true,
             })
-            .expect("creates work calendar");
+            .is_err());
+
+        let work = db
+            .create_caldav_calendar(
+                "Product",
+                SpaceColorPreset::Cobalt,
+                "https://cal.example.com/product/",
+                None,
+            )
+            .expect("creates synced calendar");
         assert_eq!(work.name, "Product");
-        assert!(work.is_local_only);
+        assert!(!work.is_local_only);
 
         let start = Utc::now();
         let end = start + Duration::hours(1);
@@ -1477,8 +1431,8 @@ mod tests {
         assert!(ics.contains("Design Critique"));
         assert!(!ics.contains("PRIVATE-LOCAL-ONLY-THOUGHT"));
 
-        // Primary calendar cannot be deleted; secondary calendar can.
-        assert!(db.delete_calendar(DEFAULT_LOCAL_CALENDAR_ID).is_err());
+        // Deleting a calendar cascades to its events; deleting missing fails.
+        assert!(db.delete_calendar("cal-does-not-exist").is_err());
         db.delete_calendar(&work.id).expect("deletes work calendar");
         assert!(db.get_calendar_event(&ev.id).unwrap().is_none());
     }
@@ -1486,13 +1440,21 @@ mod tests {
     #[test]
     fn import_ics_deduplicates_by_uid() {
         let db = Database::open_in_memory().expect("in-memory db opens");
+        let cal = db
+            .create_caldav_calendar(
+                "Work",
+                SpaceColorPreset::Cobalt,
+                "https://cal.example.com/work/",
+                None,
+            )
+            .expect("creates synced calendar");
         let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
 UID:dedup-1@example.com\r\nDTSTART:20261217T160000Z\r\nDTEND:20261217T164500Z\r\n\
 SUMMARY:Initial Title\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
         let first = db
             .import_ics_events(&ImportIcsRequest {
-                calendar_id: DEFAULT_LOCAL_CALENDAR_ID.to_string(),
+                calendar_id: cal.id.clone(),
                 ics_content: ics.to_string(),
                 linked_thread_id: None,
             })
@@ -1504,7 +1466,7 @@ SUMMARY:Initial Title\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let updated_ics = ics.replace("Initial Title", "Updated Title");
         let second = db
             .import_ics_events(&ImportIcsRequest {
-                calendar_id: DEFAULT_LOCAL_CALENDAR_ID.to_string(),
+                calendar_id: cal.id,
                 ics_content: updated_ics,
                 linked_thread_id: None,
             })

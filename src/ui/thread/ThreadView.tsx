@@ -159,8 +159,6 @@ export interface ThreadViewProps {
   ) => Promise<void> | void;
   /** Jumps to Calendar optionally focused on a specific event ID. */
   onViewInCalendar?: (eventId?: string) => void;
-  /** Blocks focus time on Calendar linked to this email thread. */
-  onTimeblockThread?: (thread: Thread) => void;
   /** Whether the Calendar Peek rail is currently open. */
   calendarPeekOpen?: boolean;
   /** Toggles the right-hand Calendar Peek rail in Mail. */
@@ -303,7 +301,6 @@ export function ThreadView({
   calendarEvents = [],
   onConfirmInviteRsvp,
   onViewInCalendar,
-  onTimeblockThread,
   calendarPeekOpen = false,
   onToggleCalendarPeek,
 }: ThreadViewProps) {
@@ -946,7 +943,6 @@ export function ThreadView({
   const hasSecondaryToolbar =
     messages.length > 1 ||
     Boolean(onPopout) ||
-    Boolean(onTimeblockThread) ||
     Boolean(onToggleCalendarPeek);
   const aiPillBaseTitle = activeThread.ai_provider_id
     ? `AI classification from ${activeThread.ai_provider_id}`
@@ -1108,20 +1104,6 @@ export function ThreadView({
         </div>
         {hasSecondaryToolbar && (
           <div className="toolbar-group toolbar-group-secondary" data-tauri-drag-region>
-            {onTimeblockThread && !isSpam && (
-              <button
-                type="button"
-                className="btn-triage toolbar-btn"
-                data-testid="reader-timeblock-btn"
-                onClick={() => onTimeblockThread(activeThread)}
-                title="Timeblock on Calendar (T)"
-                aria-label="Timeblock on Calendar"
-              >
-                <Icon name="clock" />
-                <span className="toolbar-btn-label">Timeblock</span>
-                <KeyboardHint>T</KeyboardHint>
-              </button>
-            )}
             {onToggleCalendarPeek && (
               <button
                 type="button"

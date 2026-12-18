@@ -805,6 +805,26 @@ export function findConflictingEvent(
   return null;
 }
 
+export function resolveDefaultCalendar(
+  calendars: readonly Calendar[],
+  defaultCalendarId?: string | null,
+  options?: { visibleOnly?: ReadonlySet<string> },
+): Calendar | null {
+  const writable = calendars.filter(
+    (c) =>
+      !c.is_read_only &&
+      !c.is_local_only &&
+      c.provider !== "local" &&
+      (!options?.visibleOnly || options.visibleOnly.has(c.id)),
+  );
+  if (writable.length === 0) return null;
+  if (defaultCalendarId) {
+    const chosen = writable.find((c) => c.id === defaultCalendarId);
+    if (chosen) return chosen;
+  }
+  return writable.find((c) => c.is_primary) ?? writable[0];
+}
+
 /**
  * Deterministic, 100% on-device natural-language event parser (zero network calls).
  * Supports phrases like:
@@ -816,6 +836,7 @@ export function parseNaturalEventInput(
   referenceDate: Date,
   calendars: readonly Calendar[],
   existingEvents: readonly CalendarEvent[],
+  defaultCalendarId?: string | null,
 ): ParsedNaturalEvent {
   const input = raw.trim();
   const baseDay = startOfLocalDay(referenceDate);
@@ -911,13 +932,15 @@ export function parseNaturalEventInput(
   const location = locationMatch ? locationMatch[1].trim() : null;
 
   const calTagMatch = input.match(/\/([a-z0-9_-]+)/i);
-  let calendarId = calendars.find((c) => c.is_primary)?.id ?? calendars[0]?.id ?? "cal-local-personal";
+  const syncedWritable = calendars.filter(
+    (c) => !c.is_read_only && !c.is_local_only && c.provider !== "local",
+  );
+  let calendarId =
+    resolveDefaultCalendar(calendars, defaultCalendarId)?.id ?? "";
   if (calTagMatch) {
     const slug = calTagMatch[1].toLowerCase();
-    const matchedCal = calendars.find(
-      (c) =>
-        c.name.toLowerCase().includes(slug) ||
-        (slug === "local" && c.is_local_only),
+    const matchedCal = syncedWritable.find((c) =>
+      c.name.toLowerCase().includes(slug),
     );
     if (matchedCal) calendarId = matchedCal.id;
   }
