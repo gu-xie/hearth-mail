@@ -23,15 +23,15 @@ pub const HEARTH_GOOGLE_CLIENT_SECRET_ENV: &str = "HEARTH_GOOGLE_CLIENT_SECRET";
 /// Build-time environment variable controlling whether new Google Calendar OAuth connections
 /// are enabled (`"1"` or `"true"` enables; `"0"` or `"false"` disables).
 ///
-/// Defaults to `true` in debug/test builds and [`GOOGLE_CALENDAR_OAUTH_ENABLED_IN_RELEASE`] in
-/// release builds until Google OAuth verification for the Calendar scopes completes.
+/// Defaults to `true` in debug/test builds and [`GOOGLE_CALENDAR_OAUTH_ENABLED_IN_RELEASE`]
+/// (`true`) in release builds. Set to `"0"` or `"false"` at build time to disable new connections.
 pub const HEARTH_ENABLE_GOOGLE_CALENDAR_OAUTH_ENV: &str = "HEARTH_ENABLE_GOOGLE_CALENDAR_OAUTH";
 
 /// Centralized release toggle for new Google Calendar OAuth authorizations.
 ///
-/// Flip to `true` once Google OAuth verification approves the Calendar scopes
-/// (`calendar.calendarlist.readonly` and `calendar.events`).
-pub const GOOGLE_CALENDAR_OAUTH_ENABLED_IN_RELEASE: bool = false;
+/// Enabled by default so users can connect optional Google Calendar sync in release builds;
+/// override with `HEARTH_ENABLE_GOOGLE_CALENDAR_OAUTH=0` at build time if a build should gate it.
+pub const GOOGLE_CALENDAR_OAUTH_ENABLED_IN_RELEASE: bool = true;
 
 /// User-facing reconnect notice applied during migration of legacy BYO Google OAuth accounts.
 pub const LEGACY_BYO_RECONNECT_MESSAGE: &str = "Hearth Mail has simplified Google sign-in. Please reconnect your Google account to continue syncing. Your existing mail and settings will remain on this device.";
@@ -244,11 +244,11 @@ mod tests {
 
     #[test]
     fn calendar_oauth_release_gate_defaults_and_overrides() {
-        // Release default is disabled until Google verification clears.
-        const { assert!(!GOOGLE_CALENDAR_OAUTH_ENABLED_IN_RELEASE) };
-        assert!(!parse_google_calendar_oauth_enabled(None, false));
-        assert!(!parse_google_calendar_oauth_enabled(Some(""), false));
-        assert!(!parse_google_calendar_oauth_enabled(Some("   "), false));
+        // Release default is enabled; explicit "0"/"false" still disables it.
+        const { assert!(GOOGLE_CALENDAR_OAUTH_ENABLED_IN_RELEASE) };
+        assert!(parse_google_calendar_oauth_enabled(None, false));
+        assert!(parse_google_calendar_oauth_enabled(Some(""), false));
+        assert!(parse_google_calendar_oauth_enabled(Some("   "), false));
         assert!(!parse_google_calendar_oauth_enabled(Some("0"), false));
         assert!(!parse_google_calendar_oauth_enabled(Some("false"), false));
         assert!(parse_google_calendar_oauth_enabled(Some("1"), false));
