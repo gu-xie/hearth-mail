@@ -66,6 +66,13 @@
   -webkit-user-select: none;
 }
 
+/* Native Tauri window vibrancy / Mica already blurs behind the sidebar;
+ * skip redundant CSS compositor backdrop-filter passes when no custom atmosphere is active. */
+:root[data-tauri="true"]:not([data-atmosphere]) .sidebar {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 .titlebar {
   height: var(--topbar-height);
   min-height: var(--topbar-height);

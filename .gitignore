@@ -6,6 +6,8 @@
 node_modules/
 dist/
 .vite/
+test-results/
+playwright-report/
 
 # Local SQLite databases & app data
 *.db

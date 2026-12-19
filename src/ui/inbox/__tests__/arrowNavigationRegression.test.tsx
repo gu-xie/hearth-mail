@@ -410,6 +410,11 @@ describe("Fix 4: Overlay open -> close cycles preserve arrow navigation", () => 
 
       // 1a. ComposeModal: c -> Escape
       await press("c");
+      for (let i = 0; i < 10 && !container.querySelector(".hearth-compose-root.is-open"); i += 1) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 10));
+        });
+      }
       expect(container.querySelector(".hearth-compose-root.is-open")).not.toBeNull();
       await press("Escape");
       expect(container.querySelector(".hearth-compose-root.is-open")).toBeNull();

@@ -64,7 +64,12 @@ pub fn extract_searchable_body(body_text: Option<&str>, body_html: Option<&str>)
         (None, None) => String::new(),
     };
 
-    truncate_utf8_bytes(raw, MAX_SEARCHABLE_BODY_BYTES)
+    let cleaned = if raw.contains('\0') {
+        raw.replace('\0', "")
+    } else {
+        raw
+    };
+    truncate_utf8_bytes(cleaned, MAX_SEARCHABLE_BODY_BYTES)
 }
 
 fn looks_like_raw_html(s: &str) -> bool {

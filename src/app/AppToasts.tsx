@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { formatScheduledTimeLabel } from "../ui/compose/sendLaterTime";
 import type { SettingsTabId } from "../ui/settings";
 import { KeyboardHint } from "../ui/shared/KeyboardHint";
@@ -12,7 +13,6 @@ import type {
 export interface AppToastsProps {
   sendDelayToast: SendDelayToastState | null;
   renderedSendDelayToast: SendDelayToastState | null;
-  sendDelayNowMs: number;
   onClearRenderedSendDelayToast: () => void;
   onUndoSendDelay: (queueId: string) => void;
   scheduleToast: ScheduleToastState | null;
@@ -30,10 +30,39 @@ export interface AppToastsProps {
   onClearRenderedSentNotice: () => void;
 }
 
+function SendDelayCountdown({
+  toastData,
+  active,
+}: {
+  toastData: SendDelayToastState;
+  active: boolean;
+}) {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNowMs(Date.now());
+    const tick = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 250);
+    return () => {
+      window.clearInterval(tick);
+    };
+  }, [active, toastData.queueId, toastData.sendAtMs]);
+
+  const refNow = Math.max(nowMs, toastData.startedAtMs);
+  const remaining = Math.max(
+    1,
+    Math.min(
+      toastData.delaySeconds,
+      Math.ceil(Math.max(0, toastData.sendAtMs - refNow) / 1000),
+    ),
+  );
+  return <span className="send-delay-toast-countdown">{`${remaining}s`}</span>;
+}
+
 export function AppToasts({
   sendDelayToast,
   renderedSendDelayToast,
-  sendDelayNowMs,
   onClearRenderedSendDelayToast,
   onUndoSendDelay,
   scheduleToast,
@@ -56,14 +85,6 @@ export function AppToasts({
         const toastData = sendDelayToast ?? renderedSendDelayToast!;
         const isVisible = Boolean(sendDelayToast);
         const undoShortcut = formatShortcut({ mod: true, key: "Z" });
-        const refNow = Math.max(sendDelayNowMs, toastData.startedAtMs);
-        const remaining = Math.max(
-          1,
-          Math.min(
-            toastData.delaySeconds,
-            Math.ceil(Math.max(0, toastData.sendAtMs - refNow) / 1000),
-          ),
-        );
         return (
           <div
             className={`toast triage-toast send-delay-toast${isVisible ? " visible" : " is-exiting"}`}
@@ -79,7 +100,7 @@ export function AppToasts({
           >
             <span className="toast-message">
               {"Sending in "}
-              <span className="send-delay-toast-countdown">{`${remaining}s`}</span>
+              <SendDelayCountdown toastData={toastData} active={isVisible} />
             </span>
             <span className="send-delay-toast-sep" aria-hidden="true">
               {" · "}

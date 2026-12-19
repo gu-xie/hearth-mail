@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hearthApi, type EmailPaper, type ReadingFont, type ReadingSpacing } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { resolveEmailPaper } from "../shared/atmospheres";
@@ -11,7 +11,7 @@ import {
   type DarkEmailMode,
   type DarkEmailResult,
 } from "./darkEmail";
-import { extractCidReferences, normalizeCid, prepareEmailHtml } from "./htmlEmail";
+import { prepareEmailHtml } from "./htmlEmail";
 
 export interface HtmlEmailBodyProps {
   html: string;
@@ -368,7 +368,7 @@ function defaultOpenLink(url: string) {
  * sized to its content. Remote images load automatically unless `loadRemoteImagesByDefault`
  * is `false`, in which case they stay blocked until the user asks for them.
  */
-export function HtmlEmailBody({
+export const HtmlEmailBody = memo(function HtmlEmailBody({
   html,
   threadId,
   messageId,
@@ -391,18 +391,30 @@ export function HtmlEmailBody({
     setAllowRemoteImages(loadRemoteImagesByDefault);
   }, [loadRemoteImagesByDefault, html]);
 
-  const cidRefs = useMemo(() => extractCidReferences(html), [html]);
-  const missingCidsKey = useMemo(() => {
-    if (cidRefs.length === 0) return "";
-    if (!inlineImages) return cidRefs.join("\0");
-    const provided = new Set(
-      Object.keys(inlineImages).map((key) => normalizeCid(key).toLowerCase()),
-    );
-    return cidRefs.filter((cid) => !provided.has(cid.toLowerCase())).join("\0");
-  }, [cidRefs, inlineImages]);
+  const mergedInlineImages = useMemo(() => {
+    if (!inlineImages && Object.keys(resolvedInlineImages).length === 0) {
+      return undefined;
+    }
+    return { ...resolvedInlineImages, ...inlineImages };
+  }, [inlineImages, resolvedInlineImages]);
 
+  // Single-pass DOMPurify sanitization + cid discovery (replaces separate extractCidReferences pass).
+  const prepared = useMemo(
+    () => prepareEmailHtml(html, { allowRemoteImages, inlineImages: mergedInlineImages }),
+    [html, allowRemoteImages, mergedInlineImages],
+  );
+
+  // Reset per-message fetched inline images whenever the underlying email body changes.
   useEffect(() => {
     setResolvedInlineImages((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, [html, threadId, messageId]);
+
+  const missingCidsKey = useMemo(
+    () => (prepared.unresolvedCids.length > 0 ? prepared.unresolvedCids.join("\0") : ""),
+    [prepared.unresolvedCids],
+  );
+
+  useEffect(() => {
     if (!missingCidsKey) return;
     const missingCids = missingCidsKey.split("\0");
     const fetchCids =
@@ -417,7 +429,7 @@ export function HtmlEmailBody({
       .then((resolved) => {
         if (!active || !resolved || typeof resolved !== "object") return;
         if (Object.keys(resolved).length > 0) {
-          setResolvedInlineImages(resolved);
+          setResolvedInlineImages((prev) => ({ ...prev, ...resolved }));
         }
       })
       .catch(() => {
@@ -427,19 +439,7 @@ export function HtmlEmailBody({
     return () => {
       active = false;
     };
-  }, [threadId, messageId, missingCidsKey, resolveInlineImages]);
-
-  const mergedInlineImages = useMemo(() => {
-    if (!inlineImages && Object.keys(resolvedInlineImages).length === 0) {
-      return undefined;
-    }
-    return { ...resolvedInlineImages, ...inlineImages };
-  }, [inlineImages, resolvedInlineImages]);
-
-  const prepared = useMemo(
-    () => prepareEmailHtml(html, { allowRemoteImages, inlineImages: mergedInlineImages }),
-    [html, allowRemoteImages, mergedInlineImages],
-  );
+  }, [html, threadId, messageId, missingCidsKey, resolveInlineImages]);
   const canvasRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [frameKey, setFrameKey] = useState(0);
@@ -1100,4 +1100,4 @@ export function HtmlEmailBody({
       </div>
     </div>
   );
-}
+});

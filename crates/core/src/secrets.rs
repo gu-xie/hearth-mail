@@ -1,8 +1,96 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
+
+use zeroize::Zeroizing;
 
 use crate::error::{HearthError, Result};
 use crate::traits::SecretStore;
+
+type SecretCache = Arc<RwLock<HashMap<String, Option<Zeroizing<String>>>>>;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn cache_get(cache: &SecretCache, item_key: &str) -> Option<Option<String>> {
+    let guard = cache.read().ok()?;
+    guard
+        .get(item_key)
+        .map(|entry| entry.as_ref().map(|z| z.as_str().to_string()))
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn cache_put(cache: &SecretCache, item_key: &str, value: Option<&str>) {
+    if let Ok(mut guard) = cache.write() {
+        guard.insert(
+            item_key.to_string(),
+            value.map(|v| Zeroizing::new(v.to_string())),
+        );
+    }
+}
+
+/// Read-through, write-through zeroizing in-memory cache around any [`SecretStore`].
+///
+/// Caches `Ok(Some(_))` and `Ok(None)` lookups so hot paths (e.g. per-request OAuth token
+/// reads and 10s sync scheduler polls) avoid repeated OS Keychain / Credential Manager IPC.
+/// Errors are never cached so transient locked-keychain states recover immediately.
+#[derive(Clone)]
+pub struct CachingSecretStore<S> {
+    inner: S,
+    cache: SecretCache,
+}
+
+impl<S> CachingSecretStore<S> {
+    pub fn new(inner: S) -> Self {
+        Self {
+            inner,
+            cache: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub fn invalidate(&self, item_key: &str) {
+        if let Ok(mut guard) = self.cache.write() {
+            guard.remove(item_key);
+        }
+    }
+
+    pub fn clear_cache(&self) {
+        if let Ok(mut guard) = self.cache.write() {
+            guard.clear();
+        }
+    }
+}
+
+impl<S: SecretStore> SecretStore for CachingSecretStore<S> {
+    fn get_secret(&self, item_key: &str) -> Result<Option<String>> {
+        if let Ok(guard) = self.cache.read() {
+            if let Some(entry) = guard.get(item_key) {
+                return Ok(entry.as_ref().map(|z| z.as_str().to_string()));
+            }
+        }
+        let fetched = self.inner.get_secret(item_key)?;
+        if let Ok(mut guard) = self.cache.write() {
+            guard.insert(
+                item_key.to_string(),
+                fetched.as_ref().map(|v| Zeroizing::new(v.clone())),
+            );
+        }
+        Ok(fetched)
+    }
+
+    fn set_secret(&self, item_key: &str, value: &str) -> Result<()> {
+        self.inner.set_secret(item_key, value)?;
+        if let Ok(mut guard) = self.cache.write() {
+            guard.insert(item_key.to_string(), Some(Zeroizing::new(value.to_string())));
+        }
+        Ok(())
+    }
+
+    fn delete_secret(&self, item_key: &str) -> Result<()> {
+        self.inner.delete_secret(item_key)?;
+        if let Ok(mut guard) = self.cache.write() {
+            guard.insert(item_key.to_string(), None);
+        }
+        Ok(())
+    }
+}
 
 pub const KEYCHAIN_SERVICE_NAME: &str = "com.hearthmail.app";
 
@@ -102,11 +190,22 @@ impl SecretStore for InMemorySecretStore {
     }
 }
 
-/// macOS Keychain implementation of `SecretStore`.
+/// macOS Keychain implementation of `SecretStore` with a zeroizing read-through cache
+/// so hot paths never repeatedly round-trip through `securityd`.
 #[cfg(target_os = "macos")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct KeychainSecretStore {
     service: String,
+    cache: SecretCache,
+}
+
+#[cfg(target_os = "macos")]
+impl std::fmt::Debug for KeychainSecretStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeychainSecretStore")
+            .field("service", &self.service)
+            .finish()
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -114,6 +213,7 @@ impl KeychainSecretStore {
     pub fn new(service: impl Into<String>) -> Self {
         Self {
             service: service.into(),
+            cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 }
@@ -130,14 +230,21 @@ impl SecretStore for KeychainSecretStore {
     fn get_secret(&self, item_key: &str) -> Result<Option<String>> {
         use security_framework::passwords::get_generic_password;
 
+        if let Some(hit) = cache_get(&self.cache, item_key) {
+            return Ok(hit);
+        }
         match get_generic_password(&self.service, item_key) {
             Ok(bytes) => {
                 let s = String::from_utf8(bytes).map_err(|e| {
                     HearthError::SecretStore(format!("keychain entry is not UTF-8: {e}"))
                 })?;
+                cache_put(&self.cache, item_key, Some(s.as_str()));
                 Ok(Some(s))
             }
-            Err(err) if err.code() == -25300 => Ok(None), // errSecItemNotFound
+            Err(err) if err.code() == -25300 => {
+                cache_put(&self.cache, item_key, None);
+                Ok(None)
+            } // errSecItemNotFound
             Err(err) => Err(HearthError::SecretStore(format!(
                 "keychain get failed for '{item_key}': {err}"
             ))),
@@ -154,15 +261,23 @@ impl SecretStore for KeychainSecretStore {
         }
         set_generic_password(&self.service, item_key, value.as_bytes()).map_err(|err| {
             HearthError::SecretStore(format!("keychain set failed for '{item_key}': {err}"))
-        })
+        })?;
+        cache_put(&self.cache, item_key, Some(value));
+        Ok(())
     }
 
     fn delete_secret(&self, item_key: &str) -> Result<()> {
         use security_framework::passwords::delete_generic_password;
 
         match delete_generic_password(&self.service, item_key) {
-            Ok(()) => Ok(()),
-            Err(err) if err.code() == -25300 => Ok(()),
+            Ok(()) => {
+                cache_put(&self.cache, item_key, None);
+                Ok(())
+            }
+            Err(err) if err.code() == -25300 => {
+                cache_put(&self.cache, item_key, None);
+                Ok(())
+            }
             Err(err) => Err(HearthError::SecretStore(format!(
                 "keychain delete failed for '{item_key}': {err}"
             ))),
@@ -636,11 +751,21 @@ mod win32_backend {
 #[cfg(target_os = "windows")]
 static WIN_CRED_MUTEX: Mutex<()> = Mutex::new(());
 
-/// Windows Credential Manager implementation of `SecretStore`.
+/// Windows Credential Manager implementation of `SecretStore` with a zeroizing read-through cache.
 #[cfg(target_os = "windows")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct KeychainSecretStore {
     service: String,
+    cache: SecretCache,
+}
+
+#[cfg(target_os = "windows")]
+impl std::fmt::Debug for KeychainSecretStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeychainSecretStore")
+            .field("service", &self.service)
+            .finish()
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -648,6 +773,7 @@ impl KeychainSecretStore {
     pub fn new(service: impl Into<String>) -> Self {
         Self {
             service: service.into(),
+            cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 }
@@ -662,12 +788,17 @@ impl Default for KeychainSecretStore {
 #[cfg(target_os = "windows")]
 impl SecretStore for KeychainSecretStore {
     fn get_secret(&self, item_key: &str) -> Result<Option<String>> {
-        windows_cred::get_chunked_secret(
+        if let Some(hit) = cache_get(&self.cache, item_key) {
+            return Ok(hit);
+        }
+        let fetched = windows_cred::get_chunked_secret(
             &win32_backend::Win32CredentialBackend,
             &WIN_CRED_MUTEX,
             &self.service,
             item_key,
-        )
+        )?;
+        cache_put(&self.cache, item_key, fetched.as_deref());
+        Ok(fetched)
     }
 
     fn set_secret(&self, item_key: &str, value: &str) -> Result<()> {
@@ -677,7 +808,9 @@ impl SecretStore for KeychainSecretStore {
             &self.service,
             item_key,
             value,
-        )
+        )?;
+        cache_put(&self.cache, item_key, Some(value));
+        Ok(())
     }
 
     fn delete_secret(&self, item_key: &str) -> Result<()> {
@@ -686,7 +819,9 @@ impl SecretStore for KeychainSecretStore {
             &WIN_CRED_MUTEX,
             &self.service,
             item_key,
-        )
+        )?;
+        cache_put(&self.cache, item_key, None);
+        Ok(())
     }
 }
 
@@ -1232,5 +1367,64 @@ mod tests {
             HearthError::SecretStore(_)
         ));
         *store.backend.fail_delete_target.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn caching_secret_store_caches_hits_misses_and_never_caches_errors() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct CountingStore {
+            inner: InMemorySecretStore,
+            gets: AtomicUsize,
+            fail_next_get: AtomicBool,
+        }
+
+        impl SecretStore for CountingStore {
+            fn get_secret(&self, item_key: &str) -> Result<Option<String>> {
+                self.gets.fetch_add(1, Ordering::SeqCst);
+                if self.fail_next_get.swap(false, Ordering::SeqCst) {
+                    return Err(HearthError::SecretStore("transient lock".to_string()));
+                }
+                self.inner.get_secret(item_key)
+            }
+            fn set_secret(&self, item_key: &str, value: &str) -> Result<()> {
+                self.inner.set_secret(item_key, value)
+            }
+            fn delete_secret(&self, item_key: &str) -> Result<()> {
+                self.inner.delete_secret(item_key)
+            }
+        }
+
+        let inner = CountingStore {
+            inner: InMemorySecretStore::new(),
+            gets: AtomicUsize::new(0),
+            fail_next_get: AtomicBool::new(true),
+        };
+        let cached = CachingSecretStore::new(inner);
+
+        // Error must not be cached.
+        assert!(cached.get_secret("tok").is_err());
+        assert_eq!(cached.inner.gets.load(Ordering::SeqCst), 1);
+
+        // Miss is cached.
+        assert_eq!(cached.get_secret("tok").unwrap(), None);
+        assert_eq!(cached.get_secret("tok").unwrap(), None);
+        assert_eq!(cached.inner.gets.load(Ordering::SeqCst), 2);
+
+        // Write-through populates cache so subsequent reads hit memory.
+        cached.set_secret("tok", "secret-v1").unwrap();
+        assert_eq!(cached.get_secret("tok").unwrap().as_deref(), Some("secret-v1"));
+        assert_eq!(cached.get_secret("tok").unwrap().as_deref(), Some("secret-v1"));
+        assert_eq!(cached.inner.gets.load(Ordering::SeqCst), 2);
+
+        // Delete updates cache to None.
+        cached.delete_secret("tok").unwrap();
+        assert_eq!(cached.get_secret("tok").unwrap(), None);
+        assert_eq!(cached.inner.gets.load(Ordering::SeqCst), 2);
+
+        // Explicit invalidate forces re-fetch from backing store.
+        cached.invalidate("tok");
+        assert_eq!(cached.get_secret("tok").unwrap(), None);
+        assert_eq!(cached.inner.gets.load(Ordering::SeqCst), 3);
     }
 }

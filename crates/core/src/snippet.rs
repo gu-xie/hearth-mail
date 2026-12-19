@@ -369,7 +369,8 @@ fn collapse_whitespace_and_invisibles(input: &str) -> String {
 fn is_invisible_spacer(ch: char) -> bool {
     matches!(
         ch,
-        '\u{00AD}' // soft hyphen
+        '\0' // NUL control byte
+        | '\u{00AD}' // soft hyphen
         | '\u{034F}' // combining grapheme joiner (&#847;)
         | '\u{061C}' // arabic letter mark
         | '\u{180E}' // mongolian vowel separator

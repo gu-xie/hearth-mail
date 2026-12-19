@@ -680,6 +680,9 @@ function topLevelSortOrder(cat: Category): number {
   return CANONICAL_TOP_LEVEL_ORDER[slug] ?? (100 + cat.sort_order);
 }
 
+const resolvedCategoriesCache = new WeakMap<Category[], Category[]>();
+const resolvedUpdatesSubCategoriesCache = new WeakMap<Category[], Category[]>();
+
 /**
  * Resolves visible top-level inbox bar categories (`Primary`, `Social`, `Promotions`,
  * `Updates`, cross-category `Needs Reply`, plus `Forums`).
@@ -687,8 +690,10 @@ function topLevelSortOrder(cat: Category): number {
  * `Newsletters`, `Important`, `Other`, or `Spam`.
  */
 export function resolveCategories(categories: Category[]): Category[] {
+  const cached = resolvedCategoriesCache.get(categories);
+  if (cached) return cached;
   const source = categories.length > 0 ? categories : DEFAULT_SPLIT_CATEGORIES;
-  return source
+  const resolved = source
     .filter(
       (c) =>
         !isHiddenCategory(c) &&
@@ -696,12 +701,16 @@ export function resolveCategories(categories: Category[]): Category[] {
         !isUpdatesSubCategory(c),
     )
     .sort((a, b) => topLevelSortOrder(a) - topLevelSortOrder(b));
+  resolvedCategoriesCache.set(categories, resolved);
+  return resolved;
 }
 
 /**
  * Resolves the exact 4 Updates sub-labels (`Receipts`, `Shipping`, `Security`, `Notifications`).
  */
 export function resolveUpdatesSubCategories(categories: Category[]): Category[] {
+  const cached = resolvedUpdatesSubCategoriesCache.get(categories);
+  if (cached) return cached;
   const source = categories.length > 0 ? categories : DEFAULT_SPLIT_CATEGORIES;
   const fromSource = source.filter(
     (c) => !isHiddenCategory(c) && !isSpamCategory(c) && isUpdatesSubCategory(c),
@@ -710,11 +719,13 @@ export function resolveUpdatesSubCategories(categories: Category[]): Category[] 
   for (const cat of fromSource) {
     bySlug.set(normalizeCategorySlug(cat.slug || cat.id), cat);
   }
-  return UPDATES_SUB_CATEGORY_SLUGS.map((slug) => {
+  const resolved = UPDATES_SUB_CATEGORY_SLUGS.map((slug) => {
     const found = bySlug.get(slug);
     if (found) return found;
     return DEFAULT_UPDATES_SUB_CATEGORIES.find((c) => c.slug === slug)!;
   });
+  resolvedUpdatesSubCategoriesCache.set(categories, resolved);
+  return resolved;
 }
 
 export function matchesAccountScope(
@@ -941,6 +952,92 @@ export function matchesCategory(
   return categoryMatchesThreadValue(thread.category_id, cat);
 }
 
+function buildCategoryMatcher(
+  categoryId: string,
+  categories: Category[],
+  subCategoryId?: string | null,
+): (thread: Thread) => boolean {
+  if (!categoryId || categoryId === ALL_CATEGORY_ID) {
+    return (thread) => !isSpamThread(thread);
+  }
+  if (categoryId === SPAM_CATEGORY_ID || categoryId === SPAM_CATEGORY_SLUG) {
+    return (thread) => isSpamThread(thread);
+  }
+  if (isNeedsReplyCategory(categoryId)) {
+    return (thread) => !isSpamThread(thread) && isThreadNeedsReply(thread);
+  }
+  if (isUpdatesSubCategory(categoryId)) {
+    const targetSubSlug = normalizeCategorySlug(categoryId);
+    return (thread) =>
+      !isSpamThread(thread) &&
+      isUpdatesThread(thread) &&
+      resolveThreadSubCategorySlug(thread) === targetSubSlug;
+  }
+  if (isUpdatesCategory(categoryId)) {
+    if (!subCategoryId || subCategoryId === ALL_CATEGORY_ID) {
+      return (thread) => !isSpamThread(thread) && isUpdatesThread(thread);
+    }
+    const targetSubSlug = normalizeCategorySlug(subCategoryId);
+    return (thread) =>
+      !isSpamThread(thread) &&
+      isUpdatesThread(thread) &&
+      resolveThreadSubCategorySlug(thread) === targetSubSlug;
+  }
+
+  const visible = resolveCategories(categories);
+  if (categoryId === OTHER_CATEGORY_ID) {
+    const visibleSlugSet = new Set<string>();
+    const visibleIdSet = new Set<string>();
+    for (const c of visible) {
+      visibleIdSet.add(c.id);
+      visibleIdSet.add(c.slug);
+      visibleIdSet.add(`cat-${c.slug}`);
+      visibleSlugSet.add(normalizeCategorySlug(c.slug));
+    }
+    return (thread) => {
+      if (isSpamThread(thread)) return false;
+      if (isUpdatesThread(thread) || isThreadNeedsReply(thread)) return false;
+      const cid = thread.category_id;
+      if (!cid) return true;
+      return !visibleIdSet.has(cid) && !visibleSlugSet.has(normalizeCategorySlug(cid));
+    };
+  }
+
+  const isHiddenTarget = categories.some(
+    (c) => isHiddenCategory(c) && (c.id === categoryId || c.slug === categoryId),
+  );
+  const targetNorm = normalizeCategorySlug(categoryId);
+  const cat = visible.find(
+    (c) =>
+      c.id === categoryId ||
+      c.slug === categoryId ||
+      `cat-${c.slug}` === categoryId ||
+      normalizeCategorySlug(c.slug) === targetNorm,
+  );
+  if (!cat) {
+    if (!isHiddenTarget) {
+      return (thread) => !isSpamThread(thread) && thread.category_id === categoryId;
+    }
+    return () => false;
+  }
+  const catId = cat.id;
+  const catSlug = cat.slug;
+  const catPrefixed = `cat-${cat.slug}`;
+  const catNorm = normalizeCategorySlug(cat.slug);
+  return (thread) => {
+    if (isSpamThread(thread)) return false;
+    const cid = thread.category_id;
+    if (!cid) return false;
+    if (!isHiddenTarget && cid === categoryId) return true;
+    return (
+      cid === catId ||
+      cid === catSlug ||
+      cid === catPrefixed ||
+      normalizeCategorySlug(cid) === catNorm
+    );
+  };
+}
+
 export function filterInboxThreads(
   threads: Thread[],
   options: {
@@ -957,8 +1054,14 @@ export function filterInboxThreads(
   if (folder === "drafts") {
     return [];
   }
-  const filtered = threads.filter((thread) => {
-    if (thread.is_trashed) return false;
+  const inboxCategoryMatcher =
+    folder === "inbox"
+      ? buildCategoryMatcher(options.categoryId, cats, options.subCategoryId)
+      : null;
+  const filtered: Thread[] = [];
+  for (let i = 0; i < threads.length; i += 1) {
+    const thread = threads[i];
+    if (thread.is_trashed) continue;
     if (
       !matchesAccountScope(
         thread.account_id,
@@ -966,31 +1069,42 @@ export function filterInboxThreads(
         options.scopedAccountIds,
       )
     ) {
-      return false;
+      continue;
     }
     if (folder === "spam") {
-      return isSpamThread(thread);
+      if (isSpamThread(thread)) filtered.push(thread);
+      continue;
     }
     if (isSpamThread(thread)) {
-      return false;
+      continue;
     }
+    let keep = false;
     switch (folder) {
       case "snoozed":
-        return Boolean(thread.snoozed_until);
+        keep = Boolean(thread.snoozed_until);
+        break;
       case "sent":
-        return isSentThread(thread);
+        keep = isSentThread(thread);
+        break;
       case "archived":
-        return thread.is_archived && !thread.snoozed_until && !isSentOnlyThread(thread);
+        keep = thread.is_archived && !thread.snoozed_until && !isSentOnlyThread(thread);
+        break;
       case "starred":
-        return thread.is_starred;
+        keep = thread.is_starred;
+        break;
       case "all_mail":
-        return true;
+        keep = true;
+        break;
       case "inbox":
       default:
-        if (thread.is_archived || thread.snoozed_until) return false;
-        return matchesCategory(thread, options.categoryId, cats, options.subCategoryId);
+        keep =
+          !thread.is_archived &&
+          !thread.snoozed_until &&
+          inboxCategoryMatcher!(thread);
+        break;
     }
-  });
+    if (keep) filtered.push(thread);
+  }
   if (folder === "snoozed") {
     return [...filtered].sort((a, b) => {
       const tsA = a.snoozed_until ? Date.parse(a.snoozed_until) : Number.POSITIVE_INFINITY;
@@ -1056,15 +1170,28 @@ export function computeCategoryCounts(
 ): Record<string, number> {
   const visible = resolveCategories(categories);
   const counts: Record<string, number> = { [ALL_CATEGORY_ID]: 0 };
+  const byExact = new Map<string, string>();
+  const byNormSlug = new Map<string, string>();
+  let updatesCatId: string | null = null;
+  let needsReplyCatId: string | null = null;
   for (const cat of visible) {
     counts[cat.id] = 0;
+    if (isUpdatesCategory(cat) && !updatesCatId) updatesCatId = cat.id;
+    if (isNeedsReplyCategory(cat)) {
+      if (!needsReplyCatId) needsReplyCatId = cat.id;
+      continue;
+    }
+    if (!byExact.has(cat.id)) byExact.set(cat.id, cat.id);
+    if (!byExact.has(cat.slug)) byExact.set(cat.slug, cat.id);
+    const prefixed = `cat-${cat.slug}`;
+    if (!byExact.has(prefixed)) byExact.set(prefixed, cat.id);
+    const norm = normalizeCategorySlug(cat.slug);
+    if (norm && !byNormSlug.has(norm)) byNormSlug.set(norm, cat.id);
   }
   counts[OTHER_CATEGORY_ID] = 0;
 
-  const updatesCat = visible.find((c) => isUpdatesCategory(c));
-  const needsReplyCat = visible.find((c) => isNeedsReplyCategory(c));
-
-  for (const thread of threads) {
+  for (let i = 0; i < threads.length; i += 1) {
+    const thread = threads[i];
     if (
       thread.is_archived ||
       thread.snoozed_until ||
@@ -1079,21 +1206,23 @@ export function computeCategoryCounts(
     }
     counts[ALL_CATEGORY_ID] += 1;
 
-    if (needsReplyCat && isThreadNeedsReply(thread)) {
-      counts[needsReplyCat.id] = (counts[needsReplyCat.id] ?? 0) + 1;
+    const needsReply = isThreadNeedsReply(thread);
+    if (needsReplyCatId && needsReply) {
+      counts[needsReplyCatId] = (counts[needsReplyCatId] ?? 0) + 1;
     }
 
-    if (updatesCat && isUpdatesThread(thread)) {
-      counts[updatesCat.id] = (counts[updatesCat.id] ?? 0) + 1;
+    if (updatesCatId && isUpdatesThread(thread)) {
+      counts[updatesCatId] = (counts[updatesCatId] ?? 0) + 1;
       continue;
     }
 
-    const category = visible.find(
-      (cat) => !isNeedsReplyCategory(cat) && categoryMatchesThreadValue(thread.category_id, cat),
-    );
-    if (category) {
-      counts[category.id] = (counts[category.id] ?? 0) + 1;
-    } else if (!isThreadNeedsReply(thread)) {
+    const cid = thread.category_id;
+    const matchedId = cid
+      ? byExact.get(cid) ?? byNormSlug.get(normalizeCategorySlug(cid))
+      : undefined;
+    if (matchedId) {
+      counts[matchedId] = (counts[matchedId] ?? 0) + 1;
+    } else if (!needsReply) {
       counts[OTHER_CATEGORY_ID] = (counts[OTHER_CATEGORY_ID] ?? 0) + 1;
     }
   }
@@ -1115,12 +1244,16 @@ export function computeUpdatesSubCategoryCounts(
     notifications: 0,
   };
   const byId: Record<string, number> = {};
+  const subIdBySlug = new Map<string, string>();
   for (const sub of subCategories) {
     byId[sub.id] = 0;
+    const norm = normalizeCategorySlug(sub.slug || sub.id);
+    if (norm && !subIdBySlug.has(norm)) subIdBySlug.set(norm, sub.id);
   }
 
   let all = 0;
-  for (const thread of threads) {
+  for (let i = 0; i < threads.length; i += 1) {
+    const thread = threads[i];
     if (
       thread.is_archived ||
       thread.snoozed_until ||
@@ -1137,11 +1270,9 @@ export function computeUpdatesSubCategoryCounts(
     const slug = resolveThreadSubCategorySlug(thread);
     if (slug) {
       bySlug[slug] += 1;
-      const subCat = subCategories.find(
-        (c) => normalizeCategorySlug(c.slug || c.id) === slug,
-      );
-      if (subCat) {
-        byId[subCat.id] = (byId[subCat.id] ?? 0) + 1;
+      const subId = subIdBySlug.get(slug);
+      if (subId) {
+        byId[subId] = (byId[subId] ?? 0) + 1;
       }
     }
   }

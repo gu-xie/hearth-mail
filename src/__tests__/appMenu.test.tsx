@@ -266,6 +266,7 @@ describe("App menu events and Cmd+, shortcut gate", () => {
 
       // 3. With focus inside the compose rich-text editor
       await dispatchKey("c");
+      await waitFor(() => document.querySelector(".compose-modal") !== null);
       expect(document.querySelector(".compose-modal")).not.toBeNull();
       await waitFor(
         () =>
@@ -541,6 +542,7 @@ describe("App menu events and Cmd+, shortcut gate", () => {
     await act(async () => {
       root.render(<App />);
     });
+    await waitFor(() => document.querySelector(".popout-host") !== null);
 
     expect(windowHandlers.has(HEARTH_EVENTS.MENU)).toBe(false);
     const cmdEvent = await dispatchKey(",", { metaKey: true });
