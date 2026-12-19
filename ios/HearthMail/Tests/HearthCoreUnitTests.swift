@@ -698,4 +698,64 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertEqual(duoOpen.inboxListPaneWidth, 256)
         XCTAssertEqual(duoOpen.splitLeftPaneWidth, 334)
     }
+
+    func testCoverThumbRailGeometryAndRegressionInvariants() {
+        // iPhone Duo Closed (--display=1, 466x678pt, trailing 80pt)
+        let duoClosed = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 466, height: 678),
+            safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 80)
+        )
+        XCTAssertTrue(duoClosed.hasTrailingCoverCutout)
+        XCTAssertEqual(duoClosed.coverRailWidth, 80)
+        XCTAssertEqual(duoClosed.coverRailCutoutTopHeight, 172)
+        // Hearth Flame button (56pt) centers horizontally inside the rail with >= 8pt breathing room each side
+        let flameSideInset = (duoClosed.coverRailWidth - HearthActionButton.buttonSize) / 2
+        XCTAssertEqual(flameSideInset, 12)
+        XCTAssertGreaterThanOrEqual(flameSideInset, 8)
+        // 44pt ergonomic thumb rail buttons fit comfortably inside coverRailWidth
+        XCTAssertGreaterThanOrEqual(duoClosed.coverRailWidth, 44 + 16)
+        // Left main canvas retains 386pt uninterrupted single-grid width
+        XCTAssertEqual(duoClosed.containerSize.width - duoClosed.coverRailWidth, 386)
+
+        // Trailing inset between threshold (40pt) and minimum rail width (76pt) clamps to 76pt
+        let narrowCutout = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 466, height: 678),
+            safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 60)
+        )
+        XCTAssertTrue(narrowCutout.hasTrailingCoverCutout)
+        XCTAssertEqual(narrowCutout.coverRailWidth, HearthLayoutMetrics.coverRailMinWidth)
+        XCTAssertGreaterThanOrEqual((narrowCutout.coverRailWidth - HearthActionButton.buttonSize) / 2, 10)
+
+        // Duo Open landscape (951x669pt): never activates cover rail
+        let duoOpenLandscape = HearthLayoutMetrics(
+            mode: .duo,
+            containerSize: CGSize(width: 951, height: 669),
+            safeAreaInsets: EdgeInsets(top: 24, leading: 0, bottom: 20, trailing: 0)
+        )
+        XCTAssertFalse(duoOpenLandscape.hasTrailingCoverCutout)
+        XCTAssertEqual(duoOpenLandscape.coverRailWidth, 0)
+        XCTAssertEqual(duoOpenLandscape.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(duoOpenLandscape.splitLeftPaneWidth, 475)
+
+        // iPhone 18 Pro Compact (portrait & landscape): never activates cover rail
+        let compactPortrait = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 393, height: 852),
+            safeAreaInsets: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
+        )
+        XCTAssertFalse(compactPortrait.hasTrailingCoverCutout)
+        XCTAssertEqual(compactPortrait.coverRailWidth, 0)
+        XCTAssertEqual(compactPortrait.coverRailCutoutTopHeight, 0)
+
+        let compactLandscape = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 852, height: 393),
+            safeAreaInsets: EdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59)
+        )
+        XCTAssertFalse(compactLandscape.hasTrailingCoverCutout)
+        XCTAssertEqual(compactLandscape.coverRailWidth, 0)
+        XCTAssertEqual(compactLandscape.coverRailCutoutTopHeight, 0)
+    }
 }
