@@ -212,6 +212,7 @@ fn core_rust_wire_structs_match_typescript_contract_interfaces() {
         ai_provider_id: Some("local".into()),
         classification_source: Some("rules".into()),
         label_ids: vec!["INBOX".into()],
+        decision_signals: None,
         created_at: now,
         updated_at: now,
     };

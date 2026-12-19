@@ -537,6 +537,7 @@ mod tests {
             ai_confidence: Some(0.95),
             ai_provider_id: Some("local".to_string()),
             classification_source: None,
+            decision_signals: None,
             created_at: now,
             updated_at: now,
         };

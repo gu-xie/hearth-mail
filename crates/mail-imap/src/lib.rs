@@ -2114,6 +2114,7 @@ impl ImapProvider {
                     ai_confidence: None,
                     ai_provider_id: None,
                     classification_source: None,
+                    decision_signals: None,
                     created_at: now,
                     updated_at: now,
                 },

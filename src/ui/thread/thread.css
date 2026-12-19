@@ -1008,3 +1008,46 @@
 .msg-images-copy > .hearth-icon {
   color: var(--text-muted);
 }
+
+.thread-phishing-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--red-outline);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+
+.thread-signal-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1-5);
+  height: 18px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  border: var(--hairline) solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+}
+
+.thread-signal-chip.urgent {
+  border-color: var(--amber-outline);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+@media (forced-colors: active) {
+  .thread-phishing-banner,
+  .thread-signal-chip {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+}

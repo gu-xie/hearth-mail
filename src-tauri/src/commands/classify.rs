@@ -3,14 +3,15 @@ use serde_json::Value;
 use tauri::{AppHandle, State};
 
 use hearth_classify::{
-    evaluate_needs_reply, ClassificationMode, ClassifyThreadOptions, RuleEvalOptions, RuleInput,
-    SenderRuleSpec, ThreadClassificationResult,
+    evaluate_needs_reply, BatchClassifyItem, ClassificationMode, ClassifyThreadOptions,
+    CorrectionExample, RuleEvalOptions, RuleInput, SearchCandidateInput, SenderRuleSpec,
+    SmartRuleSpec, ThreadClassificationResult,
 };
 use hearth_core::{
-    AccountTabSource, Category, ClassifierProfileKind, DecisionResponse, HealthStatus,
-    NetworkLogEntry, ProviderHealth, SenderBundlePref, SenderRule, SenderRuleSource,
-    ThreadClassificationUpdate, UpsertSenderRule, CLASSIFICATION_SOURCE_MANUAL,
-    CLASSIFICATION_SOURCE_REPLIED, SPAM_CATEGORY_ID,
+    AccountTabSource, Category, ClassifierProfileKind, CreateSmartRuleRequest, DecisionResponse,
+    HealthStatus, NetworkLogEntry, ProviderHealth, SenderBundlePref, SenderRule, SenderRuleSource,
+    SmartRule, ThreadClassificationUpdate, UpdateSmartRuleRequest, UpsertSenderRule,
+    CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_REPLIED, SPAM_CATEGORY_ID,
 };
 use hearth_ops::ThreadUpdatedEvent as OpsThreadUpdatedEvent;
 
@@ -20,7 +21,8 @@ use crate::storage;
 
 use super::{
     emit_new_network_logs, err_str, ClassifyBacklogRequest, ClassifyBacklogResult,
-    ClassifyThreadRequest, HearthEventSink, TauriEventSink,
+    ClassifyThreadRequest, HearthEventSink, SemanticSearchRerankItem, SemanticSearchRerankRequest,
+    SemanticSearchRerankResult, TauriEventSink,
 };
 
 /// Deterministically re-evaluates `needs_reply` for threads that just received a new
@@ -140,6 +142,32 @@ fn to_sender_rule_specs(rules: Vec<SenderRule>) -> Vec<SenderRuleSpec> {
         .collect()
 }
 
+fn to_smart_rule_specs(rules: Vec<SmartRule>) -> Vec<SmartRuleSpec> {
+    rules
+        .into_iter()
+        .filter(|r| r.enabled)
+        .map(|r| SmartRuleSpec {
+            id: r.id,
+            name: r.name,
+            description: r.description,
+            min_confidence: r.min_confidence,
+        })
+        .collect()
+}
+
+fn to_correction_examples(rules: &[SenderRuleSpec]) -> Vec<CorrectionExample> {
+    rules
+        .iter()
+        .filter(|r| r.source == "correction")
+        .take(hearth_classify::MAX_IN_CONTEXT_CORRECTIONS)
+        .map(|r| CorrectionExample {
+            sender_key: r.sender_key.clone(),
+            subject_pattern: r.subject_pattern.clone(),
+            target_category: r.category_id.clone(),
+        })
+        .collect()
+}
+
 fn classification_mode_for_tab_source(source: AccountTabSource) -> ClassificationMode {
     match source {
         AccountTabSource::Gmail => ClassificationMode::GmailCategories,
@@ -179,6 +207,7 @@ fn persist_classification_result(
         needs_reply_source: Some(result.needs_reply_source.map(|s| s.as_str().to_string())),
         ai_confidence: Some(Some(result.confidence)),
         ai_provider_id: Some(Some(result.provider_id.clone())),
+        decision_signals: result.decision_signals.clone().map(Some),
         respect_manual,
     };
     storage::update_thread_classification_v6(db, thread_id, &update).map_err(err_str)
@@ -237,6 +266,15 @@ pub async fn classify_thread_with_sink(
 
     let categories = state.db.list_categories().map_err(err_str)?;
     let context = build_classification_context(&categories);
+    let smart_rules = to_smart_rule_specs(
+        state
+            .db
+            .list_smart_rules(rule_input.account_id.as_deref(), true)
+            .unwrap_or_default(),
+    );
+    let recent_corrections = to_correction_examples(&sender_rules);
+    let active_caps = router.active_provider_capabilities();
+    let enrich_signals = active_caps.supports_score_questions || !smart_rules.is_empty();
 
     let result = router
         .classify_thread(
@@ -246,6 +284,10 @@ pub async fn classify_thread_with_sink(
                 mode,
                 latest_message_label_ids: None,
                 resolved_gmail_category,
+                smart_rules,
+                recent_corrections,
+                attachments: Vec::new(),
+                enrich_signals,
             },
             context,
         )
@@ -496,7 +538,150 @@ pub async fn classify_backlog_with_sink(
     let mut last_error: Option<String> = None;
     let mut last_latency_ms: Option<u64> = None;
     let mut processed = 0usize;
+    let smart_rules = to_smart_rule_specs(
+        state
+            .db
+            .list_smart_rules(account_filter, true)
+            .unwrap_or_default(),
+    );
+    let recent_corrections = to_correction_examples(&sender_rules);
+    let active_caps = router.active_provider_capabilities();
+    let use_inverted_batch = active_caps.max_batch_emails > 1;
+    let enrich_signals = active_caps.supports_score_questions || !smart_rules.is_empty();
 
+    if use_inverted_batch {
+        let batch_chunk_size = active_caps.max_batch_emails.clamp(1, 30);
+        for chunk in candidates.chunks(batch_chunk_size) {
+            let attempt_started_at = Utc::now();
+            let batch_items: Vec<BatchClassifyItem> = chunk
+                .iter()
+                .map(|candidate| {
+                    let rule_input = candidate.to_rule_input();
+                    let tab_source = tab_sources
+                        .get(&candidate.account_id)
+                        .copied()
+                        .unwrap_or(AccountTabSource::Hearth);
+                    let mode = classification_mode_for_tab_source(tab_source);
+                    let resolved_gmail_category = state
+                        .db
+                        .resolve_gmail_category_for_thread(&candidate.thread_id)
+                        .ok()
+                        .flatten()
+                        .map(ToString::to_string);
+                    BatchClassifyItem {
+                        thread_id: candidate.thread_id.clone(),
+                        input: rule_input,
+                        options: ClassifyThreadOptions {
+                            mode,
+                            latest_message_label_ids: None,
+                            resolved_gmail_category,
+                            smart_rules: smart_rules.clone(),
+                            recent_corrections: recent_corrections.clone(),
+                            attachments: Vec::new(),
+                            enrich_signals,
+                        },
+                    }
+                })
+                .collect();
+
+            let batch_results = router
+                .classify_threads_batch(
+                    &batch_items,
+                    &sender_rules,
+                    &smart_rules,
+                    &recent_corrections,
+                    classification_context.as_ref(),
+                )
+                .await;
+
+            let new_logs = emit_new_network_logs(state, sink, attempt_started_at);
+
+            for (candidate, res) in chunk.iter().zip(batch_results) {
+                match res {
+                    Ok(result) => {
+                        let fell_back_to_off = active_kind != ClassifierProfileKind::Off
+                            && result.called_model
+                            && result.model_outcome.as_ref().is_some_and(|outcome| {
+                                outcome.used_fallback
+                                    && router
+                                        .config()
+                                        .classifier
+                                        .profiles
+                                        .get(&outcome.response.provider_id)
+                                        .is_some_and(|p| p.kind == ClassifierProfileKind::Off)
+                            });
+
+                        if fell_back_to_off {
+                            failed += 1;
+                            consecutive_model_failures += 1;
+                            last_error =
+                                Some(extract_classifier_network_error(&new_logs, &active_profile));
+                        } else {
+                            record_classification_rule_hits(&state.db, &result);
+                            if result.called_model {
+                                model_classified += 1;
+                                consecutive_model_failures = 0;
+                                if let Some(ref outcome) = result.model_outcome {
+                                    last_latency_ms = Some(outcome.response.latency_ms);
+                                }
+                            }
+
+                            match persist_classification_result(
+                                &state.db,
+                                &candidate.thread_id,
+                                &result,
+                                true,
+                            ) {
+                                Ok(Some((account_id, resolved_cat))) => {
+                                    classified += 1;
+                                    if resolved_cat.is_some() {
+                                        categorized += 1;
+                                    } else {
+                                        left_in_other += 1;
+                                    }
+                                    sink.on_thread_updated(OpsThreadUpdatedEvent {
+                                        account_id,
+                                        thread_id: candidate.thread_id.clone(),
+                                        category_id: resolved_cat,
+                                        reason: "classified".to_string(),
+                                    });
+                                }
+                                Ok(None) => {}
+                                Err(err) => {
+                                    failed += 1;
+                                    last_error = Some(err);
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        failed += 1;
+                        consecutive_model_failures += 1;
+                        last_error = Some(err.to_string());
+                    }
+                }
+                processed += 1;
+            }
+
+            sink.emit_sync_progress(SyncProgressEvent {
+                account_id: progress_account_id.clone(),
+                phase: "classifying".to_string(),
+                processed,
+                total: Some(total_candidates),
+                done: false,
+                updated_at: Utc::now(),
+                error_kind: None,
+                retry_after_secs: None,
+                retry_at: None,
+                error: None,
+                repair_count: None,
+            });
+
+            if consecutive_model_failures >= 2 && model_classified == 0 {
+                break;
+            }
+        }
+    } else {
     for candidate in candidates {
         let attempt_started_at = Utc::now();
         let rule_input = candidate.to_rule_input();
@@ -520,6 +705,10 @@ pub async fn classify_backlog_with_sink(
                     mode,
                     latest_message_label_ids: None,
                     resolved_gmail_category,
+                    smart_rules: smart_rules.clone(),
+                    recent_corrections: recent_corrections.clone(),
+                    attachments: Vec::new(),
+                    enrich_signals,
                 },
                 classification_context.clone(),
             )
@@ -609,6 +798,7 @@ pub async fn classify_backlog_with_sink(
         if consecutive_model_failures >= 2 && model_classified == 0 {
             break;
         }
+    }
     }
 
     let health_status = if classified > 0 && failed == 0 {
@@ -877,5 +1067,187 @@ pub async fn set_sender_bundle_enabled(
 ) -> Result<SenderBundlePref, String> {
     state.ensure_storage_ready()?;
     set_sender_bundle_enabled_with_state(&state, sender_key, enabled, display_name)
+}
+
+// -----------------------------------------------------------------------------
+// Natural-Language Smart Rules & Semantic Search Rerank (Decision 2)
+// -----------------------------------------------------------------------------
+
+pub fn list_smart_rules_with_state(
+    state: &AppState,
+    account_id: Option<String>,
+) -> Result<Vec<SmartRule>, String> {
+    state
+        .db
+        .list_smart_rules(account_id.as_deref(), false)
+        .map_err(err_str)
+}
+
+pub fn create_smart_rule_with_state(
+    state: &AppState,
+    req: CreateSmartRuleRequest,
+) -> Result<SmartRule, String> {
+    state.db.create_smart_rule(&req).map_err(err_str)
+}
+
+pub fn update_smart_rule_with_state(
+    state: &AppState,
+    req: UpdateSmartRuleRequest,
+) -> Result<SmartRule, String> {
+    state.db.update_smart_rule(&req).map_err(err_str)
+}
+
+pub fn delete_smart_rule_with_state(state: &AppState, rule_id: String) -> Result<(), String> {
+    state.db.delete_smart_rule(&rule_id).map_err(err_str)
+}
+
+pub async fn rerank_search_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    req: SemanticSearchRerankRequest,
+) -> Result<SemanticSearchRerankResult, String> {
+    let query = req.query.trim();
+    if query.is_empty() {
+        return Err("search query cannot be empty".to_string());
+    }
+    let router = state
+        .classifier_router_for_inference(req.profile_id.as_deref())
+        .map_err(|e| e.to_string())?;
+
+    let limit = req
+        .limit
+        .unwrap_or(hearth_classify::MAX_SEARCH_RERANK_CANDIDATES as u32)
+        .min(hearth_classify::MAX_SEARCH_RERANK_CANDIDATES as u32);
+
+    // Pull local candidate threads (first matching FTS text, then recent inbox/all-mail fallback
+    // so conceptual queries without exact keyword overlap still surface relevant threads!).
+    let mut threads = state
+        .db
+        .query_threads(hearth_core::db::ThreadQuery {
+            account_id: req.account_id.as_deref(),
+            space_id: req.space_id.as_deref(),
+            folder: req.folder.as_deref(),
+            text: Some(query),
+            limit,
+            ..Default::default()
+        })
+        .map_err(err_str)?;
+
+    if (threads.len() as u32) < limit {
+        let mut seen: std::collections::HashSet<String> =
+            threads.iter().map(|t| t.id.clone()).collect();
+        let recent = state
+            .db
+            .query_threads(hearth_core::db::ThreadQuery {
+                account_id: req.account_id.as_deref(),
+                space_id: req.space_id.as_deref(),
+                folder: req.folder.as_deref(),
+                limit,
+                ..Default::default()
+            })
+            .map_err(err_str)?;
+        for t in recent {
+            if threads.len() as u32 >= limit {
+                break;
+            }
+            if seen.insert(t.id.clone()) {
+                threads.push(t);
+            }
+        }
+    }
+
+    let candidates: Vec<SearchCandidateInput> = threads
+        .iter()
+        .map(|t| {
+            let sender = t
+                .participants
+                .first()
+                .map(|p| {
+                    p.name
+                        .as_deref()
+                        .map(|n| format!("{n} <{}>", p.email))
+                        .unwrap_or_else(|| p.email.clone())
+                })
+                .unwrap_or_default();
+            SearchCandidateInput {
+                thread_id: t.id.clone(),
+                subject: t.subject.clone(),
+                sender,
+                snippet: t.snippet.clone(),
+                date_hint: t.last_message_at.format("%Y-%m-%d").to_string(),
+            }
+        })
+        .collect();
+
+    let started_at = Utc::now();
+    let report = router
+        .rerank_search_candidates(query, &candidates)
+        .await
+        .map_err(|e| e.to_string())?;
+    emit_new_network_logs(state, sink, started_at);
+
+    Ok(SemanticSearchRerankResult {
+        provider_id: report.provider_id,
+        model: report.model,
+        latency_ms: report.latency_ms,
+        leaves_device: report.leaves_device,
+        input_tokens: report.input_tokens,
+        ranked: report
+            .ranked
+            .into_iter()
+            .map(|r| SemanticSearchRerankItem {
+                thread_id: r.thread_id,
+                score: r.score,
+                confidence: r.confidence,
+            })
+            .collect(),
+    })
+}
+
+#[tauri::command]
+pub async fn list_smart_rules(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<Vec<SmartRule>, String> {
+    state.ensure_storage_ready()?;
+    list_smart_rules_with_state(&state, account_id)
+}
+
+#[tauri::command]
+pub async fn create_smart_rule(
+    state: State<'_, AppState>,
+    req: CreateSmartRuleRequest,
+) -> Result<SmartRule, String> {
+    state.ensure_storage_ready()?;
+    create_smart_rule_with_state(&state, req)
+}
+
+#[tauri::command]
+pub async fn update_smart_rule(
+    state: State<'_, AppState>,
+    req: UpdateSmartRuleRequest,
+) -> Result<SmartRule, String> {
+    state.ensure_storage_ready()?;
+    update_smart_rule_with_state(&state, req)
+}
+
+#[tauri::command]
+pub async fn delete_smart_rule(
+    state: State<'_, AppState>,
+    rule_id: String,
+) -> Result<(), String> {
+    state.ensure_storage_ready()?;
+    delete_smart_rule_with_state(&state, rule_id)
+}
+
+#[tauri::command]
+pub async fn rerank_search(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: SemanticSearchRerankRequest,
+) -> Result<SemanticSearchRerankResult, String> {
+    state.ensure_storage_ready()?;
+    let sink = TauriEventSink::new(app);
+    rerank_search_with_sink(&state, &sink, req).await
 }
 

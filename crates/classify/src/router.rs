@@ -6,14 +6,16 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use hearth_core::{
     classifier_profile_privacy_badge, validate_config, AppConfig, ClassifierProfileKind, Database,
-    DecisionProvider, DecisionRequest, DecisionResponse, DecisionTaskKind, HealthStatus,
-    HearthError, PrivacyBadge, ProviderHealth, Result as CoreResult, SecretStore,
+    DecisionAttachment, DecisionProvider, DecisionRequest, DecisionResponse, DecisionTaskKind,
+    HealthStatus, HearthError, PrivacyBadge, ProviderHealth, Result as CoreResult, SecretStore,
+    ThreadDecisionSignals,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::batch_engine::{CorrectionExample, SmartRuleSpec};
 use crate::error::{ClassifyError, ClassifyResult};
 use crate::http::{with_call_context, ClassifyCallContext};
 use crate::network_log::{DatabaseNetworkLogSink, NetworkLogSink};
@@ -97,7 +99,7 @@ where
 }
 
 /// Options for [`ClassifierRouter::classify_thread`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClassifyThreadOptions {
     /// Per-account classification mode (`GmailCategories` vs `LocalFallback`).
     pub mode: ClassificationMode,
@@ -108,6 +110,17 @@ pub struct ClassifyThreadOptions {
     /// Optional pre-resolved Gmail category tab slug (`primary`, `social`, `promotions`,
     /// `updates`, `forums`) or `CATEGORY_*` label ID (e.g. from `Database::resolve_gmail_category_for_thread`).
     pub resolved_gmail_category: Option<String>,
+    /// Optional user-defined natural-language Smart Rules evaluated in the same single pass.
+    pub smart_rules: Vec<SmartRuleSpec>,
+    /// Optional recent user manual corrections prepended for in-context personalization.
+    pub recent_corrections: Vec<CorrectionExample>,
+    /// Optional multimodal attachments (images/PDFs) forwarded when provider supports them.
+    pub attachments: Vec<DecisionAttachment>,
+    /// When `true` and the active provider supports multi-question decisions (`gemini_decision`
+    /// or `jev`), run single-pass multi-signal enrichment (`urgency`, `phishing_risk`,
+    /// `has_deadline`, `smart_rules`, and bulk-guarded `needs_reply`) even when the top-level
+    /// tab is already known locally.
+    pub enrich_signals: bool,
 }
 
 impl Default for ClassifyThreadOptions {
@@ -116,6 +129,10 @@ impl Default for ClassifyThreadOptions {
             mode: ClassificationMode::LocalFallback,
             latest_message_label_ids: None,
             resolved_gmail_category: None,
+            smart_rules: Vec::new(),
+            recent_corrections: Vec::new(),
+            attachments: Vec::new(),
+            enrich_signals: false,
         }
     }
 }
@@ -168,6 +185,8 @@ pub struct ThreadClassificationResult {
     pub called_model: bool,
     pub leaves_device: bool,
     pub model_outcome: Option<ClassificationOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_signals: Option<ThreadDecisionSignals>,
 }
 
 /// Result of classifying a `DecisionRequest` through `ClassifierRouter`.
@@ -253,17 +272,17 @@ pub struct ConnectionTestReport {
     pub sample_response: Option<DecisionResponse>,
 }
 
-struct RegisteredProfile {
-    kind: ClassifierProfileKind,
-    badge: PrivacyBadge,
-    keychain_item: Option<String>,
-    provider: Arc<dyn DecisionProvider>,
+pub(crate) struct RegisteredProfile {
+    pub(crate) kind: ClassifierProfileKind,
+    pub(crate) badge: PrivacyBadge,
+    pub(crate) keychain_item: Option<String>,
+    pub(crate) provider: Arc<dyn DecisionProvider>,
 }
 
 /// Orchestrates `DecisionProvider` profiles with timeouts, fallbacks,
 /// `local_only_mode`, `ask_before_cloud_fallback`, `min_confidence`, and compare mode.
 pub struct ClassifierRouter {
-    config: AppConfig,
+    pub(crate) config: AppConfig,
     secret_store: Arc<dyn SecretStore>,
     network_log: Arc<dyn NetworkLogSink>,
     cloud_approver: Arc<dyn CloudFallbackApprover>,
@@ -435,6 +454,7 @@ impl ClassifierRouter {
                 called_model: false,
                 leaves_device: false,
                 model_outcome: None,
+                decision_signals: None,
             });
         }
 
@@ -474,8 +494,27 @@ impl ClassifierRouter {
                 // 2. Cross-category Needs Reply flag runs on EVERY inbox thread in EVERY tab (0 model calls).
                 let nr = evaluate_needs_reply(input, sender_rules, rule_opts);
 
-                // 3. Outside `updates`, return immediately with ZERO classifier rules & ZERO model calls.
+                // 3. Outside `updates`: if Smart Rules or explicit signal enrichment are requested
+                //    on a multi-question provider, enrich in a single pass while keeping Gmail's tab!
                 if tab_slug != CAT_UPDATES {
+                    if options.enrich_signals || !options.smart_rules.is_empty() {
+                        if let Some(enriched) = self
+                            .try_single_email_multi_pass(
+                                input,
+                                sender_rules,
+                                Some((tab_slug, tab_source, None, &tab_reason)),
+                                None,
+                                &nr,
+                                &options.smart_rules,
+                                &options.recent_corrections,
+                                &options.attachments,
+                                context.as_ref(),
+                            )
+                            .await
+                        {
+                            return Ok(enriched);
+                        }
+                    }
                     return Ok(ThreadClassificationResult {
                         category: tab_slug.to_string(),
                         category_id: category_id_for_slug(tab_slug),
@@ -495,10 +534,53 @@ impl ClassifierRouter {
                         called_model: false,
                         leaves_device: false,
                         model_outcome: None,
+                        decision_signals: None,
                     });
                 }
 
-                // 4. Inside `updates` ONLY: run the 4-sub-label pipeline.
+                // 4. Inside `updates` ONLY: prefer single-pass multi-question evaluation when
+                //    a multi-question provider is active and multi-signal/Smart Rules/Gemini Decision
+                //    capabilities are engaged.
+                let local_sub = evaluate_updates_sub_label_rules(input, sender_rules);
+                let active_is_gemini_decision = self
+                    .get_profile(&self.config.classifier.active)
+                    .is_ok_and(|p| p.kind == ClassifierProfileKind::GeminiDecision);
+                let wants_multi_pass = options.enrich_signals
+                    || !options.smart_rules.is_empty()
+                    || !options.recent_corrections.is_empty()
+                    || !options.attachments.is_empty()
+                    || active_is_gemini_decision;
+                if wants_multi_pass
+                    && (local_sub.is_none()
+                        || options.enrich_signals
+                        || !options.smart_rules.is_empty())
+                {
+                    let fixed_sub_tuple = local_sub.as_ref().map(|d| {
+                        (
+                            d.category.as_str(),
+                            d.source,
+                            d.matched_rule_id.clone(),
+                            d.reason.as_str(),
+                        )
+                    });
+                    if let Some(enriched) = self
+                        .try_single_email_multi_pass(
+                            input,
+                            sender_rules,
+                            Some((CAT_UPDATES, tab_source, None, &tab_reason)),
+                            fixed_sub_tuple,
+                            &nr,
+                            &options.smart_rules,
+                            &options.recent_corrections,
+                            &options.attachments,
+                            context.as_ref(),
+                        )
+                        .await
+                    {
+                        return Ok(enriched);
+                    }
+                }
+
                 let sub = self
                     .classify_updates_sub_label(input, sender_rules, context)
                     .await?;
@@ -526,6 +608,7 @@ impl ClassifierRouter {
                     called_model: sub.called_model,
                     leaves_device: sub.leaves_device,
                     model_outcome: sub.model_outcome,
+                    decision_signals: None,
                 })
             }
 
@@ -556,12 +639,36 @@ impl ClassifierRouter {
                             called_model: false,
                             leaves_device: false,
                             model_outcome: None,
+                            decision_signals: None,
                         });
                     }
 
                     let nr = evaluate_needs_reply(input, sender_rules, rule_opts);
 
                     if dec.tab != CAT_UPDATES {
+                        if options.enrich_signals || !options.smart_rules.is_empty() {
+                            if let Some(enriched) = self
+                                .try_single_email_multi_pass(
+                                    input,
+                                    sender_rules,
+                                    Some((
+                                        dec.tab.as_str(),
+                                        dec.source,
+                                        dec.matched_rule_id.clone(),
+                                        dec.reason.as_str(),
+                                    )),
+                                    None,
+                                    &nr,
+                                    &options.smart_rules,
+                                    &options.recent_corrections,
+                                    &options.attachments,
+                                    context.as_ref(),
+                                )
+                                .await
+                            {
+                                return Ok(enriched);
+                            }
+                        }
                         let matched = dec
                             .matched_rule_id
                             .clone()
@@ -585,10 +692,12 @@ impl ClassifierRouter {
                             called_model: false,
                             leaves_device: false,
                             model_outcome: None,
+                            decision_signals: None,
                         });
                     }
 
-                    // Tab is `updates`: if sub-label was already decided by rule/correction, return immediately.
+                    // Tab is `updates`: if sub-label was already decided by rule/correction, return immediately
+                    // (unless Smart Rules / explicit multi-signal enrichment are requested).
                     if let Some(sub_slug) = dec.sub_category {
                         let sub_matched = if dec.sub_source == Some(ClassificationSource::SenderRule)
                         {
@@ -596,6 +705,34 @@ impl ClassifierRouter {
                         } else {
                             None
                         };
+                        if options.enrich_signals || !options.smart_rules.is_empty() {
+                            if let Some(enriched) = self
+                                .try_single_email_multi_pass(
+                                    input,
+                                    sender_rules,
+                                    Some((
+                                        CAT_UPDATES,
+                                        dec.source,
+                                        dec.matched_rule_id.clone(),
+                                        dec.reason.as_str(),
+                                    )),
+                                    Some((
+                                        sub_slug.as_str(),
+                                        dec.sub_source.unwrap_or(dec.source),
+                                        sub_matched.clone(),
+                                        dec.reason.as_str(),
+                                    )),
+                                    &nr,
+                                    &options.smart_rules,
+                                    &options.recent_corrections,
+                                    &options.attachments,
+                                    context.as_ref(),
+                                )
+                                .await
+                            {
+                                return Ok(enriched);
+                            }
+                        }
                         let matched = dec
                             .matched_rule_id
                             .clone()
@@ -619,6 +756,7 @@ impl ClassifierRouter {
                             called_model: false,
                             leaves_device: false,
                             model_outcome: None,
+                            decision_signals: None,
                         });
                     }
 
@@ -650,6 +788,7 @@ impl ClassifierRouter {
                         called_model: sub.called_model,
                         leaves_device: sub.leaves_device,
                         model_outcome: sub.model_outcome,
+                        decision_signals: None,
                     });
                 }
 
@@ -678,6 +817,33 @@ impl ClassifierRouter {
                         None,
                         nr,
                     ));
+                }
+
+                // Prefer single-pass multi-question evaluation (tab + updates_sub + signals + smart_rules)
+                // when active provider supports `decide_multi` (e.g. Gemini Decision 2 or Jev).
+                if active_profile.provider.supports_multi_question()
+                    && (options.enrich_signals
+                        || !options.smart_rules.is_empty()
+                        || !options.recent_corrections.is_empty()
+                        || !options.attachments.is_empty()
+                        || active_profile.kind == ClassifierProfileKind::GeminiDecision)
+                {
+                    if let Some(multi_res) = self
+                        .try_single_email_multi_pass(
+                            input,
+                            sender_rules,
+                            None,
+                            None,
+                            &nr,
+                            &options.smart_rules,
+                            &options.recent_corrections,
+                            &options.attachments,
+                            context.as_ref(),
+                        )
+                        .await
+                    {
+                        return Ok(multi_res);
+                    }
                 }
 
                 let req = DecisionRequest {
@@ -752,6 +918,7 @@ impl ClassifierRouter {
                         called_model: true,
                         leaves_device,
                         model_outcome: Some(outcome),
+                        decision_signals: None,
                     });
                 }
 
@@ -777,6 +944,7 @@ impl ClassifierRouter {
                         called_model: true,
                         leaves_device,
                         model_outcome: Some(outcome),
+                        decision_signals: None,
                     });
                 }
 
@@ -817,6 +985,7 @@ impl ClassifierRouter {
                         called_model: true,
                         leaves_device: leaves_device || sub.leaves_device,
                         model_outcome: sub.model_outcome.or(Some(outcome)),
+                        decision_signals: None,
                     });
                 }
 
@@ -839,6 +1008,7 @@ impl ClassifierRouter {
                     called_model: true,
                     leaves_device,
                     model_outcome: Some(outcome),
+                    decision_signals: None,
                 })
             }
         }
@@ -980,6 +1150,7 @@ impl ClassifierRouter {
                 mode: ClassificationMode::LocalFallback,
                 latest_message_label_ids: None,
                 resolved_gmail_category: None,
+                ..Default::default()
             },
             context,
         )
@@ -1440,7 +1611,7 @@ impl ClassifierRouter {
         }
     }
 
-    fn get_profile(&self, profile_id: &str) -> ClassifyResult<&RegisteredProfile> {
+    pub(crate) fn get_profile(&self, profile_id: &str) -> ClassifyResult<&RegisteredProfile> {
         self.profiles.get(profile_id).ok_or_else(|| {
             ClassifyError::Core(HearthError::NotFound(format!(
                 "classifier profile '{profile_id}' not found"
@@ -1564,6 +1735,7 @@ fn primary_fallback(
         called_model,
         leaves_device,
         model_outcome,
+        decision_signals: None,
     }
 }
 

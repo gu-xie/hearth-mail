@@ -148,6 +148,8 @@ pub fn list_threads_with_state(
             category_id: query.category_id.as_deref(),
             sub_category_id: query.sub_category_id.as_deref(),
             needs_reply: query.needs_reply,
+            smart_rule_id: query.smart_rule_id.as_deref(),
+            min_urgency: query.min_urgency,
             folder: query.folder.as_deref(),
             limit: query.limit.unwrap_or(50),
             before: query.before.as_ref().map(|(time, id)| (time.as_str(), id.as_str())),

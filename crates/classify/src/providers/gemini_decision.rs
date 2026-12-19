@@ -4,8 +4,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::Utc;
 use hearth_core::{
-    DecisionProvider, DecisionRequest, DecisionResponse, HealthStatus, HearthError, ProviderHealth,
-    Result, SecretStore, DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_DECISION_MODEL,
+    DecisionProvider, DecisionRequest, DecisionResponse, HealthStatus, HearthError,
+    MultiDecisionRequest, MultiDecisionResponse, ProviderHealth, Result, SecretStore,
+    DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_DECISION_MODEL,
 };
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -14,12 +15,15 @@ use crate::http::{execute_logged_request_with_headers, join_endpoint_url};
 use crate::network_log::{privacy_badge_for_url, NetworkLogSink};
 use crate::providers::common::{
     check_remote_health_with_headers, extract_error_detail, label_criterion_description,
-    parse_native_jev_response, read_optional_secret,
+    parse_multi_decision_response, parse_native_jev_response, read_optional_secret,
+    serialize_multi_questions,
 };
 
 pub const DEFAULT_GEMINI_DECISIONS_PATH: &str = "/v1beta/decisions";
 pub const DEFAULT_GEMINI_MODELS_PATH: &str = "/v1beta/models";
 pub const DEFAULT_GEMINI_KEYCHAIN_ITEM: &str = "hearth.gemini";
+/// Default maximum emails packed into a single shared-rubric inverted batch call on Gemini Decision.
+pub const DEFAULT_GEMINI_MAX_BATCH_EMAILS: usize = 30;
 
 /// Google Gemini Decisions API classifier (`kind = "gemini_decision"`, e.g. `gemini-decision-2`).
 ///
@@ -188,5 +192,95 @@ impl DecisionProvider for GeminiDecisionProvider {
 
     fn leaves_device(&self) -> bool {
         self.leaves_device
+    }
+
+    fn supports_multi_question(&self) -> bool {
+        true
+    }
+
+    fn supports_score_questions(&self) -> bool {
+        true
+    }
+
+    fn supports_multimodal(&self) -> bool {
+        true
+    }
+
+    fn max_batch_emails(&self) -> usize {
+        DEFAULT_GEMINI_MAX_BATCH_EMAILS
+    }
+
+    async fn decide_multi(&self, req: MultiDecisionRequest) -> Result<MultiDecisionResponse> {
+        let api_key = read_optional_secret(
+            self.secret_store.as_ref(),
+            self.keychain_item.as_deref(),
+            true,
+            &self.id,
+        )?
+        .ok_or_else(|| HearthError::SecretStore("missing Gemini API key".to_string()))?;
+
+        let url = join_endpoint_url(&self.base_url, DEFAULT_GEMINI_DECISIONS_PATH)?;
+        let questions = serialize_multi_questions(&req.questions, true);
+
+        let input_value = if req.attachments.is_empty() {
+            Value::String(req.input_text.clone())
+        } else {
+            let mut parts = Vec::with_capacity(req.attachments.len() + 1);
+            parts.push(json!({ "type": "text", "text": req.input_text }));
+            for att in &req.attachments {
+                let kind = if att.mime_type.to_ascii_lowercase().starts_with("image/") {
+                    "image"
+                } else {
+                    "document"
+                };
+                parts.push(json!({
+                    "type": kind,
+                    "mime_type": att.mime_type,
+                    "data": att.data_base64,
+                }));
+            }
+            Value::Array(parts)
+        };
+
+        let payload = json!({
+            "model": self.model,
+            "input": input_value,
+            "questions": questions,
+        });
+        let body = serde_json::to_vec(&payload)
+            .map_err(|e| HearthError::Serialization(format!("failed to encode request: {e}")))?;
+
+        let resp = execute_logged_request_with_headers(
+            &self.client,
+            &self.network_log,
+            &self.id,
+            reqwest::Method::POST,
+            &url,
+            None,
+            &[("x-goog-api-key", api_key.as_str())],
+            Some(body),
+        )
+        .await?;
+
+        if !(200..300).contains(&resp.status) {
+            let detail = extract_error_detail(&resp.body);
+            let message = match detail {
+                Some(msg) => format!("Gemini Decisions API returned HTTP {}: {msg}", resp.status),
+                None => format!("Gemini Decisions API returned HTTP {}", resp.status),
+            };
+            return Err(HearthError::Provider {
+                provider: self.id.clone(),
+                message,
+            });
+        }
+
+        parse_multi_decision_response(
+            &self.id,
+            &self.model,
+            self.leaves_device,
+            &req,
+            &resp.body,
+            resp.duration_ms,
+        )
     }
 }

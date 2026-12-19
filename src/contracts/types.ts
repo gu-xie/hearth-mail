@@ -248,6 +248,70 @@ export interface SenderBundlePref {
   updated_at: number;
 }
 
+export interface ThreadDecisionSignals {
+  urgency_score?: number | null;
+  urgency_confidence?: number | null;
+  phishing_risk?: number | null;
+  has_deadline?: boolean;
+  smart_rule_ids?: string[];
+}
+
+export interface SmartRule {
+  id: string;
+  account_id?: string | null;
+  name: string;
+  description: string;
+  color: string;
+  enabled: boolean;
+  min_confidence: number;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateSmartRuleRequest {
+  account_id?: string | null;
+  name: string;
+  description: string;
+  color?: string | null;
+  enabled?: boolean | null;
+  min_confidence?: number | null;
+}
+
+export interface UpdateSmartRuleRequest {
+  id: string;
+  name?: string | null;
+  description?: string | null;
+  color?: string | null;
+  enabled?: boolean | null;
+  min_confidence?: number | null;
+  sort_order?: number | null;
+}
+
+export interface SemanticSearchRerankRequest {
+  query: string;
+  account_id?: string | null;
+  space_id?: string | null;
+  folder?: string | null;
+  limit?: number | null;
+  profile_id?: string | null;
+}
+
+export interface SemanticSearchRerankItem {
+  thread_id: string;
+  score: number;
+  confidence: number;
+}
+
+export interface SemanticSearchRerankResult {
+  provider_id: string;
+  model: string;
+  latency_ms: number;
+  leaves_device: boolean;
+  input_tokens?: number | null;
+  ranked: SemanticSearchRerankItem[];
+}
+
 export interface Thread {
   id: string;
   account_id: string;
@@ -271,6 +335,7 @@ export interface Thread {
   label_ids: string[];
   ai_confidence?: number | null;
   ai_provider_id?: string | null;
+  decision_signals?: ThreadDecisionSignals | null;
   created_at: string;
   updated_at: string;
 }
@@ -950,6 +1015,8 @@ export interface ListThreadsRequest {
   category_id?: string | null;
   sub_category_id?: string | null;
   needs_reply?: boolean | null;
+  smart_rule_id?: string | null;
+  min_urgency?: number | null;
   folder?:
     | "inbox"
     | "snoozed"

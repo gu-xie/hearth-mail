@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use chrono::Utc;
 use hearth_core::config::{resolve_jev_base_url, resolve_jev_model};
 use hearth_core::{
-    DecisionProvider, DecisionRequest, DecisionResponse, HealthStatus, HearthError, ProviderHealth,
-    Result, SecretStore,
+    DecisionProvider, DecisionRequest, DecisionResponse, HealthStatus, HearthError,
+    MultiDecisionRequest, MultiDecisionResponse, ProviderHealth, Result, SecretStore,
 };
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -15,7 +15,8 @@ use crate::http::{execute_logged_request, join_endpoint_url};
 use crate::network_log::{privacy_badge_for_url, NetworkLogSink};
 use crate::providers::common::{
     check_remote_health, extract_error_detail, label_criterion_description,
-    parse_native_jev_response, read_optional_secret, RemoteDecisionPayload,
+    parse_multi_decision_response, parse_native_jev_response, read_optional_secret,
+    serialize_multi_questions, RemoteDecisionPayload,
 };
 
 pub const DEFAULT_JEV_DECIDE_PATH: &str = "/v1/decide";
@@ -238,5 +239,67 @@ impl DecisionProvider for JevProvider {
 
     fn leaves_device(&self) -> bool {
         self.leaves_device
+    }
+
+    fn supports_multi_question(&self) -> bool {
+        self.decide_path.ends_with("/v1/systemone")
+    }
+
+    async fn decide_multi(&self, req: MultiDecisionRequest) -> Result<MultiDecisionResponse> {
+        if !self.supports_multi_question() {
+            return Err(HearthError::Unsupported(format!(
+                "Jev provider '{}' endpoint '{}' does not support multi-question decisions",
+                self.id, self.decide_path
+            )));
+        }
+        let token = read_optional_secret(
+            self.secret_store.as_ref(),
+            self.keychain_item.as_deref(),
+            true,
+            &self.id,
+        )?
+        .ok_or_else(|| HearthError::SecretStore("missing Jev API key".to_string()))?;
+
+        let url = join_endpoint_url(&self.base_url, &self.decide_path)?;
+        let questions = serialize_multi_questions(&req.questions, false);
+        let payload = json!({
+            "model": self.model,
+            "state": req.input_text,
+            "questions": questions,
+        });
+        let body = serde_json::to_vec(&payload)
+            .map_err(|e| HearthError::Serialization(format!("failed to encode request: {e}")))?;
+
+        let resp = execute_logged_request(
+            &self.client,
+            &self.network_log,
+            &self.id,
+            reqwest::Method::POST,
+            &url,
+            Some(&token),
+            Some(body),
+        )
+        .await?;
+
+        if !(200..300).contains(&resp.status) {
+            let detail = extract_error_detail(&resp.body);
+            let message = match detail {
+                Some(msg) => format!("Jev API returned HTTP {}: {msg}", resp.status),
+                None => format!("Jev API returned HTTP {}", resp.status),
+            };
+            return Err(HearthError::Provider {
+                provider: self.id.clone(),
+                message,
+            });
+        }
+
+        parse_multi_decision_response(
+            &self.id,
+            &self.model,
+            self.leaves_device,
+            &req,
+            &resp.body,
+            resp.duration_ms,
+        )
     }
 }

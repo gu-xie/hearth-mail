@@ -1,5 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Account, FetchedThread, ListThreadsRequest, Space, Thread } from "../../contracts";
+import type {
+  Account,
+  FetchedThread,
+  ListThreadsRequest,
+  SemanticSearchRerankResult,
+  Space,
+  Thread,
+} from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { isWindows } from "../shared/platform";
@@ -20,6 +27,10 @@ interface Props {
   threads: Thread[];
   fetched?: Record<string, FetchedThread>;
   search?: (query: ListThreadsRequest) => Promise<Thread[]>;
+  onRerankSearch?: (
+    query: string,
+    scope: { accountId: string | null; spaceId: string | null; folder: string | null },
+  ) => Promise<SemanticSearchRerankResult>;
   incomplete: boolean;
   selectedId: string | null;
   onPopout?: (thread: Thread) => void;
@@ -47,6 +58,7 @@ export function MailSearch({
   threads,
   fetched,
   search,
+  onRerankSearch,
   incomplete,
   selectedId,
   onSelect,
@@ -68,6 +80,10 @@ export function MailSearch({
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const [reranking, setReranking] = useState(false);
+  const [rerankScores, setRerankScores] = useState<Map<string, number> | null>(null);
+  const [rerankMeta, setRerankMeta] = useState<string | null>(null);
+  const [rerankError, setRerankError] = useState<string | null>(null);
   const request = useRef(0);
   const dismissedOnMouseDown = useRef(false);
   // Native queries read the local store directly. Inbox refreshes should not
@@ -129,16 +145,50 @@ export function MailSearch({
     [spaceAccountIds],
   );
 
-  const results = useMemo(
-    () =>
-      rawResults.filter(
-        (thread) =>
-          (!effectiveArchived || thread.is_archived) &&
-          (effectiveIsUnread === null || thread.is_unread === effectiveIsUnread) &&
-          (!effectiveStarred || thread.is_starred),
-      ),
-    [rawResults, effectiveArchived, effectiveIsUnread, effectiveStarred],
-  );
+  useEffect(() => {
+    setRerankScores(null);
+    setRerankMeta(null);
+    setRerankError(null);
+  }, [rawQuery, account, spaceScopeId, effectiveFolder]);
+
+  const handleRerank = async () => {
+    if (!onRerankSearch || rawQuery.trim().length < 2) return;
+    setReranking(true);
+    setRerankError(null);
+    try {
+      const res = await onRerankSearch(rawQuery.trim(), {
+        accountId: account || null,
+        spaceId: account ? null : spaceScopeId,
+        folder: effectiveFolder ?? null,
+      });
+      const scoreMap = new Map<string, number>();
+      for (const item of res.ranked) {
+        scoreMap.set(item.thread_id, item.score);
+      }
+      setRerankScores(scoreMap);
+      setRerankMeta(`AI ranked (${res.latency_ms}ms)`);
+      setActiveIndex(0);
+    } catch (err) {
+      setRerankError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReranking(false);
+    }
+  };
+
+  const results = useMemo(() => {
+    const filtered = rawResults.filter(
+      (thread) =>
+        (!effectiveArchived || thread.is_archived) &&
+        (effectiveIsUnread === null || thread.is_unread === effectiveIsUnread) &&
+        (!effectiveStarred || thread.is_starred),
+    );
+    if (!rerankScores || rerankScores.size === 0) return filtered;
+    return [...filtered].sort((a, b) => {
+      const sa = rerankScores.get(a.id) ?? -1;
+      const sb = rerankScores.get(b.id) ?? -1;
+      return sb - sa;
+    });
+  }, [rawResults, effectiveArchived, effectiveIsUnread, effectiveStarred, rerankScores]);
 
   const renderHighlighted = (value: string) => {
     const segments = splitHighlightSegments(value, parsed.highlightTerms);
@@ -559,7 +609,29 @@ export function MailSearch({
             <Icon name="star" size={14} />
             <span>Starred</span>
           </button>
+          {onRerankSearch && rawQuery.trim().length >= 2 && (
+            <button
+              type="button"
+              className="mail-search-pill"
+              data-testid="mail-search-rerank-btn"
+              aria-pressed={Boolean(rerankScores)}
+              disabled={reranking}
+              onClick={() => void handleRerank()}
+              title="Rerank results semantically in a single Decision 2 pass"
+            >
+              <span>{reranking ? "AI Ranking…" : rerankMeta ?? "AI Rerank"}</span>
+            </button>
+          )}
         </div>
+        {rerankError && (
+          <div
+            className="mail-search-status-row"
+            role="alert"
+            data-testid="mail-search-rerank-error"
+          >
+            <p className="mail-search-status">{rerankError}</p>
+          </div>
+        )}
 
         <div
           ref={resultsRef}

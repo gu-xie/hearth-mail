@@ -1,9 +1,10 @@
 use async_trait::async_trait;
 
-use crate::error::Result;
+use crate::error::{HearthError, Result};
 use crate::types::{
     Account, DecisionRequest, DecisionResponse, DraftRequest, DraftResponse, FetchedThread,
-    MailProviderKind, Operation, ProviderHealth, SendResult, SyncResult, UserInitiatedSend,
+    MailProviderKind, MultiDecisionRequest, MultiDecisionResponse, Operation, ProviderHealth,
+    SendResult, SyncResult, UserInitiatedSend,
 };
 
 /// Mail backend abstraction (Gmail API in Phase 1A, Microsoft Graph in Phase 2).
@@ -26,13 +27,43 @@ pub trait MailProvider: Send + Sync {
     ) -> Result<SendResult>;
 }
 
-/// Swappable classifier provider abstraction (Jev, Clef / jev_compatible, logprob, off).
+/// Swappable classifier provider abstraction (Jev, Gemini Decision, OpenAI Decision, Clef / jev_compatible, logprob, off).
 #[async_trait]
 pub trait DecisionProvider: Send + Sync {
     fn id(&self) -> &str;
     async fn decide(&self, req: DecisionRequest) -> Result<DecisionResponse>;
     async fn health(&self) -> Result<ProviderHealth>;
     fn leaves_device(&self) -> bool;
+
+    /// Whether this provider natively evaluates multiple structured questions (`choice`, `noul`,
+    /// `score`) in a single prefill pass via [`Self::decide_multi`].
+    fn supports_multi_question(&self) -> bool {
+        false
+    }
+
+    /// Whether this provider natively supports ordered `score` rubrics inside [`Self::decide_multi`].
+    fn supports_score_questions(&self) -> bool {
+        false
+    }
+
+    /// Whether this provider natively accepts inline multimodal attachments (images/PDFs).
+    fn supports_multimodal(&self) -> bool {
+        false
+    }
+
+    /// Maximum number of emails safe to pack into one shared-rubric inverted batch call.
+    /// Providers that do not support inverted batching return `1`.
+    fn max_batch_emails(&self) -> usize {
+        1
+    }
+
+    /// Evaluates multiple independent structured questions against one shared input in a single pass.
+    async fn decide_multi(&self, _req: MultiDecisionRequest) -> Result<MultiDecisionResponse> {
+        Err(HearthError::Unsupported(format!(
+            "classifier provider '{}' does not support multi-question decisions",
+            self.id()
+        )))
+    }
 }
 
 /// Swappable AI drafting provider abstraction (OpenAI-compatible / off).

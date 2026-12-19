@@ -64,6 +64,7 @@ fn seed_thread(state: &AppState, id: &str, category_id: &str, is_unread: bool, d
                 ai_confidence: None,
                 ai_provider_id: None,
                 classification_source: None,
+                decision_signals: None,
                 created_at: ts,
                 updated_at: ts,
             },

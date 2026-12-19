@@ -33,6 +33,7 @@ import {
 } from "../privacy/privacyBadge";
 import { FallbackChainEditor } from "./FallbackChainEditor";
 import { ClassifierTestLab } from "./ClassifierTestLab";
+import { SmartRulesSettings } from "./SmartRulesSettings";
 import { KeychainSecretControl } from "./KeychainSecretControl";
 import {
   deviceNoun,
@@ -1668,6 +1669,8 @@ export function AiClassifierSettings({
           })
         }
       />
+
+      <SmartRulesSettings config={config} />
 
       <ClassifierTestLab
         config={config}

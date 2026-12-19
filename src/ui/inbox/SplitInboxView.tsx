@@ -1,19 +1,21 @@
-import type {
-  AccountTabSource,
-  Calendar,
-  CalendarEvent,
-  CalendarRsvpStatus,
-  ClassifierProfileKind,
-  ColorPalette,
-  DarkEmailMode,
-  DarkEmailSenderPref,
-  DraftSyncState,
-  ListThreadsRequest,
-  OpQueueItem,
-  OutboxItem,
-  PrivacyBadge,
-  SenderBundlePref,
-  Space,
+import {
+  hearthApi,
+  type AccountTabSource,
+  type Calendar,
+  type CalendarEvent,
+  type CalendarRsvpStatus,
+  type ClassifierProfileKind,
+  type ColorPalette,
+  type DarkEmailMode,
+  type DarkEmailSenderPref,
+  type DraftSyncState,
+  type ListThreadsRequest,
+  type OpQueueItem,
+  type OutboxItem,
+  type PrivacyBadge,
+  type SenderBundlePref,
+  type SmartRule,
+  type Space,
 } from "../../contracts";
 import { normalizeDarkEmailSenderKey } from "../settings/configUtils";
 import type { SettingsTabId } from "../settings/SettingsPanel";
@@ -513,7 +515,7 @@ export function SplitInboxView({
   onLoadOlderThreads,
   searchThreads,
   activeClassifierId = "off",
-  activeClassifierKind: _activeClassifierKind = "off",
+  activeClassifierKind = "off",
   isClassifying = false,
   classifyNotice = null,
   classifyError = null,
@@ -626,6 +628,20 @@ export function SplitInboxView({
   const [localBundlePrefs, setLocalBundlePrefs] = useState<SenderBundlePref[]>(
     () => senderBundlePrefs ?? DEFAULT_SENDER_BUNDLE_PREFS,
   );
+  const [smartRules, setSmartRules] = useState<SmartRule[]>([]);
+  useEffect(() => {
+    if (!enableTauriEvents) return;
+    let cancelled = false;
+    hearthApi
+      .listSmartRules()
+      .then((rules) => {
+        if (!cancelled) setSmartRules(rules);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [enableTauriEvents]);
   useEffect(() => {
     if (senderBundlePrefs) {
       setLocalBundlePrefs(senderBundlePrefs);
@@ -4739,7 +4755,7 @@ export function SplitInboxView({
               </span>
             </div>
           )}
-          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} activeSpace={activeSpace} spaceAccountIds={spaceAccountIdsList} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
+          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} activeSpace={activeSpace} spaceAccountIds={spaceAccountIdsList} threads={threads} fetched={fetchedThreadsById} search={searchThreads} onRerankSearch={enableTauriEvents && activeClassifierKind === "gemini_decision" ? (q, scope) => hearthApi.rerankSearch({ query: q, account_id: scope.accountId, space_id: scope.spaceId, folder: scope.folder }) : undefined} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
           {selectedThreadsForBulk.length > 0 && !isLoadingList && (
             <div className="bulk-triage-bar" role="toolbar" aria-label="Bulk triage actions">
               <span className="bulk-triage-count tabular">
@@ -4907,6 +4923,7 @@ export function SplitInboxView({
             onForwardThread={(t) => handleForward(resolveOriginalThread(t))}
             onContextMenuOpenChange={setContextMenuOpen}
             onVisibleThreadsChange={handleVisibleThreadsChange}
+            smartRules={smartRules}
             keyboardContextMenuEnabled={
               shortcutsEnabled &&
               !state.paletteOpen &&
@@ -4958,6 +4975,7 @@ export function SplitInboxView({
           account={selectedThreadAccount}
           category={readerThreadCategory}
           subCategory={readerThreadSubCategory}
+          smartRules={smartRules}
           burstSettling={readerBurstSettling}
           fastEnter={readerBurstTransition}
           isPreview={Boolean(readerThread && !selectedFetchedThread && !fetchedThreadsById?.[readerThread.id] && !loadedFetchedMap[readerThread.id])}

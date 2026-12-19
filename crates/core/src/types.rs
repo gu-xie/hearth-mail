@@ -786,8 +786,87 @@ pub struct SiblingThreadSnapshot {
     pub previous_ai_provider_id: Option<String>,
 }
 
+/// Optional multi-signal intelligence returned by Decision 2 / multi-question classifiers
+/// in the same forward pass as tab classification.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ThreadDecisionSignals {
+    /// Ordered urgency score (`0.0..=4.0`, where 0 = FYI/promo and 4 = critical/immediate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_score: Option<f64>,
+    /// Spread-aware confidence for `urgency_score` (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgency_confidence: Option<f64>,
+    /// Phishing / impersonation / scam probability (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phishing_risk: Option<f64>,
+    /// Whether the thread contains a concrete deadline or time-bound scheduling request.
+    #[serde(default)]
+    pub has_deadline: bool,
+    /// IDs of user-defined natural-language Smart Rules matched on this thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub smart_rule_ids: Vec<String>,
+}
+
+impl ThreadDecisionSignals {
+    pub fn is_empty(&self) -> bool {
+        self.urgency_score.is_none()
+            && self.urgency_confidence.is_none()
+            && self.phishing_risk.is_none()
+            && !self.has_deadline
+            && self.smart_rule_ids.is_empty()
+    }
+}
+
+/// User-defined natural-language Smart Rule evaluated via `noul` in a single Decision pass.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartRule {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub color: String,
+    pub enabled: bool,
+    pub min_confidence: f64,
+    pub sort_order: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateSmartRuleRequest {
+    #[serde(default)]
+    pub account_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub min_confidence: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateSmartRuleRequest {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub min_confidence: Option<f64>,
+    #[serde(default)]
+    pub sort_order: Option<i32>,
+}
+
 /// Structured update payload for thread classification (top-level tab, Updates sub-label,
-/// and cross-category Needs Reply flag) with independent manual-override protection.
+/// cross-category Needs Reply flag, and Decision 2 multi-signal metadata) with independent
+/// manual-override protection.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThreadClassificationUpdate {
     /// When `Some`, sets `threads.category_id` (inner `Option` allows clearing to `None`).
@@ -806,6 +885,9 @@ pub struct ThreadClassificationUpdate {
     pub ai_confidence: Option<Option<f64>>,
     /// Optional provider ID update.
     pub ai_provider_id: Option<Option<String>>,
+    /// Optional multi-signal decision metadata (`urgency`, `phishing_risk`, `has_deadline`, `smart_rule_ids`).
+    #[serde(default)]
+    pub decision_signals: Option<Option<ThreadDecisionSignals>>,
     /// When `true`, skips updating any dimension whose current stored source is `'manual'`.
     pub respect_manual: bool,
 }
@@ -839,6 +921,8 @@ pub struct Thread {
     pub classification_source: Option<String>,
     #[serde(default)]
     pub sub_classification_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_signals: Option<ThreadDecisionSignals>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1072,6 +1156,75 @@ pub struct DecisionResponse {
     pub raw_score: Option<f64>,
     pub latency_ms: u64,
     pub leaves_device: bool,
+}
+
+/// Optional multimodal attachment part passed alongside text to Decision 2 (`image/*` or `application/pdf`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionAttachment {
+    pub mime_type: String,
+    /// Standard base64-encoded bytes.
+    pub data_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+}
+
+/// Single structured question inside a [`MultiDecisionRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MultiDecisionQuestion {
+    Choice {
+        instructions: String,
+        criteria: std::collections::BTreeMap<String, String>,
+    },
+    Noul {
+        instructions: String,
+    },
+    Score {
+        instructions: String,
+        /// Ordered rubric levels (2..=255), from lowest (index 0) to highest.
+        criteria: Vec<String>,
+    },
+}
+
+/// Single-pass multi-question decision request (evaluates 1..=1000 independent questions
+/// against one shared text or multimodal input).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MultiDecisionRequest {
+    pub request_id: String,
+    pub input_text: String,
+    pub questions: std::collections::BTreeMap<String, MultiDecisionQuestion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<DecisionAttachment>,
+}
+
+/// Parsed answer for one question key inside [`MultiDecisionResponse`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MultiDecisionAnswer {
+    pub kind: DecisionTaskKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    /// Probability for `noul` (0..=1) or top-choice probability.
+    pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noul: Option<f64>,
+    /// Expected rubric score for `score` questions (`0.0..=(levels-1)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probabilities: Vec<LabelScore>,
+}
+
+/// Response from a single-pass multi-question decision call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MultiDecisionResponse {
+    pub request_id: String,
+    pub provider_id: String,
+    pub model: String,
+    pub answers: std::collections::BTreeMap<String, MultiDecisionAnswer>,
+    pub latency_ms: u64,
+    pub leaves_device: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

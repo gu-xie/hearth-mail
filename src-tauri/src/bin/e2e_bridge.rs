@@ -224,6 +224,8 @@ fn dispatch_ipc(state: &BridgeState, cmd: &str, args: &Value) -> std::result::Re
                     category_id,
                     sub_category_id,
                     needs_reply,
+                    smart_rule_id: req.get("smart_rule_id").and_then(Value::as_str),
+                    min_urgency: req.get("min_urgency").and_then(Value::as_f64),
                     folder,
                     text,
                     sender,

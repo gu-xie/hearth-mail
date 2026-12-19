@@ -237,6 +237,7 @@ pub(crate) fn gmail_thread_to_fetched(
         ai_confidence: None,
         ai_provider_id: None,
         classification_source: None,
+        decision_signals: None,
         created_at: now,
         updated_at: now,
     };

@@ -37,7 +37,7 @@ pub struct AccountTabSourceInfo {
     pub tab_source: AccountTabSource,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ListThreadsRequest {
     pub account_id: Option<String>,
     #[serde(default)]
@@ -47,6 +47,10 @@ pub struct ListThreadsRequest {
     pub sub_category_id: Option<String>,
     #[serde(default)]
     pub needs_reply: Option<bool>,
+    #[serde(default)]
+    pub smart_rule_id: Option<String>,
+    #[serde(default)]
+    pub min_urgency: Option<f64>,
     #[serde(default)]
     pub folder: Option<String>,
     pub limit: Option<u32>,
@@ -502,5 +506,38 @@ pub struct AccountConnectionCheck {
     pub retry_after_secs: Option<u64>,
     #[serde(default)]
     pub reconnect_required: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticSearchRerankRequest {
+    pub query: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SemanticSearchRerankItem {
+    pub thread_id: String,
+    pub score: f64,
+    pub confidence: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SemanticSearchRerankResult {
+    pub provider_id: String,
+    pub model: String,
+    pub latency_ms: u64,
+    pub leaves_device: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    pub ranked: Vec<SemanticSearchRerankItem>,
 }
 
