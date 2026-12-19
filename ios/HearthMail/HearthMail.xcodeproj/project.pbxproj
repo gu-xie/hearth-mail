@@ -25,6 +25,7 @@
 		AF304EC764C8EF2BEC4473F3 /* AgendaView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58117D51629E3158A5A2F604 /* AgendaView.swift */; };
 		10AF227396B667C8804E0775 /* CalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21B3FD44953D4ACF477F2DF4 /* CalendarView.swift */; };
 		F8B3772282370DF0AA565DC1 /* EventDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBE04A5D9127F35DEF58F395 /* EventDetailSheet.swift */; };
+		8C13915AFA598E33EA403430 /* EventInspectorPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CFC29E805636596B1162B5C /* EventInspectorPane.swift */; };
 		196701E26CDAA53CDBE1AF56 /* NewEventSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E85DE6B0B0939E01EBFBC4E /* NewEventSheet.swift */; };
 		A53892C6A1FD2F5FC957B0E1 /* ThreeDayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDEFD1C11AD2F8DE6A2206FC /* ThreeDayView.swift */; };
 		52EA0E5558ED0F32D10885D2 /* TimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A676247D8CD63C259DE0358D /* TimelineView.swift */; };
@@ -74,6 +75,7 @@
 		58117D51629E3158A5A2F604 /* AgendaView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/AgendaView.swift; sourceTree = SOURCE_ROOT; };
 		21B3FD44953D4ACF477F2DF4 /* CalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/CalendarView.swift; sourceTree = SOURCE_ROOT; };
 		CBE04A5D9127F35DEF58F395 /* EventDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/EventDetailSheet.swift; sourceTree = SOURCE_ROOT; };
+		0CFC29E805636596B1162B5C /* EventInspectorPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/EventInspectorPane.swift; sourceTree = SOURCE_ROOT; };
 		9E85DE6B0B0939E01EBFBC4E /* NewEventSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/NewEventSheet.swift; sourceTree = SOURCE_ROOT; };
 		FDEFD1C11AD2F8DE6A2206FC /* ThreeDayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/ThreeDayView.swift; sourceTree = SOURCE_ROOT; };
 		A676247D8CD63C259DE0358D /* TimelineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/TimelineView.swift; sourceTree = SOURCE_ROOT; };
@@ -177,6 +179,7 @@
 				58117D51629E3158A5A2F604 /* AgendaView.swift */,
 				21B3FD44953D4ACF477F2DF4 /* CalendarView.swift */,
 				CBE04A5D9127F35DEF58F395 /* EventDetailSheet.swift */,
+				0CFC29E805636596B1162B5C /* EventInspectorPane.swift */,
 				9E85DE6B0B0939E01EBFBC4E /* NewEventSheet.swift */,
 				FDEFD1C11AD2F8DE6A2206FC /* ThreeDayView.swift */,
 				A676247D8CD63C259DE0358D /* TimelineView.swift */,
@@ -388,6 +391,7 @@
 				AF304EC764C8EF2BEC4473F3 /* AgendaView.swift in Sources */,
 				10AF227396B667C8804E0775 /* CalendarView.swift in Sources */,
 				F8B3772282370DF0AA565DC1 /* EventDetailSheet.swift in Sources */,
+				8C13915AFA598E33EA403430 /* EventInspectorPane.swift in Sources */,
 				196701E26CDAA53CDBE1AF56 /* NewEventSheet.swift in Sources */,
 				A53892C6A1FD2F5FC957B0E1 /* ThreeDayView.swift in Sources */,
 				52EA0E5558ED0F32D10885D2 /* TimelineView.swift in Sources */,

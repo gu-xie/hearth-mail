@@ -13,6 +13,8 @@ private struct InboxScrollOffsetKey: PreferenceKey {
 public struct InboxView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.hearthLayoutMode) private var layoutMode
+    @Environment(\.hearthLayoutMetrics) private var metrics
     @State private var lastScrollOffset: CGFloat = 0
     @State private var recentlyArrivedId: String? = nil
 
@@ -91,7 +93,7 @@ public struct InboxView: View {
                     .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
                     .accessibilityLabel("Simulate incoming mail")
                 }
-                .padding(.horizontal, 15)
+                .padding(.horizontal, metrics.isNarrowCover ? 12 : 15)
                 .padding(.vertical, 6)
             }
         }
@@ -111,9 +113,11 @@ public struct InboxView: View {
                 .frame(height: 0)
 
                 ForEach(store.filteredInboxThreads) { thread in
+                    let isSelectedInDuo = layoutMode == .duo && store.selectedThreadId == thread.id
                     MessageRowView(
                         thread: thread,
                         swipeDirection: store.settings.swipeDirection,
+                        isSelected: isSelectedInDuo,
                         onTap: {
                             store.markRead(threadId: thread.id, isRead: true)
                             store.selectedThreadId = thread.id
@@ -122,7 +126,11 @@ public struct InboxView: View {
                             store.presentedSheet = .reclassify(threadId: thread.id)
                         },
                         onArchive: {
+                            let wasSelected = store.selectedThreadId == thread.id
                             store.archive(threadIds: [thread.id])
+                            if layoutMode == .duo && wasSelected && store.selectedThreadId == thread.id {
+                                store.selectNextAvailableThread(after: thread.id)
+                            }
                         },
                         onSnooze: {
                             store.presentedSheet = .snooze(threadId: thread.id)
@@ -192,7 +200,7 @@ public struct InboxView: View {
 
                         Button {
                             withAnimation(.easeInOut(duration: 0.24)) {
-                                store.activeTab = .calendar
+                                store.selectPrimaryTab(.calendar)
                             }
                         } label: {
                             HStack {

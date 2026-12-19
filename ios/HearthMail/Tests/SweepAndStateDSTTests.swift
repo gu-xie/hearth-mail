@@ -61,10 +61,11 @@ final class SweepAndStateDSTTests: XCTestCase {
         let allCategories = MailCategory.allCases
         let allModes = SweepMode.allCases
         let allCalendarModes = CalendarViewMode.allCases
+        let allTabs = RootTab.allCases
         let snoozeLabels = ["Later today", "Tomorrow, 8 AM", "Next Monday"]
 
         for step in 0..<steps {
-            let action = rng.nextInt(upperBound: 15)
+            let action = rng.nextInt(upperBound: 19)
 
             switch action {
             case 0:
@@ -252,11 +253,107 @@ final class SweepAndStateDSTTests: XCTestCase {
                     store.discardDraft(id: draft.id)
                 }
 
+            case 15:
+                // Open <-> Closed fold/unfold transition with state continuity check
+                let dateBefore = store.selectedDate
+                let eventBefore = store.selectedEventId
+                let threadBefore = store.selectedThreadId
+                let sheetBefore = store.presentedSheet
+                let nextMode: HearthLayoutMode = store.activeLayoutMode == .duo ? .compact : .duo
+                if rng.nextBool() {
+                    store.isActionMenuOpen = true
+                }
+                store.handleLayoutModeChange(to: nextMode)
+                XCTAssertEqual(store.activeLayoutMode, nextMode)
+                XCTAssertFalse(
+                    store.isActionMenuOpen,
+                    "Seed \(seed) step \(step): transient action menu must close on fold/unfold"
+                )
+                XCTAssertEqual(
+                    store.selectedDate, dateBefore,
+                    "Seed \(seed) step \(step): fold/unfold must preserve selectedDate"
+                )
+                XCTAssertEqual(
+                    store.selectedEventId, eventBefore,
+                    "Seed \(seed) step \(step): fold/unfold must preserve selectedEventId"
+                )
+                XCTAssertEqual(
+                    store.presentedSheet, sheetBefore,
+                    "Seed \(seed) step \(step): fold/unfold must preserve active sheet/draft"
+                )
+                if let threadBefore {
+                    XCTAssertEqual(
+                        store.selectedThreadId, threadBefore,
+                        "Seed \(seed) step \(step): fold/unfold must preserve existing selectedThreadId"
+                    )
+                }
+
+            case 16:
+                // Switch primary tab across Inbox / Calendar / Split
+                let tab = allTabs[rng.nextInt(upperBound: allTabs.count)]
+                let dateBefore = store.selectedDate
+                let eventBefore = store.selectedEventId
+                store.selectPrimaryTab(tab)
+                XCTAssertEqual(store.selectedDate, dateBefore)
+                XCTAssertEqual(store.selectedEventId, eventBefore)
+                if store.activeLayoutMode == .compact {
+                    XCTAssertNotEqual(store.activeTab, .split)
+                }
+
+            case 17:
+                // Duo split-pane archive/snooze + undo sequence
+                if store.activeLayoutMode == .compact {
+                    store.handleLayoutModeChange(to: .duo)
+                }
+                if let active = store.inboxThreads.first {
+                    store.selectedThreadId = active.id
+                    if rng.nextBool() {
+                        store.archive(threadIds: [active.id])
+                    } else {
+                        store.snooze(threadId: active.id, until: snoozeLabels[rng.nextInt(upperBound: snoozeLabels.count)])
+                    }
+                    XCTAssertNotEqual(
+                        store.selectedThreadId, active.id,
+                        "Seed \(seed) step \(step): Duo archive/snooze must not leave removed thread active"
+                    )
+                    if let nextId = store.selectedThreadId {
+                        XCTAssertEqual(
+                            store.thread(byId: nextId)?.isInInbox, true,
+                            "Seed \(seed) step \(step): Duo auto-selected thread must be in inbox"
+                        )
+                    } else {
+                        XCTAssertTrue(
+                            store.inboxThreads.isEmpty,
+                            "Seed \(seed) step \(step): Duo selectedThreadId may only be nil at Inbox Zero"
+                        )
+                    }
+                    if rng.nextBool(), let latest = store.history.first, !latest.isUndone {
+                        store.undoHistory(id: latest.id)
+                        XCTAssertEqual(store.thread(byId: active.id)?.isInInbox, true)
+                    }
+                }
+
+            case 18:
+                // Select or clear calendar event for Duo inline Event Inspector
+                if rng.nextBool(), let event = randomElement(from: store.calendarEvents, rng: &rng) {
+                    store.selectedEventId = event.id
+                } else {
+                    store.selectedEventId = nil
+                }
+
             default:
                 break
             }
 
             // MARK: - Per-Transition Global Safety Invariants
+
+            // Invariant 0: Compact/Closed posture must never be stranded on .split tab.
+            if store.activeLayoutMode == .compact {
+                XCTAssertNotEqual(
+                    store.activeTab, .split,
+                    "Seed \(seed) step \(step): Compact posture must never be on .split tab"
+                )
+            }
 
             // Invariant 1: Zero permanent deletions — every observed thread ID must still exist.
             let currentThreadIds = Set(store.threads.map(\.id))

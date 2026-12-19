@@ -383,4 +383,217 @@ final class HearthCoreUnitTests: XCTestCase {
             _ = dark.eventColors(for: tone)
         }
     }
+
+    // MARK: - iPhone Duo Adaptive Layout & Fold/Unfold Continuity
+
+    func testLayoutModeResolutionAutoAndExplicitOverrides() {
+        // Auto adapts to regular horizontalSizeClass or width >= 600pt
+        XCTAssertEqual(
+            HearthLayoutMetrics.resolveMode(preference: .auto, horizontalSizeClass: .compact, containerWidth: 360),
+            .compact
+        )
+        XCTAssertEqual(
+            HearthLayoutMetrics.resolveMode(preference: .auto, horizontalSizeClass: .compact, containerWidth: 393),
+            .compact
+        )
+        // iPhone Duo Closed (cover display: 466×678pt) resolves to .compact
+        XCTAssertEqual(
+            HearthLayoutMetrics.resolveMode(preference: .auto, horizontalSizeClass: .compact, containerWidth: 466),
+            .compact
+        )
+        // iPhone Duo Open (unfolded: 669×951pt portrait / 951×669pt landscape) resolves to .duo
+        XCTAssertEqual(
+            HearthLayoutMetrics.resolveMode(preference: .auto, horizontalSizeClass: .compact, containerWidth: 600),
+            .duo
+        )
+        XCTAssertEqual(
+            HearthLayoutMetrics.resolveMode(preference: .auto, horizontalSizeClass: .compact, containerWidth: 669),
+            .duo
+        )
+        XCTAssertEqual(
+            HearthLayoutMetrics.resolveMode(preference: .auto, horizontalSizeClass: .regular, containerWidth: 466),
+            .duo
+        )
+
+        // Explicit overrides always win
+        XCTAssertEqual(
+            HearthLayoutMetrics.resolveMode(preference: .duo, horizontalSizeClass: .compact, containerWidth: 360),
+            .duo
+        )
+        XCTAssertEqual(
+            HearthLayoutMetrics.resolveMode(preference: .compact, horizontalSizeClass: .regular, containerWidth: 951),
+            .compact
+        )
+
+        // Narrow cover detection & clamped Duo pane widths
+        let narrowCover = HearthLayoutMetrics(mode: .compact, containerSize: CGSize(width: 375, height: 667))
+        XCTAssertTrue(narrowCover.isNarrowCover)
+        XCTAssertEqual(narrowCover.horizontalPadding, 14)
+
+        let duoCover = HearthLayoutMetrics(mode: .compact, containerSize: CGSize(width: 466, height: 678))
+        XCTAssertFalse(duoCover.isNarrowCover)
+
+        let duoPortrait = HearthLayoutMetrics(mode: .duo, containerSize: CGSize(width: 669, height: 951))
+        XCTAssertFalse(duoPortrait.isNarrowCover)
+        XCTAssertGreaterThanOrEqual(duoPortrait.inboxListPaneWidth, HearthLayoutMetrics.inboxSplitMinListWidth)
+        XCTAssertLessThanOrEqual(duoPortrait.inboxListPaneWidth, HearthLayoutMetrics.inboxSplitMaxListWidth)
+        XCTAssertEqual(duoPortrait.splitLeftPaneWidth, 334)
+        XCTAssertGreaterThanOrEqual(duoPortrait.calendarInspectorPaneWidth, HearthLayoutMetrics.calendarInspectorMinWidth)
+        XCTAssertLessThanOrEqual(duoPortrait.calendarInspectorPaneWidth, HearthLayoutMetrics.calendarInspectorMaxWidth)
+    }
+
+    func testDuoLaunchArgumentsAndDemoScreens() {
+        let store = HearthAppStore()
+
+        store.applyLaunchArguments(["HearthMail", "--layout", "duo"])
+        XCTAssertEqual(store.layoutPreference, .duo)
+        XCTAssertEqual(store.activeLayoutMode, .duo)
+
+        store.applyLaunchArguments(["HearthMail", "--layout", "compact"])
+        XCTAssertEqual(store.layoutPreference, .compact)
+        XCTAssertEqual(store.activeLayoutMode, .compact)
+
+        store.applyLaunchArguments(["HearthMail", "--posture", "open", "--demo-screen", "duo-mail"])
+        XCTAssertEqual(store.layoutPreference, .duo)
+        XCTAssertEqual(store.activeLayoutMode, .duo)
+        XCTAssertEqual(store.activeTab, .inbox)
+        XCTAssertNotNil(store.selectedThreadId)
+
+        store.applyLaunchArguments(["HearthMail", "--demo-screen", "duo-split"])
+        XCTAssertEqual(store.activeLayoutMode, .duo)
+        XCTAssertEqual(store.activeTab, .split)
+        XCTAssertEqual(store.calendarMode, .agenda)
+
+        store.applyLaunchArguments(["HearthMail", "--demo-screen", "duo-calendar"])
+        XCTAssertEqual(store.activeLayoutMode, .duo)
+        XCTAssertEqual(store.activeTab, .calendar)
+        XCTAssertEqual(store.calendarMode, .threeDays)
+        XCTAssertNotNil(store.selectedEventId)
+
+        store.applyLaunchArguments(["HearthMail", "--demo-screen", "duo-compose"])
+        XCTAssertEqual(store.activeLayoutMode, .duo)
+        if case .compose(let draft)? = store.presentedSheet {
+            XCTAssertEqual(draft.to, "maya@example.com")
+        } else {
+            XCTFail("Expected compose sheet for duo-compose")
+        }
+
+        store.applyLaunchArguments(["HearthMail", "--demo-screen", "duo-pills"])
+        XCTAssertEqual(store.activeLayoutMode, .duo)
+        XCTAssertEqual(store.activeTab, .split)
+        XCTAssertTrue(store.isActionMenuOpen)
+
+        store.applyLaunchArguments(["HearthMail", "--posture", "closed", "--demo-screen", "inbox"])
+        XCTAssertEqual(store.layoutPreference, .compact)
+        XCTAssertEqual(store.activeLayoutMode, .compact)
+        XCTAssertEqual(store.activeTab, .inbox)
+    }
+
+    func testDuoAutoSelectionAndNextThreadAdvanceOnArchiveAndSnoozeUntilInboxZero() throws {
+        let store = HearthAppStore()
+        store.handleLayoutModeChange(to: .duo)
+        XCTAssertEqual(store.activeLayoutMode, .duo)
+
+        // Entering Duo Inbox auto-selects the first inbox thread
+        let firstId = try XCTUnwrap(store.selectedThreadId)
+        XCTAssertEqual(firstId, store.filteredInboxThreads.first?.id)
+
+        // Archiving the active thread advances cleanly to the next surviving inbox thread
+        let expectedAfterArchive = store.filteredInboxThreads.dropFirst().first?.id
+        store.archive(threadIds: [firstId])
+        XCTAssertNotEqual(store.selectedThreadId, firstId, "Archived thread must never remain active in Duo reader")
+        XCTAssertEqual(store.selectedThreadId, expectedAfterArchive)
+        if let activeId = store.selectedThreadId {
+            XCTAssertEqual(store.thread(byId: activeId)?.isInInbox, true)
+        }
+
+        // Snoozing the active thread advances cleanly to the next surviving inbox thread
+        let secondId = try XCTUnwrap(store.selectedThreadId)
+        store.snooze(threadId: secondId, until: "Tomorrow, 8 AM")
+        XCTAssertNotEqual(store.selectedThreadId, secondId, "Snoozed thread must never remain active in Duo reader")
+        if let activeId = store.selectedThreadId {
+            XCTAssertEqual(store.thread(byId: activeId)?.isInInbox, true)
+        }
+
+        // Archiving all remaining inbox threads gracefully reaches nil (Inbox Zero empty pane)
+        let remainingIds = store.inboxThreads.map(\.id)
+        store.archive(threadIds: remainingIds)
+        XCTAssertTrue(store.inboxThreads.isEmpty)
+        XCTAssertNil(store.selectedThreadId, "Inbox Zero must clear selectedThreadId cleanly")
+    }
+
+    func testModeSwitchingAndOpenClosedFoldUnfoldPreserveStateWithoutStrandedOverlays() throws {
+        let store = HearthAppStore()
+        store.handleLayoutModeChange(to: .duo)
+
+        let targetThread = try XCTUnwrap(store.filteredInboxThreads.first?.id)
+        let targetDate = SampleData.makeDate(year: 2026, month: 12, day: 18, hour: 10, minute: 0)
+        let targetEvent = try XCTUnwrap(store.calendarEvents.first?.id)
+        let initialTones = Dictionary(uniqueKeysWithValues: store.calendarEvents.map { ($0.id, $0.tone) })
+
+        store.selectedThreadId = targetThread
+        store.selectedDate = targetDate
+        store.selectedEventId = targetEvent
+
+        // Mode switching: Inbox -> Calendar -> Split preserves thread, date, event, and tones
+        store.selectPrimaryTab(.calendar)
+        XCTAssertEqual(store.selectedThreadId, targetThread)
+        XCTAssertEqual(store.selectedDate, targetDate)
+        XCTAssertEqual(store.selectedEventId, targetEvent)
+
+        store.selectPrimaryTab(.split)
+        XCTAssertEqual(store.activeTab, .split)
+        XCTAssertEqual(store.selectedThreadId, targetThread)
+        XCTAssertEqual(store.selectedDate, targetDate)
+        XCTAssertEqual(store.selectedEventId, targetEvent)
+
+        // Open transient pill menu + Compose draft before folding
+        store.isActionMenuOpen = true
+        let draft = DraftMessage(
+            accountId: "personal",
+            to: "maya@example.com",
+            subject: "Fold continuity draft",
+            plainBody: "Preserved across fold"
+        )
+        store.presentedSheet = .compose(draft)
+
+        // Fold Open (.duo) -> Closed (.compact): Split gracefully folds to Inbox,
+        // transient pill menu closes (zero stranded overlays), and draft/thread/date/event survive.
+        store.handleLayoutModeChange(to: .compact)
+        XCTAssertEqual(store.activeLayoutMode, .compact)
+        XCTAssertEqual(store.activeTab, .inbox, "Split tab must gracefully fold to Inbox in Compact posture")
+        XCTAssertFalse(store.isActionMenuOpen, "Transient action menu must close on fold")
+        XCTAssertEqual(store.selectedThreadId, targetThread)
+        XCTAssertEqual(store.selectedDate, targetDate)
+        XCTAssertEqual(store.selectedEventId, targetEvent)
+        XCTAssertEqual(store.presentedSheet, .compose(draft))
+
+        // Unfold Closed (.compact) -> Open (.duo): restores .split cleanly
+        store.handleLayoutModeChange(to: .duo)
+        XCTAssertEqual(store.activeLayoutMode, .duo)
+        XCTAssertEqual(store.activeTab, .split, "Unfolding should restore Split tab when user did not manually switch tabs")
+        XCTAssertEqual(store.selectedThreadId, targetThread)
+        XCTAssertEqual(store.selectedDate, targetDate)
+        XCTAssertEqual(store.selectedEventId, targetEvent)
+        XCTAssertEqual(store.presentedSheet, .compose(draft))
+
+        // Manual tab switch while folded clears fold-restore memory
+        store.handleLayoutModeChange(to: .compact)
+        store.selectPrimaryTab(.calendar)
+        store.selectPrimaryTab(.split) // guarded in compact -> falls back to inbox
+        XCTAssertEqual(store.activeTab, .inbox)
+        store.handleLayoutModeChange(to: .duo)
+        XCTAssertEqual(store.activeTab, .inbox, "Manual tab switch while folded clears prior Split restore")
+
+        for event in store.calendarEvents {
+            XCTAssertEqual(event.tone, initialTones[event.id])
+        }
+    }
+
+    func testMultiDayColumnCountInDuoVsCompactAndSplitPartner() {
+        XCTAssertEqual(ThreeDayView.dayCount(for: .duo, isSplitPartner: false), 5)
+        XCTAssertEqual(ThreeDayView.dayCount(for: .duo, isSplitPartner: true), 3)
+        XCTAssertEqual(ThreeDayView.dayCount(for: .compact, isSplitPartner: false), 3)
+        XCTAssertEqual(ThreeDayView.dayCount(for: .compact, isSplitPartner: true), 3)
+    }
 }

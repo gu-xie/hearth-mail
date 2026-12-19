@@ -7,6 +7,8 @@ import SwiftUI
 public struct ComposeView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.hearthLayoutMode) private var layoutMode
+    @Environment(\.hearthLayoutMetrics) private var metrics
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: DraftMessage
@@ -46,6 +48,10 @@ public struct ComposeView: View {
         store.accounts.first { $0.id == draft.accountId } ?? store.accounts.first
     }
 
+    private var contentHorizontalPadding: CGFloat {
+        metrics.isNarrowCover ? 12 : 16
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             topBar
@@ -53,96 +59,14 @@ public struct ComposeView: View {
             Divider()
                 .overlay(palette.line)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let error = validationError {
-                        validationBanner(error)
-                            .padding(.horizontal, 16)
-                            .padding(.top, 10)
-                    }
-
-                    headerFields
-                        .padding(.horizontal, 16)
-
-                    Divider()
-                        .overlay(palette.line)
-
-                    FormatToolbarView(
-                        formatState: editorController.formatState,
-                        onCommand: { command in
-                            editorController.execute(command)
-                        },
-                        onRequestLink: {
-                            linkURLInput = ""
-                            linkTextInput = ""
-                            linkError = nil
-                            showLinkSheet = true
-                        }
-                    )
-                    .padding(.horizontal, 12)
-                    .background(palette.paper)
-
-                    Divider()
-                        .overlay(palette.line)
-
-                    RichTextEditorView(
-                        controller: editorController,
-                        initialPlainText: draft.plainBody,
-                        initialHTML: draft.htmlBody,
-                        placeholder: "Write a message…",
-                        palette: palette,
-                        largeText: store.settings.readingTextSize == .large,
-                        onContentChange: { plain, html in
-                            draft.plainBody = plain
-                            draft.htmlBody = html
-                            validationError = nil
-                        }
-                    )
-                    .frame(maxWidth: .infinity, minHeight: editorController.dynamicHeight, alignment: .topLeading)
-                    .padding(.horizontal, 16)
-
-                    if !draft.attachments.isEmpty {
-                        attachmentChipsRow
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 12)
-                    }
-
-                    AskAIPanelView(
-                        hasSelection: editorController.hasSelection,
-                        hasDraftBody: !draft.plainBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                        proposal: activeProposal,
-                        noticeMessage: aiNotice,
-                        onSelectAction: { action in
-                            handleAIRequest(action)
-                        },
-                        onApplyProposal: { proposal in
-                            applyAIProposal(proposal)
-                        },
-                        onKeepOriginal: {
-                            activeProposal = nil
-                            aiNotice = nil
-                        }
-                    )
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-
-                    bottomActionRow
-                        .padding(.horizontal, 16)
-                        .padding(.top, 16)
-
-                    Button("Discard draft", role: .destructive) {
-                        showDiscardConfirmation = true
-                    }
-                    .font(HearthTypography.control)
-                    .foregroundStyle(palette.danger)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .padding(.top, 4)
-                    .padding(.bottom, 28)
+            GeometryReader { geo in
+                let isWideDuo = geo.size.width >= 620 || (layoutMode == .duo && geo.size.width >= 540)
+                if isWideDuo {
+                    duoComposeLayout(totalWidth: geo.size.width)
+                } else {
+                    compactComposeLayout
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .scrollDismissesKeyboard(.interactively)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.paper.ignoresSafeArea())
@@ -172,6 +96,218 @@ public struct ComposeView: View {
             }
             Button("Keep writing", role: .cancel) {}
         }
+    }
+
+    // MARK: - Duo Two-Column Studio Layout (~62% Editor / ~38% Ask AI Studio)
+
+    private func duoComposeLayout(totalWidth: CGFloat) -> some View {
+        let editorColumnWidth = floor(totalWidth * 0.62)
+
+        return HStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let error = validationError {
+                        validationBanner(error)
+                            .padding(.horizontal, 18)
+                            .padding(.top, 10)
+                    }
+
+                    headerFields
+                        .padding(.horizontal, 18)
+
+                    Divider()
+                        .overlay(palette.line)
+
+                    FormatToolbarView(
+                        formatState: editorController.formatState,
+                        onCommand: { command in
+                            editorController.execute(command)
+                        },
+                        onRequestLink: {
+                            linkURLInput = ""
+                            linkTextInput = ""
+                            linkError = nil
+                            showLinkSheet = true
+                        }
+                    )
+                    .padding(.horizontal, 14)
+                    .background(palette.paper)
+
+                    Divider()
+                        .overlay(palette.line)
+
+                    RichTextEditorView(
+                        controller: editorController,
+                        initialPlainText: draft.plainBody,
+                        initialHTML: draft.htmlBody,
+                        placeholder: "Write a message…",
+                        palette: palette,
+                        largeText: store.settings.readingTextSize == .large,
+                        onContentChange: { plain, html in
+                            draft.plainBody = plain
+                            draft.htmlBody = html
+                            validationError = nil
+                        }
+                    )
+                    .frame(
+                        maxWidth: .infinity,
+                        minHeight: max(editorController.dynamicHeight, 240),
+                        alignment: .topLeading
+                    )
+                    .padding(.horizontal, 18)
+
+                    if !draft.attachments.isEmpty {
+                        attachmentChipsRow
+                            .padding(.horizontal, 18)
+                            .padding(.bottom, 12)
+                    }
+
+                    bottomActionRow
+                        .padding(.horizontal, 18)
+                        .padding(.top, 16)
+
+                    Button("Discard draft", role: .destructive) {
+                        showDiscardConfirmation = true
+                    }
+                    .font(HearthTypography.control)
+                    .foregroundStyle(palette.danger)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .padding(.top, 4)
+                    .padding(.bottom, 28)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .frame(width: editorColumnWidth)
+            .frame(maxHeight: .infinity)
+
+            Rectangle()
+                .fill(palette.line)
+                .frame(width: 1)
+                .ignoresSafeArea(edges: .bottom)
+
+            ScrollView {
+                AskAIPanelView(
+                    hasSelection: editorController.hasSelection,
+                    hasDraftBody: !draft.plainBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    proposal: activeProposal,
+                    noticeMessage: aiNotice,
+                    isDuoStudio: true,
+                    onSelectAction: { action in
+                        handleAIRequest(action)
+                    },
+                    onApplyProposal: { proposal in
+                        applyAIProposal(proposal)
+                    },
+                    onKeepOriginal: {
+                        activeProposal = nil
+                        aiNotice = nil
+                    }
+                )
+                .padding(16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.paper)
+        }
+        .accessibilityIdentifier("duoComposeWorkspace")
+    }
+
+    // MARK: - Compact Stacked Layout
+
+    private var compactComposeLayout: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let error = validationError {
+                    validationBanner(error)
+                        .padding(.horizontal, contentHorizontalPadding)
+                        .padding(.top, 10)
+                }
+
+                headerFields
+                    .padding(.horizontal, contentHorizontalPadding)
+
+                Divider()
+                    .overlay(palette.line)
+
+                FormatToolbarView(
+                    formatState: editorController.formatState,
+                    onCommand: { command in
+                        editorController.execute(command)
+                    },
+                    onRequestLink: {
+                        linkURLInput = ""
+                        linkTextInput = ""
+                        linkError = nil
+                        showLinkSheet = true
+                    }
+                )
+                .padding(.horizontal, metrics.isNarrowCover ? 8 : 12)
+                .background(palette.paper)
+
+                Divider()
+                    .overlay(palette.line)
+
+                RichTextEditorView(
+                    controller: editorController,
+                    initialPlainText: draft.plainBody,
+                    initialHTML: draft.htmlBody,
+                    placeholder: "Write a message…",
+                    palette: palette,
+                    largeText: store.settings.readingTextSize == .large,
+                    onContentChange: { plain, html in
+                        draft.plainBody = plain
+                        draft.htmlBody = html
+                        validationError = nil
+                    }
+                )
+                .frame(maxWidth: .infinity, minHeight: editorController.dynamicHeight, alignment: .topLeading)
+                .padding(.horizontal, contentHorizontalPadding)
+
+                if !draft.attachments.isEmpty {
+                    attachmentChipsRow
+                        .padding(.horizontal, contentHorizontalPadding)
+                        .padding(.bottom, 12)
+                }
+
+                AskAIPanelView(
+                    hasSelection: editorController.hasSelection,
+                    hasDraftBody: !draft.plainBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    proposal: activeProposal,
+                    noticeMessage: aiNotice,
+                    isDuoStudio: false,
+                    onSelectAction: { action in
+                        handleAIRequest(action)
+                    },
+                    onApplyProposal: { proposal in
+                        applyAIProposal(proposal)
+                    },
+                    onKeepOriginal: {
+                        activeProposal = nil
+                        aiNotice = nil
+                    }
+                )
+                .padding(.horizontal, contentHorizontalPadding)
+                .padding(.top, 4)
+
+                bottomActionRow
+                    .padding(.horizontal, contentHorizontalPadding)
+                    .padding(.top, 16)
+
+                Button("Discard draft", role: .destructive) {
+                    showDiscardConfirmation = true
+                }
+                .font(HearthTypography.control)
+                .foregroundStyle(palette.danger)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .padding(.top, 4)
+                .padding(.bottom, 28)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     // MARK: - Top Bar
@@ -363,7 +499,7 @@ public struct ComposeView: View {
     }
 
     private var bottomActionRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: metrics.isNarrowCover ? 6 : 8) {
             toolPill(title: "Attach", systemName: "paperclip") {
                 showAttachSheet = true
             }
@@ -394,11 +530,12 @@ public struct ComposeView: View {
                 Text(title)
                     .font(HearthTypography.chip)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(palette.ink)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, metrics.isNarrowCover ? 6 : 10)
             .background(palette.chip, in: Capsule())
             .overlay {
                 if palette.isHighContrast {

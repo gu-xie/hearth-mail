@@ -59,30 +59,65 @@ if [[ -n "${SCREENSHOT_DIR}" ]]; then
 
   xcrun simctl install "${UDID}" "${APP_PATH}"
 
-  SCREENS=(
-    "inbox"
-    "pills"
-    "calendar-agenda"
-    "calendar-timeline"
-    "calendar-3day"
-    "compose"
-    "conversation"
-    "mailboxes"
-    "settings"
-    "sweep"
-  )
+  if [[ "${SIMULATOR_NAME}" == *"Duo"* ]]; then
+    # Open (unfolded) Duo screens + Closed (cover) posture check
+    OPEN_SCREENS=(
+      "duo-mail"
+      "duo-split"
+      "duo-calendar"
+      "duo-compose"
+      "duo-pills"
+    )
+    CLOSED_SCREENS=(
+      "inbox"
+      "calendar-3day"
+    )
 
-  for theme in light dark; do
-    xcrun simctl ui "${UDID}" appearance "${theme}"
-    for screen in "${SCREENS[@]}"; do
-      xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" >/dev/null 2>&1 || true
-      xcrun simctl launch "${UDID}" "${BUNDLE_ID}" --theme "${theme}" --demo-screen "${screen}" >/dev/null
-      sleep 1.4
-      OUT="${SCREENSHOT_DIR}/${screen}-${theme}.png"
-      xcrun simctl io "${UDID}" screenshot "${OUT}" >/dev/null
-      echo "Captured ${OUT}"
+    for theme in light dark; do
+      xcrun simctl ui "${UDID}" appearance "${theme}"
+      for screen in "${OPEN_SCREENS[@]}"; do
+        xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" >/dev/null 2>&1 || true
+        xcrun simctl launch "${UDID}" "${BUNDLE_ID}" --theme "${theme}" --posture open --demo-screen "${screen}" >/dev/null
+        sleep 1.4
+        OUT="${SCREENSHOT_DIR}/${screen}-${theme}.png"
+        xcrun simctl io "${UDID}" screenshot --display=1 "${OUT}" >/dev/null
+        echo "Captured ${OUT}"
+      done
+      for screen in "${CLOSED_SCREENS[@]}"; do
+        xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" >/dev/null 2>&1 || true
+        xcrun simctl launch "${UDID}" "${BUNDLE_ID}" --theme "${theme}" --posture closed --demo-screen "${screen}" >/dev/null
+        sleep 1.4
+        OUT="${SCREENSHOT_DIR}/duo-closed-${screen}-${theme}.png"
+        xcrun simctl io "${UDID}" screenshot --display=1 "${OUT}" >/dev/null
+        echo "Captured ${OUT}"
+      done
     done
-  done
+  else
+    SCREENS=(
+      "inbox"
+      "pills"
+      "calendar-agenda"
+      "calendar-timeline"
+      "calendar-3day"
+      "compose"
+      "conversation"
+      "mailboxes"
+      "settings"
+      "sweep"
+    )
+
+    for theme in light dark; do
+      xcrun simctl ui "${UDID}" appearance "${theme}"
+      for screen in "${SCREENS[@]}"; do
+        xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" >/dev/null 2>&1 || true
+        xcrun simctl launch "${UDID}" "${BUNDLE_ID}" --theme "${theme}" --demo-screen "${screen}" >/dev/null
+        sleep 1.4
+        OUT="${SCREENSHOT_DIR}/${screen}-${theme}.png"
+        xcrun simctl io "${UDID}" screenshot "${OUT}" >/dev/null
+        echo "Captured ${OUT}"
+      done
+    done
+  fi
 fi
 
 echo "==> iOS verification complete."

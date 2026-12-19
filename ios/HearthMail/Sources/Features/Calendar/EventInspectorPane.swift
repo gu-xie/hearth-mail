@@ -1,0 +1,265 @@
+import SwiftUI
+
+/// Inline right-hand Event Inspector & Day Summary pane for the full Duo Calendar workspace.
+/// Displays details and RSVP controls for `store.selectedEventId`, or a Day Summary for
+/// `store.selectedDate` when no specific event is selected, plus a quick "New Event" CTA.
+struct EventInspectorPane: View {
+    @EnvironmentObject private var store: HearthAppStore
+    @Environment(\.hearthPalette) private var palette
+
+    private var selectedEvent: CalendarEvent? {
+        guard let id = store.selectedEventId else { return nil }
+        return store.event(byId: id)
+    }
+
+    private var dayEvents: [CalendarEvent] {
+        store.events(on: store.selectedDate)
+    }
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                if let event = selectedEvent {
+                    eventInspectorContent(for: event)
+                } else {
+                    daySummaryContent
+                }
+
+                Divider().overlay(palette.line)
+
+                newEventCTA
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 112)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(palette.paper)
+        .accessibilityIdentifier("duoCalendarInspectorPane")
+    }
+
+    // MARK: - Selected Event Inspector
+
+    private func eventInspectorContent(for event: CalendarEvent) -> some View {
+        let colors = palette.eventColors(for: event.tone)
+
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(colors.edge)
+                    .frame(width: 9, height: 9)
+
+                HearthTagView(event.calendarName)
+
+                if event.invitationStatus != .none {
+                    HearthTagView(
+                        event.invitationStatus.displayName,
+                        isNeedsReply: event.invitationStatus == .pending
+                    )
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        store.selectedEventId = nil
+                    }
+                } label: {
+                    Text("Day summary")
+                        .font(HearthTypography.tag)
+                        .foregroundStyle(palette.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(palette.chip, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("inspectorShowDaySummaryButton")
+            }
+
+            Text(event.title)
+                .font(HearthTypography.sectionHeading)
+                .foregroundStyle(palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(CalendarDateFormatters.detailDate.string(from: event.startDate))
+                    .font(HearthTypography.control)
+                    .foregroundStyle(palette.ink)
+
+                Text(
+                    "\(CalendarDateFormatters.timeShort.string(from: event.startDate)) – \(CalendarDateFormatters.timeShort.string(from: event.endDate)) · \(event.durationMinutes) min"
+                )
+                .font(HearthTypography.rowPreview)
+                .foregroundStyle(palette.muted)
+            }
+
+            VStack(spacing: 0) {
+                if let location = event.location, !location.isEmpty {
+                    detailRow(title: "Location", value: location)
+                }
+                if let organizer = event.organizer, !organizer.isEmpty {
+                    detailRow(title: "Organizer", value: organizer)
+                }
+                detailRow(title: "Reminder", value: event.reminderLabel)
+                if let relatedSubject = event.relatedEmailSubject, !relatedSubject.isEmpty {
+                    detailRow(title: "Notes", value: relatedSubject)
+                }
+            }
+
+            if event.invitationStatus != .none {
+                invitationControls(for: event)
+            }
+        }
+        .accessibilityIdentifier("inspectorEventDetail_\(event.id)")
+    }
+
+    // MARK: - Day Summary Fallback
+
+    private var daySummaryContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("DAY SUMMARY")
+                    .font(HearthTypography.caption)
+                    .tracking(1.1)
+                    .foregroundStyle(palette.muted)
+
+                Text(CalendarDateFormatters.fullDayHeading.string(from: store.selectedDate))
+                    .font(HearthTypography.sectionHeading)
+                    .foregroundStyle(palette.ink)
+
+                Text(daySummarySubtitle)
+                    .font(HearthTypography.rowPreview)
+                    .foregroundStyle(palette.muted)
+            }
+
+            if dayEvents.isEmpty {
+                Text("Select a day with events or add a new one below.")
+                    .font(HearthTypography.body)
+                    .foregroundStyle(palette.muted)
+                    .padding(.vertical, 8)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(dayEvents) { event in
+                        daySummaryRow(event)
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("inspectorDaySummary")
+    }
+
+    private var daySummarySubtitle: String {
+        switch dayEvents.count {
+        case 0: return "No events scheduled"
+        case 1: return "1 event scheduled"
+        default: return "\(dayEvents.count) events scheduled"
+        }
+    }
+
+    private func daySummaryRow(_ event: CalendarEvent) -> some View {
+        let colors = palette.eventColors(for: event.tone)
+
+        return Button {
+            withAnimation(.easeOut(duration: 0.16)) {
+                store.selectedEventId = event.id
+            }
+        } label: {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(colors.edge)
+                    .frame(width: 3, height: 34)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(event.title)
+                        .font(HearthTypography.control)
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+
+                    Text("\(CalendarDateFormatters.timeShort.string(from: event.startDate)) · \(event.durationMinutes) min")
+                        .font(HearthTypography.timestamp)
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.muted)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.line, lineWidth: 1)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("inspectorSummaryEvent_\(event.id)")
+    }
+
+    // MARK: - Shared Inspector Controls
+
+    private func detailRow(title: String, value: String) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(title)
+                    .font(HearthTypography.control)
+                    .foregroundStyle(palette.ink)
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(HearthTypography.rowPreview)
+                    .foregroundStyle(palette.muted)
+                    .multilineTextAlignment(.trailing)
+            }
+            .padding(.vertical, 11)
+
+            Rectangle()
+                .fill(palette.line)
+                .frame(height: 1)
+        }
+    }
+
+    private func invitationControls(for event: CalendarEvent) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("YOUR RESPONSE")
+                .font(HearthTypography.caption)
+                .tracking(1.1)
+                .foregroundStyle(palette.muted)
+
+            HStack(spacing: 8) {
+                responseButton("Accept", status: .accepted, current: event.invitationStatus, eventId: event.id)
+                responseButton("Maybe", status: .maybe, current: event.invitationStatus, eventId: event.id)
+                responseButton("Decline", status: .declined, current: event.invitationStatus, eventId: event.id)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func responseButton(
+        _ title: String,
+        status: EventInvitationStatus,
+        current: EventInvitationStatus,
+        eventId: String
+    ) -> some View {
+        Button(title) {
+            withAnimation(.easeOut(duration: 0.16)) {
+                store.updateInvitation(eventId: eventId, status: status)
+            }
+        }
+        .buttonStyle(HearthChipButtonStyle(isSelected: current == status, palette: palette))
+        .accessibilityIdentifier("inspectorResponse_\(status.rawValue)")
+    }
+
+    private var newEventCTA: some View {
+        Button {
+            store.isActionMenuOpen = false
+            store.presentedSheet = .newEvent(prefillTitle: nil, prefillDate: store.selectedDate)
+        } label: {
+            Label("New Event", systemImage: "plus")
+        }
+        .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
+        .accessibilityIdentifier("inspectorNewEventButton")
+    }
+}

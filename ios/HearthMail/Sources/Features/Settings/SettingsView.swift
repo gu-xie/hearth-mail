@@ -6,6 +6,7 @@ import SwiftUI
 public struct SettingsView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.hearthLayoutMode) private var layoutMode
     @Environment(\.dismiss) private var dismiss
 
     public init() {}
@@ -75,6 +76,53 @@ public struct SettingsView: View {
 
                 Divider().overlay(palette.line).padding(.leading, 14)
 
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Layout Mode")
+                            .font(HearthTypography.controlBold)
+                            .foregroundStyle(palette.ink)
+                        Spacer()
+                        Text(layoutMode == .duo ? "Active: Duo Split" : "Active: Compact")
+                            .font(HearthTypography.timestamp)
+                            .foregroundStyle(palette.muted)
+                    }
+
+                    HStack(spacing: 4) {
+                        ForEach(HearthLayoutPreference.allCases) { pref in
+                            let isSelected = store.layoutPreference == pref
+                            Button {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    store.layoutPreference = pref
+                                }
+                            } label: {
+                                Text(layoutOptionLabel(for: pref))
+                                    .font(isSelected ? HearthTypography.controlBold : HearthTypography.control)
+                                    .foregroundStyle(palette.ink)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.82)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 4)
+                                    .background(
+                                        isSelected ? palette.selected : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("settingsLayoutMode_\(pref.rawValue)")
+                        }
+                    }
+                    .padding(3)
+                    .background(palette.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    Text("Auto adapts between Closed cover (single-pane) and Open unfolded (Duo split) postures.")
+                        .font(HearthTypography.timestamp)
+                        .foregroundStyle(palette.muted)
+                }
+                .padding(14)
+
+                Divider().overlay(palette.line).padding(.leading, 14)
+
                 HStack {
                     Text("Reading text size")
                         .font(HearthTypography.body)
@@ -92,6 +140,14 @@ public struct SettingsView: View {
                 .padding(.vertical, 12)
             }
             .hearthCard(cornerRadius: 16)
+        }
+    }
+
+    private func layoutOptionLabel(for preference: HearthLayoutPreference) -> String {
+        switch preference {
+        case .auto: return "Auto"
+        case .duo: return "iPhone Duo Split"
+        case .compact: return "Compact"
         }
     }
 

@@ -3,12 +3,26 @@ import SwiftUI
 /// Single-day editorial Agenda list showing events for `store.selectedDate`
 /// with consistent per-event tone accent bars and generous bottom scroll padding.
 public struct AgendaView: View {
+    public let isSplitPartner: Bool
+
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.hearthLayoutMode) private var layoutMode
+    @Environment(\.hearthLayoutMetrics) private var metrics
 
     private let scrollSpace = "calendarAgendaScroll"
 
-    public init() {}
+    public init(isSplitPartner: Bool = false) {
+        self.isSplitPartner = isSplitPartner
+    }
+
+    private var usesInlineInspector: Bool {
+        layoutMode == .duo && !isSplitPartner
+    }
+
+    private var horizontalInset: CGFloat {
+        (isSplitPartner || metrics.isNarrowCover) ? 12 : 17
+    }
 
     private var dayEvents: [CalendarEvent] {
         store.events(on: store.selectedDate)
@@ -17,9 +31,11 @@ public struct AgendaView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(CalendarDateFormatters.fullDayHeading.string(from: store.selectedDate))
-                .font(HearthTypography.sectionHeading)
+                .font(isSplitPartner ? Font.system(size: 19, weight: .regular, design: .serif) : HearthTypography.sectionHeading)
                 .foregroundStyle(palette.ink)
-                .padding(.horizontal, 17)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, horizontalInset)
                 .padding(.top, 8)
                 .padding(.bottom, 10)
 
@@ -33,13 +49,24 @@ public struct AgendaView: View {
                         emptyState
                     } else {
                         ForEach(dayEvents) { event in
-                            AgendaEventRow(event: event) {
-                                store.presentedSheet = .eventDetail(eventId: event.id)
+                            let isSelected = usesInlineInspector && store.selectedEventId == event.id
+                            AgendaEventRow(
+                                event: event,
+                                isSelected: isSelected,
+                                compactLayout: isSplitPartner || metrics.isNarrowCover
+                            ) {
+                                if usesInlineInspector {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        store.selectedEventId = event.id
+                                    }
+                                } else {
+                                    store.presentedSheet = .eventDetail(eventId: event.id)
+                                }
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 17)
+                .padding(.horizontal, horizontalInset)
                 .padding(.bottom, 112)
             }
             .coordinateSpace(name: scrollSpace)
@@ -61,6 +88,8 @@ public struct AgendaView: View {
 
 private struct AgendaEventRow: View {
     let event: CalendarEvent
+    let isSelected: Bool
+    let compactLayout: Bool
     let onTap: () -> Void
 
     @Environment(\.hearthPalette) private var palette
@@ -74,11 +103,13 @@ private struct AgendaEventRow: View {
                     .fill(palette.line)
                     .frame(height: 1)
 
-                HStack(alignment: .center, spacing: 12) {
+                HStack(alignment: .center, spacing: compactLayout ? 9 : 12) {
                     Text(CalendarDateFormatters.timeShort.string(from: event.startDate))
-                        .font(.system(size: 13, weight: .regular))
+                        .font(.system(size: compactLayout ? 12 : 13, weight: .regular))
                         .foregroundStyle(palette.muted)
-                        .frame(width: 66, alignment: .leading)
+                        .frame(width: compactLayout ? 58 : 66, alignment: .leading)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
 
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                         .fill(colors.edge)
@@ -88,7 +119,7 @@ private struct AgendaEventRow: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(event.title)
-                                .font(.system(size: 16, weight: .medium))
+                                .font(.system(size: compactLayout ? 15 : 16, weight: .medium))
                                 .foregroundStyle(palette.ink)
                                 .multilineTextAlignment(.leading)
 
@@ -115,12 +146,18 @@ private struct AgendaEventRow: View {
 
                     Spacer(minLength: 0)
                 }
-                .padding(.vertical, 16)
+                .padding(.horizontal, isSelected ? 8 : 0)
+                .padding(.vertical, compactLayout ? 13 : 16)
+                .background(
+                    isSelected ? palette.selected : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
                 .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("agendaEvent_\(event.id)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var subtitleText: String {
