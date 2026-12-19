@@ -12,6 +12,82 @@ export const RELEASES_API_ENDPOINT =
 export const RELEASES_PAGE_BASE =
   "https://github.com/gu-xie/hearth-mail/releases";
 
+/** Local storage key remembering which available version's floating alert the user clicked Ignore on. */
+export const IGNORED_UPDATE_STORAGE_KEY = "hearth.updates.ignored_version";
+
+export interface IgnoredUpdateStorage {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+  removeItem: (key: string) => void;
+}
+
+function defaultIgnoredUpdateStorage(): IgnoredUpdateStorage | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments.
+  }
+  return null;
+}
+
+export function readIgnoredUpdateVersion(
+  storage: IgnoredUpdateStorage | null = defaultIgnoredUpdateStorage(),
+): string | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(IGNORED_UPDATE_STORAGE_KEY);
+    const normalized = raw ? normalizeVersion(raw) : "";
+    return normalized || null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeIgnoredUpdateVersion(
+  version: string | null | undefined,
+  storage: IgnoredUpdateStorage | null = defaultIgnoredUpdateStorage(),
+): void {
+  if (!storage) return;
+  try {
+    const normalized = version ? normalizeVersion(version) : "";
+    if (normalized) {
+      storage.setItem(IGNORED_UPDATE_STORAGE_KEY, normalized);
+    } else {
+      storage.removeItem(IGNORED_UPDATE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / privacy errors.
+  }
+}
+
+export function isUpdateAlertIgnored(
+  result: UpdateCheckResult | null,
+  ignoredVersion: string | null | undefined,
+): boolean {
+  if (result?.status !== "available" || !result.available_version || !ignoredVersion) {
+    return false;
+  }
+  return normalizeVersion(result.available_version) === normalizeVersion(ignoredVersion);
+}
+
+/**
+ * Controls whether the floating update alert is visible.
+ * Clicking Ignore dismisses the floating alert for that specific version while keeping the
+ * bottom-left reminder button visible; a newer version or an install error surfaces the alert again.
+ */
+export function shouldShowUpdateAlert(
+  result: UpdateCheckResult | null,
+  config: AppConfig,
+  ignoredVersion: string | null | undefined,
+  installError?: string | null,
+): boolean {
+  if (!shouldShowUpdatePill(result, config)) return false;
+  if (installError) return true;
+  return !isUpdateAlertIgnored(result, ignoredVersion);
+}
+
 export function updateChecksAllowed(config: AppConfig): boolean {
   return !config.privacy.local_only_mode;
 }
@@ -319,7 +395,7 @@ export function describeUpdateStatus(
   if (opts.checking) return "Checking for updates…";
   if (!result || result.status === "idle") {
     return autoCheckEnabled(config)
-      ? "No check yet this session. Hearth Mail checks shortly after launch and once a day."
+      ? "No check yet this session. Hearth Mail checks shortly after launch and every hour."
       : "Automatic checks are off. Use “Check for updates now”.";
   }
   const checked = formatCheckedAt(result.checked_at);

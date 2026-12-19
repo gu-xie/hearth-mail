@@ -256,6 +256,8 @@ describe("Windows High Contrast (forced-colors) stylesheet", () => {
       ".hearth-kpi-card",
       ".hearth-update-pill",
       ".hearth-update-sheet",
+      ".sidebar-update-wrap",
+      ".sidebar-update-btn",
       ".hearth-demo-banner",
       ".hearth-contacts-reconnect-banner",
       ".popout-titlebar",

@@ -216,6 +216,8 @@ export interface SplitInboxViewProps {
   api?: InboxApiAdapter;
   extraPaletteItems?: CommandPaletteActionExtra[];
   onOpenSettings?: (tab?: SettingsTabId) => void;
+  /** Optional persistent bottom-left update reminder rendered in the space above the Mail/Calendar switcher. */
+  updateReminder?: ReactNode;
   /** Optional handler to switch into the integrated Calendar workspace. */
   onSwitchToCalendar?: (options?: { focusEventId?: string; startShareMode?: boolean }) => void;
   /** Local calendars & events for Calendar Peek rail and inline invite conflict detection. */
@@ -483,6 +485,7 @@ export function SplitInboxView({
   api = defaultInboxApi,
   extraPaletteItems = [],
   onOpenSettings,
+  updateReminder,
   onSwitchToCalendar,
   calendars = [],
   calendarEvents = [],
@@ -4160,6 +4163,8 @@ export function SplitInboxView({
           </nav>
 
         </div>
+
+        {updateReminder}
 
         {onSwitchToCalendar && (
           <WorkspaceModeSwitch active="mail" onSelectCalendar={() => onSwitchToCalendar()} />

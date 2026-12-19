@@ -18,6 +18,8 @@ export interface UpdateSheetProps {
   error?: string | null;
   /** Runs the same install + relaunch flow as UpdatePill's "Download & Restart". */
   onInstall: () => void;
+  /** Optional handler for the "Later" button (e.g. close sheet and dismiss floating alert to the bottom-left reminder). */
+  onLater?: () => void;
   onClose: () => void;
   fetchReleaseNotes?: ReleaseNotesFetcher;
   linkHandlers?: ReleaseNotesLinkHandlers;
@@ -30,6 +32,7 @@ export function UpdateSheet({
   installing = false,
   error = null,
   onInstall,
+  onLater,
   onClose,
   fetchReleaseNotes,
   linkHandlers,
@@ -130,7 +133,7 @@ export function UpdateSheet({
           <button
             type="button"
             className="hearth-btn-ghost"
-            onClick={onClose}
+            onClick={onLater ?? onClose}
           >
             Later
           </button>

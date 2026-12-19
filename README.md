@@ -53,7 +53,7 @@ Built with Tauri 2, Rust, SQLite (SQLCipher), and React. Hearth Mail connects di
 - **Compose, attachments & drafts** — Rich-text editor with `/` slash menu, inline images (HEIC→JPEG, EXIF stripped, up to 25 MB / 50 items), folded quotes, two-way **Gmail draft sync** (IMAP stays local), customizable **Undo Send**, and **Send later** with an optional background helper.
 - **Optional local-first AI** — AI Sorter (with a side-by-side test area), on-demand thread summaries, AI Drafting and rewrites (`⌘J` / `Ctrl+J`), and local/LAN ghost text. Runs on your machine, local network, or an opt-in cloud provider with your own key. AI never sends mail.
 - **Appearance & dark emails** — Automatic local dark-mode remapping for HTML emails (`H` to toggle original), offline **Atmospheres** backdrops (sharp sidebar flowing into frosted translucent glass panes), seamless or framed panes, and **Paper & Ink** reading themes.
-- **Native macOS & Windows** — Vibrancy overlay title bar on macOS; slim custom title bar, Mica backdrop, tray hide-on-close, and High Contrast (`forced-colors`) on Windows. Searchable Settings (`/`), portable `hearth-profile.toml` profiles (zero secrets), and signed auto-updates.
+- **Native macOS & Windows** — Vibrancy overlay title bar on macOS; slim custom title bar, Mica backdrop, tray hide-on-close, and High Contrast (`forced-colors`) on Windows. Searchable Settings (`/`), portable `hearth-profile.toml` profiles (zero secrets), and hourly signed update checks with dismissible alerts and a bottom-left update reminder.
 
 ## Download
 

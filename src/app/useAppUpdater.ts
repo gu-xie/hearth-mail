@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   hearthApi,
   type OutboxItem,
@@ -8,7 +8,14 @@ import {
 import type { QuitWithQueuedMode } from "../ui/inbox";
 import type { SettingsTabId } from "../ui/settings";
 import { isWindows } from "../ui/shared/platform";
-import { useInstallLocation, useUpdater, useWhatsNew } from "../ui/updates";
+import {
+  normalizeVersion,
+  readIgnoredUpdateVersion,
+  useInstallLocation,
+  useUpdater,
+  useWhatsNew,
+  writeIgnoredUpdateVersion,
+} from "../ui/updates";
 import { readDemoUpdateParam, type AppView } from "./appHelpers";
 
 export interface UseAppUpdaterOptions {
@@ -52,6 +59,13 @@ export function useAppUpdater({
     isOnboarding: view === "onboarding",
   });
   const demoUpdateMode = useMemo(() => readDemoUpdateParam(tauri), [tauri]);
+  const [ignoredUpdateVersion, setIgnoredUpdateVersion] = useState<string | null>(() => {
+    if (!tauri && demoUpdateMode === "ignored") return "0.8.0";
+    if (!tauri && demoUpdateMode) return null;
+    return readIgnoredUpdateVersion();
+  });
+  const [updateReminderNudgeSeq, setUpdateReminderNudgeSeq] = useState(0);
+  const [dismissedErrorAlert, setDismissedErrorAlert] = useState(false);
   const [demoUpdateInstalling, setDemoUpdateInstalling] = useState(
     () => demoUpdateMode === "installing",
   );
@@ -79,9 +93,19 @@ export function useAppUpdater({
     : demoUpdateMode === "error"
       ? "Signature check timed out"
       : updater.installError;
+  const prevEffectiveErrorRef = useRef<string | null>(effectiveUpdateError ?? null);
+  useEffect(() => {
+    const next = effectiveUpdateError ?? null;
+    if (next !== prevEffectiveErrorRef.current) {
+      prevEffectiveErrorRef.current = next;
+      setDismissedErrorAlert(false);
+    }
+  }, [effectiveUpdateError]);
+  const activeUpdateErrorAlert = dismissedErrorAlert ? null : effectiveUpdateError;
   const checkingOutboxForUpdateRef = useRef(false);
 
   const handleInstallUpdate = useCallback(async () => {
+    setDismissedErrorAlert(false);
     if (!tauri && demoUpdateMode) {
       setDemoUpdateInstalling((prev) => !prev);
       return;
@@ -130,7 +154,27 @@ export function useAppUpdater({
     updater,
   ]);
 
-  const checkForUpdatesNow = updater.checkNow;
+  const handleIgnoreUpdateAlert = useCallback(() => {
+    const version = effectiveUpdateStatus?.available_version;
+    if (!version) return;
+    const normalized = normalizeVersion(version);
+    setIgnoredUpdateVersion(normalized);
+    setDismissedErrorAlert(true);
+    if (tauri) {
+      writeIgnoredUpdateVersion(normalized);
+    }
+    setUpdateReminderNudgeSeq((seq) => seq + 1);
+  }, [effectiveUpdateStatus?.available_version, tauri]);
+
+  const updaterCheckNow = updater.checkNow;
+  const checkForUpdatesNow = useCallback(async () => {
+    setIgnoredUpdateVersion(null);
+    setDismissedErrorAlert(false);
+    if (tauri) {
+      writeIgnoredUpdateVersion(null);
+    }
+    await updaterCheckNow();
+  }, [tauri, updaterCheckNow]);
   const openWhatsNewForVersion = whatsNew.openForVersion;
   const knownInstalledVersionRef = useRef<string | null>(null);
   knownInstalledVersionRef.current =
@@ -171,6 +215,10 @@ export function useAppUpdater({
     effectiveUpdateStatus,
     effectiveUpdateInstalling,
     effectiveUpdateError,
+    activeUpdateErrorAlert,
+    ignoredUpdateVersion,
+    updateReminderNudgeSeq,
+    handleIgnoreUpdateAlert,
     handleInstallUpdate,
     checkForUpdatesNow,
     openInstalledReleaseNotes,

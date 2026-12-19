@@ -115,9 +115,11 @@ import { ThreadMessageActionContext } from "./ui/thread/ThreadView";
 import {
   AboutDialog,
   MoveToApplicationsPill,
+  SidebarUpdateButton,
   UpdatePill,
   UpdateSheet,
   WhatsNewSheet,
+  shouldShowUpdateAlert,
   shouldShowUpdatePill,
 } from "./ui/updates";
 import {
@@ -695,6 +697,10 @@ function MainApp() {
     effectiveUpdateStatus,
     effectiveUpdateInstalling,
     effectiveUpdateError,
+    activeUpdateErrorAlert,
+    ignoredUpdateVersion,
+    updateReminderNudgeSeq,
+    handleIgnoreUpdateAlert,
     handleInstallUpdate,
     checkForUpdatesNow,
     openInstalledReleaseNotes,
@@ -1896,6 +1902,29 @@ function MainApp() {
     [combinedShownThreads],
   );
 
+  const showUpdateReminder = Boolean(
+    effectiveUpdateStatus && shouldShowUpdatePill(effectiveUpdateStatus, config),
+  );
+  const showUpdateAlert = Boolean(
+    effectiveUpdateStatus &&
+      shouldShowUpdateAlert(
+        effectiveUpdateStatus,
+        config,
+        ignoredUpdateVersion,
+        activeUpdateErrorAlert,
+      ),
+  );
+  const sidebarUpdateReminder =
+    showUpdateReminder && effectiveUpdateStatus ? (
+      <SidebarUpdateButton
+        result={effectiveUpdateStatus}
+        installing={effectiveUpdateInstalling}
+        error={effectiveUpdateError}
+        nudgeSeq={updateReminderNudgeSeq}
+        onClick={() => setUpdateSheetOpen(true)}
+      />
+    ) : null;
+
   const secondaryView =
     view === "calendar" ? (
       <CalendarWorkspace
@@ -1919,6 +1948,7 @@ function MainApp() {
           setView("inbox");
         }}
         onOpenSettings={() => openSettings("calendar")}
+        updateReminder={sidebarUpdateReminder}
         onToggleTheme={() => {
           const nextTheme = theme === "dark" ? "light" : "dark";
           void handleSaveConfig({
@@ -2082,6 +2112,7 @@ function MainApp() {
               activeSpaceId={activeSpaceId}
               onActiveSpaceChange={handleActiveSpaceChange}
               onSwitchToCalendar={handleOpenCalendar}
+              updateReminder={sidebarUpdateReminder}
               calendars={calendarList}
               calendarEvents={calendarEvents}
               onConfirmInviteRsvp={handleConfirmInviteRsvp}
@@ -2567,26 +2598,25 @@ function MainApp() {
             status={installLocation.status}
             moving={installLocation.moving}
             error={installLocation.error}
-            stackedAboveUpdate={Boolean(
-              effectiveUpdateStatus &&
-                shouldShowUpdatePill(effectiveUpdateStatus, config),
-            )}
+            stackedAboveUpdate={showUpdateAlert}
             onMove={() => void installLocation.moveToApplications()}
             onDismiss={() => void installLocation.dismiss()}
           />
         )}
-
-        {effectiveUpdateStatus &&
-          shouldShowUpdatePill(effectiveUpdateStatus, config) && (
-            <UpdatePill
-              result={effectiveUpdateStatus}
-              installing={effectiveUpdateInstalling}
-              error={effectiveUpdateError}
-              onOpenNotes={() => setUpdateSheetOpen(true)}
-              onInstall={handleInstallUpdate}
-            />
-          )}
       </div>
+
+      {(view === "inbox" || view === "calendar") &&
+        effectiveUpdateStatus &&
+        showUpdateAlert && (
+          <UpdatePill
+            result={effectiveUpdateStatus}
+            installing={effectiveUpdateInstalling}
+            error={effectiveUpdateError}
+            onOpenNotes={() => setUpdateSheetOpen(true)}
+            onIgnore={handleIgnoreUpdateAlert}
+            onInstall={handleInstallUpdate}
+          />
+        )}
 
       {/* Top-level modal overlays rendered outside the inbox wrapper so they stay visible over Settings and other views. */}
       <div className="app-overlay-root" data-overlay-root="">
@@ -2597,18 +2627,23 @@ function MainApp() {
             message={storageStatus.message}
           />
         )}
-        {effectiveUpdateStatus &&
-          shouldShowUpdatePill(effectiveUpdateStatus, config) && (
-            <UpdateSheet
-              open={updateSheetOpen}
-              result={effectiveUpdateStatus}
-              localOnly={config.privacy.local_only_mode}
-              installing={effectiveUpdateInstalling}
-              error={effectiveUpdateError}
-              onInstall={handleInstallUpdate}
-              onClose={() => setUpdateSheetOpen(false)}
-            />
-          )}
+        {effectiveUpdateStatus && showUpdateReminder && (
+          <UpdateSheet
+            open={updateSheetOpen}
+            result={effectiveUpdateStatus}
+            localOnly={config.privacy.local_only_mode}
+            installing={effectiveUpdateInstalling}
+            error={effectiveUpdateError}
+            onInstall={handleInstallUpdate}
+            onLater={() => {
+              setUpdateSheetOpen(false);
+              if (showUpdateAlert) {
+                handleIgnoreUpdateAlert();
+              }
+            }}
+            onClose={() => setUpdateSheetOpen(false)}
+          />
+        )}
 
         {whatsNew.sheet && (
           <WhatsNewSheet

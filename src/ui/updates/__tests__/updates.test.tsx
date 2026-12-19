@@ -9,15 +9,22 @@ import {
   stripSecretsFromConfig,
 } from "../../settings";
 import {
+  IGNORED_UPDATE_STORAGE_KEY,
   MoveToApplicationsPill,
+  SidebarUpdateButton,
   UPDATE_ENDPOINT,
   UpdatePill,
   autoCheckEnabled,
   describeUpdateStatus,
+  isUpdateAlertIgnored,
   moveToApplicationsLabel,
+  readIgnoredUpdateVersion,
+  shouldShowUpdateAlert,
   shouldShowUpdatePill,
   updateChecksAllowed,
   updatePillLabel,
+  writeIgnoredUpdateVersion,
+  type IgnoredUpdateStorage,
 } from "../index";
 
 const available: UpdateCheckResult = {
@@ -87,24 +94,97 @@ describe("Built-in updater", () => {
     expect(updatePillLabel(available)).toBe("Update available: v0.3.0");
 
     const html = renderToStaticMarkup(
-      createElement(UpdatePill, { result: available, onInstall: () => {} }),
+      createElement(UpdatePill, {
+        result: available,
+        onIgnore: () => {},
+        onInstall: () => {},
+      }),
     );
     expect(html).toContain("Update available: v0.3.0");
+    expect(html).toContain("Ignore");
     expect(html).toContain("Download &amp; Restart");
     expect(html).toContain("tabular");
 
     const installingHtml = renderToStaticMarkup(
-      createElement(UpdatePill, { result: available, installing: true, onInstall: () => {} }),
+      createElement(UpdatePill, {
+        result: available,
+        installing: true,
+        onIgnore: () => {},
+        onInstall: () => {},
+      }),
     );
     expect(installingHtml).toContain("is-installing");
     expect(installingHtml).toContain("hearth-update-pill-progress");
     expect(installingHtml).toContain("Installing…");
+    expect(installingHtml).not.toContain('data-testid="update-pill-ignore"');
 
     const errorHtml = renderToStaticMarkup(
       createElement(UpdatePill, { result: available, error: "network", onInstall: () => {} }),
     );
     expect(errorHtml).toContain("is-error");
     expect(errorHtml).toContain("Update failed: network");
+    expect(errorHtml).toContain("Retry");
+  });
+
+  it("remembers ignored alert versions while re-alerting for newer versions or errors", () => {
+    const store = new Map<string, string>();
+    const storage: IgnoredUpdateStorage = {
+      getItem: (key) => store.get(key) ?? null,
+      setItem: (key, value) => {
+        store.set(key, value);
+      },
+      removeItem: (key) => {
+        store.delete(key);
+      },
+    };
+
+    expect(readIgnoredUpdateVersion(storage)).toBeNull();
+    writeIgnoredUpdateVersion("v0.3.0", storage);
+    expect(store.get(IGNORED_UPDATE_STORAGE_KEY)).toBe("0.3.0");
+    expect(readIgnoredUpdateVersion(storage)).toBe("0.3.0");
+
+    expect(isUpdateAlertIgnored(available, "0.3.0")).toBe(true);
+    expect(shouldShowUpdatePill(available, DEFAULT_APP_CONFIG)).toBe(true);
+    expect(shouldShowUpdateAlert(available, DEFAULT_APP_CONFIG, "0.3.0")).toBe(false);
+    // An install error surfaces the alert again even if previously ignored.
+    expect(shouldShowUpdateAlert(available, DEFAULT_APP_CONFIG, "0.3.0", "signature")).toBe(true);
+    // A newer release re-alerts automatically.
+    const newer: UpdateCheckResult = { ...available, available_version: "0.3.1" };
+    expect(isUpdateAlertIgnored(newer, "0.3.0")).toBe(false);
+    expect(shouldShowUpdateAlert(newer, DEFAULT_APP_CONFIG, "0.3.0")).toBe(true);
+
+    writeIgnoredUpdateVersion(null, storage);
+    expect(readIgnoredUpdateVersion(storage)).toBeNull();
+  });
+
+  it("renders the bottom-left SidebarUpdateButton across ready, installing, and error states", () => {
+    const readyHtml = renderToStaticMarkup(
+      createElement(SidebarUpdateButton, { result: available, onClick: () => {} }),
+    );
+    expect(readyHtml).toContain('data-testid="sidebar-update-button"');
+    expect(readyHtml).toContain("Update ready");
+    expect(readyHtml).toContain("v0.3.0");
+
+    const installingHtml = renderToStaticMarkup(
+      createElement(SidebarUpdateButton, {
+        result: available,
+        installing: true,
+        onClick: () => {},
+      }),
+    );
+    expect(installingHtml).toContain("is-installing");
+    expect(installingHtml).toContain("Installing update…");
+    expect(installingHtml).toContain("sidebar-update-progress");
+
+    const errorHtml = renderToStaticMarkup(
+      createElement(SidebarUpdateButton, {
+        result: available,
+        error: "timeout",
+        onClick: () => {},
+      }),
+    );
+    expect(errorHtml).toContain("is-error");
+    expect(errorHtml).toContain("Update failed");
     expect(errorHtml).toContain("Retry");
   });
 
@@ -121,7 +201,7 @@ describe("Built-in updater", () => {
         DEFAULT_APP_CONFIG,
       ),
     ).toContain("Could not check for updates: offline");
-    expect(describeUpdateStatus(null, DEFAULT_APP_CONFIG)).toContain("once a day");
+    expect(describeUpdateStatus(null, DEFAULT_APP_CONFIG)).toContain("every hour");
     expect(
       describeUpdateStatus(null, { ...DEFAULT_APP_CONFIG, updates: { auto_check: false } }),
     ).toContain("Automatic checks are off");
