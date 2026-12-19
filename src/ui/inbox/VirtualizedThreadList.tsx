@@ -2,7 +2,7 @@ import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { isWindows } from "../shared/platform";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Account, Category, SmartRule, Thread } from "../../contracts";
+import type { Account, Category, LayoutDensity, SmartRule, Thread } from "../../contracts";
 import { cleanPreviewText, formatSenderShort, formatTimestamp } from "../thread/sanitize";
 import { formatSnoozeIso } from "./snoozeTime";
 import {
@@ -22,6 +22,7 @@ import "./mailArrivals.css";
 import "./ambientMotion.css";
 import { mailArrivals } from "./mailArrivals";
 import {
+  archiveToggleKind,
   isSpamThread,
   isThreadNeedsReply,
   resolveThreadSubCategory,
@@ -31,6 +32,8 @@ import {
   COMPACT_ROW_HEIGHT,
   DEFAULT_OVERSCAN,
   DEFAULT_ROW_HEIGHT,
+  FOCUS_ROW_HEIGHTS,
+  FOCUS_ROW_MIN_WIDTH,
   LOAD_OLDER_THRESHOLD_PX,
   MAX_CONSECUTIVE_EMPTY_PAGE_LOADS,
   computeScrollTopForIndex,
@@ -69,6 +72,9 @@ export interface VirtualizedThreadListProps {
   showCategoryPills?: boolean;
   showSubCategoryPills?: boolean;
   dense?: boolean;
+  density?: LayoutDensity;
+  twoPane?: boolean;
+  hidden?: boolean;
   isLoading?: boolean;
   onSelectThread: (thread: Thread) => void;
   onToggleMultiSelect?: (thread: Thread) => void;
@@ -76,6 +82,7 @@ export interface VirtualizedThreadListProps {
   onClearSelection?: () => void;
   onPopoutThread?: (thread: Thread) => void;
   onArchiveThread: (thread: Thread) => void;
+  onSnoozeThread?: (thread: Thread) => void;
   onTrashThread?: (thread: Thread) => void;
   onToggleStarThread: (thread: Thread) => void;
   onArchiveThreads?: (threads: Thread[]) => void;
@@ -301,7 +308,10 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
   showAccountChips: _ignoredShowAccountChips = false,
   showCategoryPills = true,
   showSubCategoryPills = false,
-  dense = false,
+  dense: compact = false,
+  density = compact ? "compact" : "comfortable",
+  twoPane = false,
+  hidden = false,
   isLoading = false,
   onSelectThread,
   onToggleMultiSelect,
@@ -309,6 +319,7 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
   onClearSelection,
   onPopoutThread,
   onArchiveThread,
+  onSnoozeThread,
   onTrashThread,
   onToggleStarThread,
   onArchiveThreads,
@@ -394,8 +405,16 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
     endIndex: 0,
   });
   const [viewportHeight, setViewportHeight] = useState(600);
+  const [fitsFocusRow, setFitsFocusRow] = useState(false);
   const resolvedViewKey = listViewKey ?? activeCategoryName;
-  const rowHeight = dense ? COMPACT_ROW_HEIGHT : DEFAULT_ROW_HEIGHT;
+  const dense = density === "compact";
+  const inline = twoPane && fitsFocusRow;
+  const rowHeight = inline
+    ? FOCUS_ROW_HEIGHTS[density]
+    : dense ? COMPACT_ROW_HEIGHT : DEFAULT_ROW_HEIGHT;
+  const rowStyle = { height: `${rowHeight}px` };
+  const rowClass = [twoPane && "focus-item", inline ? "focus-row" : dense && "dense"]
+    .filter(Boolean).join(" ");
   const prevViewKeyRef = useRef(resolvedViewKey);
   const viewChanged = prevViewKeyRef.current !== resolvedViewKey;
   const displayedRef = useRef<{
@@ -602,6 +621,7 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
     if (list) {
       list.scrollTop = 0;
     }
+    scrollTopRef.current = 0;
     setScrollTop(0);
     lastScrolledSelection.current = null;
     pendingIds.current.clear();
@@ -723,6 +743,7 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
       if (hasArrivedItem) {
         if (list.scrollTop !== 0) {
           list.scrollTop = 0;
+          scrollTopRef.current = 0;
           setScrollTop(0);
         }
         if (pendingIds.current.size > 0) {
@@ -814,6 +835,7 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
     }
 
     list.scrollTop = nextScrollTop;
+    scrollTopRef.current = nextScrollTop;
     setScrollTop(nextScrollTop);
     for (const id of newAboveThreadIds) pendingIds.current.add(id);
     setPendingCount(pendingIds.current.size);
@@ -872,24 +894,32 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
 
   useLayoutEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el || hidden) return;
 
-    const updateHeight = () => {
-      if (el.clientHeight > 0) {
-        setViewportHeight((prev) => (prev === el.clientHeight ? prev : el.clientHeight));
+    const updateSize = () => {
+      // A hidden list reports zero dimensions while the reader or Settings is open.
+      // Keep its virtual geometry until it has a real size again.
+      if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
+      if (twoPane && el.clientWidth > 0) {
+        const fits = el.clientWidth >= FOCUS_ROW_MIN_WIDTH;
+        // A resize can arrive in the same frame as a scroll, before onScroll.
+        if (fits !== fitsFocusRow) {
+          scrollTopRef.current = el.scrollTop;
+          setFitsFocusRow(fits);
+        }
       }
     };
-    updateHeight();
+    updateSize();
 
     const observer =
-      typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateHeight) : null;
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateSize) : null;
     observer?.observe(el);
-    window.addEventListener("resize", updateHeight);
+    window.addEventListener("resize", updateSize);
     return () => {
       observer?.disconnect();
-      window.removeEventListener("resize", updateHeight);
+      window.removeEventListener("resize", updateSize);
     };
-  }, [isLoading, hasThreads]);
+  }, [isLoading, hasThreads, twoPane, hidden, fitsFocusRow]);
 
   const selectedIndex = useMemo(() => {
     if (!activeFocusedId) return -1;
@@ -928,27 +958,42 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
     selectionBarRef.current?.updateBaseHeight(rowHeight);
   }, [rowHeight, isLoading, hasThreads]);
 
+  const lastGeometry = useRef({ rowHeight, viewportHeight });
   useLayoutEffect(() => {
     const el = containerRef.current;
-    if (isLoading || !hasThreads || !el || selectedIndex < 0) {
-      lastScrolledSelection.current = activeFocusedId;
+    if (hidden) return;
+    const previous = lastGeometry.current;
+    lastGeometry.current = { rowHeight, viewportHeight };
+    if (isLoading || !hasThreads || !el) {
+      lastScrolledSelection.current = null;
       return;
     }
-    if (lastScrolledSelection.current === activeFocusedId) return;
+    const changedHeight = previous.rowHeight !== rowHeight;
+    const changedSelection = lastScrolledSelection.current !== activeFocusedId;
     lastScrolledSelection.current = activeFocusedId;
+    if (!changedHeight && !changedSelection && viewportHeight >= previous.viewportHeight) return;
 
-    const nextScrollTop = computeScrollTopForIndex({
-      index: selectedIndex,
-      scrollTop: el.scrollTop,
-      viewportHeight: el.clientHeight || viewportHeight,
-      itemHeight: rowHeight,
-    });
-
-    if (nextScrollTop !== null) {
-      el.scrollTop = nextScrollTop;
-      setScrollTop(nextScrollTop);
+    // Reflow around the same visible mail, even when the browser already clamped
+    // scrollTop to a shorter spacer. Don't drag a manual scroll back to an offscreen selection.
+    const oldTop = changedHeight ? scrollTopRef.current : el.scrollTop;
+    const wasVisible = selectedIndex >= 0 &&
+      selectedIndex * previous.rowHeight >= oldTop &&
+      (selectedIndex + 1) * previous.rowHeight <= oldTop + previous.viewportHeight;
+    let top = changedHeight ? Math.round(oldTop * rowHeight / previous.rowHeight) : el.scrollTop;
+    if (changedSelection || wasVisible) {
+      top = computeScrollTopForIndex({
+        index: selectedIndex,
+        scrollTop: top,
+        viewportHeight: el.clientHeight || viewportHeight,
+        itemHeight: rowHeight,
+      }) ?? top;
     }
-  }, [selectedIndex, activeFocusedId, rowHeight, viewportHeight, isLoading, hasThreads]);
+    if (changedHeight || top !== el.scrollTop) {
+      el.scrollTop = top;
+      scrollTopRef.current = el.scrollTop;
+      setScrollTop(el.scrollTop);
+    }
+  }, [selectedIndex, activeFocusedId, rowHeight, viewportHeight, isLoading, hasThreads, hidden]);
 
   const maxScrollTop = Math.max(0, listItems.length * rowHeight - viewportHeight);
   const effectiveScrollTop = viewChanged
@@ -1408,12 +1453,12 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
 
   if (isLoading) {
     return (
-      <div className="thread-list" aria-busy="true" data-testid="thread-list-skeleton">
-        {Array.from({ length: 7 }).map((_, idx) => (
-          <div key={idx} className={`thread-row-skeleton${dense ? " dense" : ""}`}>
+      <div ref={containerRef} className="thread-list" aria-busy="true" data-testid="thread-list-skeleton">
+        {Array.from({ length: inline ? Math.ceil(viewportHeight / rowHeight) : 7 }).map((_, idx) => (
+          <div key={idx} className={`thread-row-skeleton ${rowClass}`} style={rowStyle}>
             <div className="skeleton-bar hearth-skeleton-bar w-40" />
             <div className="skeleton-bar hearth-skeleton-bar w-75" />
-            {!dense && <div className="skeleton-bar hearth-skeleton-bar w-90" />}
+            {(inline || !dense) && <div className="skeleton-bar hearth-skeleton-bar w-90" />}
           </div>
         ))}
       </div>
@@ -1499,6 +1544,7 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
     pendingIds.current.clear();
     setPendingCount(0);
     list.scrollTop = 0;
+    scrollTopRef.current = 0;
     setScrollTop(0);
   };
 
@@ -1560,8 +1606,16 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
       role="listbox"
       aria-multiselectable="true"
       aria-label="Thread list"
+      onKeyDown={(event) => {
+        if (!(event.target instanceof Element)) return;
+        // Enter on an action must activate that button, never open the highlighted mail.
+        if (event.key === "Enter" && event.target.closest("button, input")) {
+          event.stopPropagation();
+        }
+      }}
       data-testid="virtualized-thread-list"
       onScroll={(e) => {
+        if (hidden) return;
         const el = e.currentTarget;
         const nextScrollTop = el.scrollTop;
         scrollTopRef.current = nextScrollTop;
@@ -1651,6 +1705,7 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
                   key={bundle.id}
                   role="option"
                   aria-selected={isSelected}
+                  tabIndex={twoPane && isSelected ? 0 : undefined}
                   aria-expanded={isExpanded}
                   data-bundle-id={bundle.id}
                   data-sender-key={bundle.senderKey}
@@ -1660,8 +1715,8 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
                       event.currentTarget.classList.remove("mail-arrival");
                     }
                   }}
-                  style={{ height: `${rowHeight}px` }}
-                  className={`thread-row bundle-row ${hasUnread ? "unread" : ""} ${
+                  style={rowStyle}
+                  className={`thread-row bundle-row ${rowClass} ${hasUnread ? "unread" : ""} ${
                     isSelected ? "selected" : ""
                   } ${isExpanded ? "is-expanded" : ""}`}
                   onClick={() => {
@@ -1705,7 +1760,7 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
                           size={14}
                         />
                       </span>
-                      <span className="row-sender">{bundle.displayName}</span>
+                      <span className="row-sender" title={bundle.displayName}>{bundle.displayName}</span>
                       <span
                         className="bundle-count-pill tabular"
                         aria-label={`${bundle.count} alerts`}
@@ -1717,6 +1772,7 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
                       {onToggleSenderBundle && (
                         <button
                           type="button"
+                          tabIndex={twoPane ? (isSelected ? 0 : -1) : undefined}
                           className="btn-bundle-toggle active"
                           data-testid={`bundle-toggle-${bundle.senderKey}`}
                           aria-label={`Turn off bundling for ${bundle.displayName}`}
@@ -1782,12 +1838,32 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
             const rowAccountColor =
               acctMeta?.color ?? getAccountColorById(thread.account_id);
             const acctEmail = acctMeta?.account.email;
+            const subject = decodeHtmlEntities(thread.subject) || "(No subject)";
+            const moveToInbox = archiveToggleKind(thread) !== "archive";
+            const archiveLabel = moveToInbox ? "Move to Inbox" : "Archive";
+            const snoozeLabel = thread.snoozed_until ? "Change Snooze" : "Snooze";
+            const starLabel = thread.is_starred ? "Unstar" : "Star";
+            // Explicit tab stops include buttons in WebKit's default keyboard mode.
+            const actionTabIndex = twoPane ? (isSelected ? 0 : -1) : undefined;
+            const trashAction = onTrashThread && (
+              <button
+                type="button"
+                tabIndex={actionTabIndex}
+                className="mini-act mini-act-danger"
+                title="Trash (Delete / D)"
+                aria-label={`Trash ${subject}`}
+                onClick={() => onTrashThread(thread)}
+              >
+                <Icon name="trash" size={14} />
+              </button>
+            );
 
             return (
               <div
                 key={thread.id}
                 role="option"
                 aria-selected={isSelected || isMultiSelected}
+                tabIndex={twoPane && isSelected ? 0 : undefined}
                 data-thread-id={thread.id}
                 data-bundle-child={item.inBundleId || undefined}
                 data-multi-selected={isMultiSelected || undefined}
@@ -1796,8 +1872,8 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
                     event.currentTarget.classList.remove("mail-arrival");
                   }
                 }}
-                style={{ height: `${rowHeight}px` }}
-                className={`thread-row ${dense ? "dense" : ""} ${item.inBundleId ? "bundle-child" : ""} ${
+                style={rowStyle}
+                className={`thread-row ${rowClass} ${item.inBundleId ? "bundle-child" : ""} ${
                   thread.is_unread ? "unread" : ""
                 } ${isSelected ? "selected" : ""} ${
                   isMultiSelected ? "multi-selected" : ""
@@ -1852,7 +1928,7 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
                       className={`unread-dot ${thread.is_unread ? "" : "read"}`}
                       aria-hidden="true"
                     />
-                    <span className="row-sender">{sender}</span>
+                    <span className="row-sender" title={sender}>{sender}</span>
                     {thread.is_starred && (
                       <span
                         className="row-star-indicator"
@@ -1872,45 +1948,50 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
                     <div
                       className="row-actions-hover"
                       onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
                     >
                       <button
                         type="button"
+                        tabIndex={actionTabIndex}
                         className="mini-act"
-                        title="Archive (E)"
-                        aria-label={`Archive ${thread.subject}`}
+                        title={`${archiveLabel} (E)`}
+                        aria-label={`${archiveLabel} ${subject}`}
                         onClick={() => onArchiveThread(thread)}
                       >
-                        <Icon name="archive" size={14} />
+                        <Icon name={moveToInbox ? "inbox" : "archive"} size={14} />
                       </button>
-                      {onTrashThread && (
+                      {!twoPane && trashAction}
+                      {twoPane && onSnoozeThread && !isSpamThread(thread) && (
                         <button
                           type="button"
-                          className="mini-act mini-act-danger"
-                          title="Trash (Delete / D)"
-                          aria-label={`Trash ${thread.subject}`}
-                          onClick={() => onTrashThread(thread)}
+                          tabIndex={actionTabIndex}
+                          className="mini-act"
+                          title={`${snoozeLabel} (B)`}
+                          aria-label={`${snoozeLabel} ${subject}`}
+                          onClick={() => onSnoozeThread(thread)}
                         >
-                          <Icon name="trash" size={14} />
+                          <Icon name="clock" size={14} />
                         </button>
                       )}
                       <button
                         type="button"
+                        tabIndex={actionTabIndex}
                         className={`mini-act ${thread.is_starred ? "active-star" : ""}`}
-                        title="Star (S)"
-                        aria-label={`${
-                          thread.is_starred ? "Unstar" : "Star"
-                        } ${thread.subject}`}
+                        title={`${starLabel} (S)`}
+                        aria-label={`${starLabel} ${subject}`}
+                        aria-pressed={thread.is_starred}
                         onClick={() => onToggleStarThread(thread)}
                       >
                         <Icon name="star" size={14} />
                       </button>
+                      {twoPane && trashAction}
                     </div>
                   </div>
                 </div>
 
                 <div className="row-line-2">
-                  <span className="row-subject">
-                    {decodeHtmlEntities(thread.subject) || "(No subject)"}
+                  <span className="row-subject" title={subject}>
+                    {subject}
                   </span>
                   {thread.message_count > 1 && (
                     <span className="row-msg-count tabular">
@@ -1987,9 +2068,11 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
                             <button
                               key={rule.id}
                               type="button"
+                              tabIndex={actionTabIndex}
                               className="cat-pill smart-rule-pill clickable"
                               data-testid={`smart-rule-pill-${rule.id}`}
                               title={`Filter by Smart Rule: ${rule.name}`}
+                              onDoubleClick={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onClickSmartRule(rule.id);

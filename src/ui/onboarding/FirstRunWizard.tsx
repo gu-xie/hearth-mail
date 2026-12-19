@@ -8,6 +8,7 @@ import type {
 } from "../../contracts";
 import {
   TWO_PANE_EMAIL_ZOOM_PRESETS,
+  nearestEmailZoomPreset,
   resolvePaneLayout,
   resolveTwoPaneEmailZoom,
 } from "../settings/configUtils";
@@ -19,6 +20,8 @@ import {
   safeClassifyEndpointPrivacy,
 } from "../privacy/privacyBadge";
 import { HearthEmblem } from "../shared/HearthEmblem";
+import { PaneLayoutPreview } from "../shared/PaneLayoutPreview";
+import { handleRadioGroupKeyDown } from "../shared/radioGroup";
 import { Icon, ProviderLogo } from "../shared/Icon";
 import {
   deviceNoun,
@@ -1655,14 +1658,14 @@ function LayoutStep({
           Choose your inbox layout
         </h1>
         <p className="hearth-page-sub">
-          Pick how you want to scan and read mail. You can switch anytime in Settings or the
-          Command Palette.
+          You can switch anytime in Settings or the Command Palette.
         </p>
       </div>
 
       <div
         role="radiogroup"
         aria-label="Inbox layout mode"
+        onKeyDown={handleRadioGroupKeyDown}
         className="hearth-layout-step-grid"
       >
         <div
@@ -1675,33 +1678,18 @@ function LayoutStep({
             type="button"
             role="radio"
             aria-checked={paneLayout === "three_pane"}
+            tabIndex={paneLayout === "three_pane" ? 0 : -1}
             data-testid="onboarding-layout-three_pane"
             className="hearth-wizard-option-trigger hearth-layout-card-trigger"
             onClick={() => setPaneLayout("three_pane")}
           >
-            <span className="hearth-pane-layout-wireframe is-three_pane" aria-hidden="true">
-              <span className="hearth-wf-sidebar">
-                <i />
-                <i />
-                <i />
-              </span>
-              <span className="hearth-wf-list">
-                <i className="is-active" />
-                <i />
-                <i />
-              </span>
-              <span className="hearth-wf-reader is-condensed">
-                <span className="hearth-wf-doc-head" />
-                <span className="hearth-wf-doc-line" />
-                <span className="hearth-wf-doc-line is-short" />
-              </span>
-            </span>
+            <PaneLayoutPreview mode="three_pane" zoom={emailZoom} />
             <span className="hearth-first-run-option-head">
               <span className="hearth-first-run-option-title">3-Panel Split</span>
               <span className="hearth-badge hearth-badge-neutral">Condensed reader</span>
             </span>
             <span className="hearth-first-run-option-detail">
-              Keep your sidebar, thread list, and email open side by side for rapid triage.
+              Read beside the thread list. The reader follows your selection.
             </span>
           </button>
         </div>
@@ -1716,36 +1704,18 @@ function LayoutStep({
             type="button"
             role="radio"
             aria-checked={paneLayout === "two_pane"}
+            tabIndex={paneLayout === "two_pane" ? 0 : -1}
             data-testid="onboarding-layout-two_pane"
             className="hearth-wizard-option-trigger hearth-layout-card-trigger"
             onClick={() => setPaneLayout("two_pane")}
           >
-            <span className="hearth-pane-layout-wireframe is-two_pane" aria-hidden="true">
-              <span className="hearth-wf-sidebar">
-                <i />
-                <i />
-                <i />
-              </span>
-              <span className="hearth-wf-reader is-focused">
-                <span className="hearth-wf-zoom-tag tabular">{emailZoom}%</span>
-                <span
-                  className="hearth-wf-doc-head"
-                  style={{
-                    transform: `scale(${Math.min(1.24, emailZoom / 100)})`,
-                    transformOrigin: "left center",
-                  }}
-                />
-                <span className="hearth-wf-doc-line" />
-                <span className="hearth-wf-doc-line is-short" />
-              </span>
-            </span>
+            <PaneLayoutPreview mode="two_pane" zoom={emailZoom} />
             <span className="hearth-first-run-option-head">
               <span className="hearth-first-run-option-title">2-Panel Focus</span>
               <span className="hearth-badge badge-mac">Zoomed reader</span>
             </span>
             <span className="hearth-first-run-option-detail">
-              Scan a full-width inbox list, then open emails wide and zoomed in for comfortable
-              reading.
+              Scan one line per thread on wide screens. Open a message in place of the list.
             </span>
           </button>
         </div>
@@ -1762,12 +1732,12 @@ function LayoutStep({
             <span className="hearth-badge hearth-badge-neutral tabular">{emailZoom}%</span>
           </div>
           <p className="hearth-section-copy">
-            Choose how much larger emails appear when opened in 2-Panel Focus mode. You can
-            adjust this anytime from the reader toolbar too.
+            Press Enter to read at this zoom. Press Esc to return to the list.
           </p>
           <div
             role="radiogroup"
             aria-label="Default 2-Panel email zoom"
+            onKeyDown={handleRadioGroupKeyDown}
             className="hearth-segmented"
           >
             {TWO_PANE_EMAIL_ZOOM_PRESETS.map((preset) => {
@@ -1778,6 +1748,7 @@ function LayoutStep({
                   type="button"
                   role="radio"
                   aria-checked={selected}
+                  tabIndex={preset === nearestEmailZoomPreset(emailZoom) ? 0 : -1}
                   data-testid={`onboarding-email-zoom-${preset}`}
                   className="hearth-segmented-btn tabular"
                   onClick={() => setEmailZoom(preset)}
@@ -1799,8 +1770,7 @@ function LayoutStep({
               className="hearth-onboarding-zoom-preview-body"
               style={{ fontSize: `${Math.round(13 * (emailZoom / 100) * 10) / 10}px` }}
             >
-              Opening a thread fills the workspace and scales the message cleanly so newsletters
-              and long notes are effortless to read.
+              The proofs are ready. I’ll bring the samples to Friday’s meeting.
             </div>
           </div>
         </div>

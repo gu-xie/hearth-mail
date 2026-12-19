@@ -105,6 +105,7 @@ afterEach(async () => {
     root = null;
   }
   document.body.innerHTML = "";
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -194,9 +195,105 @@ describe("3-Panel Split vs 2-Panel Focus layout and 2-Panel email zoom", () => {
     expect(readerWrap.hidden).toBe(true);
   });
 
+  it("keeps keyboard actions on Smart Rule results and releases the filter in other folders", async () => {
+    const threads = Array.from({ length: 7 }, (_, i) => ({
+      ...makeThread(`t-${i}`, `Subject ${i}`, false),
+      last_message_at: new Date(Date.UTC(2026, 11, 19, 12, 0, 0) - i * 60000).toISOString(),
+      is_starred: i === 0,
+      decision_signals: { smart_rule_ids: i % 2 === 1 ? ["travel"] : [] },
+    }));
+    const onOpenThread = vi.fn();
+    const enqueueOp = vi.fn().mockResolvedValue({ id: "op-1" });
+    const selected = () => document.querySelector<HTMLElement>(".thread-row.selected")?.dataset.threadId;
+    const press = async (key: string) => {
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+    };
+
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(
+        <SplitInboxView
+          accounts={[ACCOUNT]}
+          categories={[]}
+          threads={threads}
+          initialCategoryId="all"
+          initialSmartRules={[{
+            id: "travel", name: "Travel", description: "Trip plans", enabled: true,
+            color: "#60a5fa", min_confidence: 0.5, sort_order: 0,
+            created_at: threads[0].created_at, updated_at: threads[0].updated_at,
+          }]}
+          paneLayout="two_pane"
+          onOpenThread={onOpenThread}
+          api={{ enqueueOp, undoOp: vi.fn() }}
+        />,
+      );
+    });
+    expect(selected()).toBe("t-0");
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="smart-rule-pill-travel"]')!.click();
+    });
+    expect(onOpenThread).not.toHaveBeenCalled();
+    expect(selected()).toBe("t-1");
+    const filter = document.querySelector<HTMLButtonElement>('[data-testid="inbox-filter-smart-rule-travel"]')!;
+    filter.focus();
+    await act(async () => {
+      filter.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(document.getElementById("inbox-list"));
+    expect(selected()).toBe("t-3");
+    await press("Enter");
+    expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ id: "t-3" }));
+    await press("e");
+    expect(enqueueOp).toHaveBeenCalledWith(expect.objectContaining({ kind: "archive", thread_id: "t-3" }));
+    expect(selected()).toBe("t-5");
+    await press("Escape");
+    await press("k");
+    expect(selected()).toBe("t-1");
+    await act(async () => {
+      const starred = Array.from(document.querySelectorAll<HTMLButtonElement>(".nav-mailbox-item"))
+        .find((button) => button.textContent?.includes("Starred"));
+      starred!.click();
+    });
+    expect(document.querySelector(".smart-filter-strip")).toBeNull();
+    expect(selected()).toBe("t-0");
+  });
+
+  it("opens and acts on a notification target hidden by a previous inbox filter", async () => {
+    const urgent = { ...makeThread("urgent", "Visible result", true), decision_signals: { urgency_score: 4 } };
+    const target = makeThread("target", "Requested conversation", true);
+    const threads = [urgent, target];
+    const enqueueOp = vi.fn().mockResolvedValue({ id: "op-notification" });
+    const props = {
+      accounts: [ACCOUNT], categories: [], threads, initialCategoryId: "all",
+      paneLayout: "two_pane" as const,
+      fetchedThreadsById: { urgent: makeFetched(urgent), target: makeFetched(target) },
+      api: { enqueueOp, undoOp: vi.fn() },
+    };
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => root!.render(<SplitInboxView {...props} />));
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="inbox-filter-urgent"]')!.click();
+    });
+    expect(document.querySelector('[data-thread-id="target"]')).toBeNull();
+    await act(async () => {
+      root!.render(<SplitInboxView {...props} openThreadRequest={{ threadId: target.id, seq: 1 }} />);
+    });
+    expect(document.querySelector(".thread-subject-title")?.textContent).toBe(target.subject);
+    expect(document.querySelector(".thread-row.selected")?.getAttribute("data-thread-id")).toBe(target.id);
+    expect(document.querySelector('[data-testid="inbox-filter-urgent"]')?.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "e", bubbles: true }));
+    });
+    expect(enqueueOp).toHaveBeenCalledWith(expect.objectContaining({ thread_id: target.id, kind: "archive" }));
+    expect(enqueueOp).not.toHaveBeenCalledWith(expect.objectContaining({ thread_id: urgent.id, kind: "archive" }));
+  });
+
   it("returns to list after archiving when twoPaneAfterTriage is return_to_list", async () => {
+    vi.useFakeTimers();
     const t1 = makeThread("t-1", "First thread", false);
-    const t2 = makeThread("t-2", "Second thread", false);
+    const t2 = makeThread("t-2", "Second thread", true);
     const enqueueOp = vi.fn().mockResolvedValue({
       id: "op-archive",
       account_id: ACCOUNT.id,
@@ -237,6 +334,73 @@ describe("3-Panel Split vs 2-Panel Focus layout and 2-Panel email zoom", () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "e", bubbles: true }));
     });
     expect(shell.dataset.reading).toBeUndefined();
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(enqueueOp).toHaveBeenCalledTimes(1);
+    expect(enqueueOp).toHaveBeenCalledWith(expect.objectContaining({ kind: "archive", thread_id: t1.id }));
+  });
+
+  it("marks only the final displayed conversation read after two rapid archives", async () => {
+    vi.useFakeTimers();
+    const threads = [
+      makeThread("first", "First", false),
+      makeThread("skipped", "Skipped", true),
+      makeThread("destination", "Destination", true),
+    ];
+    const enqueueOp = vi.fn().mockImplementation(async (request) => ({ ...request, id: request.thread_id }));
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(
+        <SplitInboxView
+          accounts={[ACCOUNT]}
+          categories={[]}
+          threads={threads}
+          fetchedThreadsById={Object.fromEntries(threads.map((thread) => [thread.id, makeFetched(thread)]))}
+          paneLayout="two_pane"
+          twoPaneAfterTriage="next_thread"
+          api={{ enqueueOp, undoOp: vi.fn() }}
+        />,
+      );
+    });
+    for (const key of ["Enter", "e", "e"]) {
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(enqueueOp.mock.calls.map(([op]) => [op.kind, op.thread_id])).toEqual([
+      ["archive", "first"], ["archive", "skipped"], ["mark_read", "destination"],
+    ]);
+  });
+
+  it("uses the checked rows for the archive command and the cursor for Reply", () => {
+    const inbox = makeThread("inbox", "Inbox conversation", false);
+    const snoozed = { ...makeThread("later", "Snoozed", false), snoozed_until: "2030-01-01T00:00:00Z" };
+    const archived = { ...makeThread("archived", "Archived", false), is_archived: true };
+    const onReply = vi.fn();
+    const onArchive = vi.fn();
+    const commands = (selectedThread: Thread, bulkThreads: Thread[]) => buildCommandPaletteItems({
+      selectedThread, bulkThreads, categories: [], accounts: [ACCOUNT], canUndo: false,
+      onArchive, onReply, onCompose: vi.fn(), onToggleStar: vi.fn(), onToggleUnread: vi.fn(), onUnsnooze: vi.fn(),
+      onUndo: vi.fn(), onSwitchCategory: vi.fn(), onSwitchAccount: vi.fn(),
+      onOpenSettings: vi.fn(), onToggleTheme: vi.fn(),
+    });
+    const items = commands(inbox, [snoozed]);
+    const move = items.find((item) => item.id === "archive")!;
+    expect(move.label).toBe("Move Selected Thread to Inbox");
+    expect(move.keywords).toContain("unsnooze");
+    move.run();
+    expect(onArchive).toHaveBeenCalledWith(snoozed);
+    items.find((item) => item.id === "reply")!.run();
+    expect(onReply).toHaveBeenCalledWith(inbox);
+    expect(commands(snoozed, [inbox]).some((item) => item.id === "unsnooze-thread")).toBe(false);
+    expect(commands(snoozed, []).some((item) => item.id === "unsnooze-thread")).toBe(true);
+    expect(commands(snoozed, [inbox]).find((item) => item.id === "archive")?.label)
+      .toBe("Archive Selected Thread");
+    expect(commands(inbox, [snoozed, archived]).find((item) => item.id === "archive")?.label)
+      .toBe("Move 2 Selected Threads to Inbox");
+    expect(commands(archived, [snoozed, inbox]).find((item) => item.id === "archive")?.label)
+      .toBe("Archive 2 Selected Threads");
   });
 
   it("renders condensed 3-Panel layout without inline 2-panel zoom controls", async () => {
@@ -301,6 +465,18 @@ describe("3-Panel Split vs 2-Panel Focus layout and 2-Panel email zoom", () => {
       returnToList.click();
     });
     expect(resolveTwoPaneAfterTriage(current)).toBe("return_to_list");
+
+    current.layout.two_pane_email_zoom = 130;
+    await act(async () => {
+      root!.render(<LayoutSettings config={current} onChange={onChange} />);
+    });
+    expect(zoom125.tabIndex).toBe(0);
+    expect(document.querySelectorAll('[data-testid="layout-email-zoom-presets"] [tabindex="0"]')).toHaveLength(1);
+    await act(async () => {
+      zoom125.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(resolveTwoPaneEmailZoom(current)).toBe(140);
+    expect(document.activeElement).toBe(document.querySelector('[data-testid="layout-email-zoom-140"]'));
 
     const toggleLayout = vi.fn();
     const setZoom = vi.fn();

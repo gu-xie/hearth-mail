@@ -118,17 +118,12 @@
 }
 /* Fade the row snippet/subject smoothly behind the floating hover actions instead of
    painting an opaque rectangle, so translucent/Atmosphere rows blend seamlessly. */
-.thread-list:not([data-triage-hover-lock]) .thread-row.thread-row:hover .row-line-3,
-.thread-row.thread-row:focus-within .row-line-3,
-.thread-list:not([data-triage-hover-lock]) .thread-row.thread-row.dense:hover .row-line-2,
-.thread-row.thread-row.dense:focus-within .row-line-2 {
+.thread-list:not([data-triage-hover-lock]) .thread-row:not(.focus-item):hover .row-line-3,
+.thread-row:not(.focus-item):focus-within .row-line-3,
+.thread-list:not([data-triage-hover-lock]) .thread-row.dense:not(.focus-item):hover .row-line-2,
+.thread-row.dense:not(.focus-item):focus-within .row-line-2 {
   -webkit-mask-image: linear-gradient(to right, black calc(100% - 116px), transparent calc(100% - 92px));
   mask-image: linear-gradient(to right, black calc(100% - 116px), transparent calc(100% - 92px));
-}
-.thread-list:not([data-triage-hover-lock]) .thread-row.thread-row:hover .row-pills,
-.thread-row.thread-row:focus-within .row-pills {
-  opacity: 0;
-  visibility: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {

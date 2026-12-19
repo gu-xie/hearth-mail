@@ -189,7 +189,12 @@ export function MailSearch({
 
   const results = useMemo(() => {
     const base = rerankedThreads ?? rawResults;
-    const filtered = base.filter(
+    // Retain the search order, but reflect local triage and Undo immediately.
+    const live = open && search && base.length
+      ? new Map(threads.map((thread) => [thread.id, thread]))
+      : null;
+    const current = live ? base.map((thread) => live.get(thread.id) ?? thread) : base;
+    const filtered = current.filter(
       (thread) =>
         (!effectiveArchived || thread.is_archived) &&
         (effectiveIsUnread === null || thread.is_unread === effectiveIsUnread) &&
@@ -201,7 +206,7 @@ export function MailSearch({
       const sb = rerankScores.get(b.id) ?? -1;
       return sb - sa;
     });
-  }, [rawResults, rerankedThreads, effectiveArchived, effectiveIsUnread, effectiveStarred, rerankScores]);
+  }, [rawResults, rerankedThreads, effectiveArchived, effectiveIsUnread, effectiveStarred, rerankScores, open, search, threads]);
 
   const renderHighlighted = (value: string) => {
     const segments = splitHighlightSegments(value, parsed.highlightTerms);

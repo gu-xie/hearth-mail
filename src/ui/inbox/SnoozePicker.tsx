@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { buildSnoozePresets, toDatetimeLocalValue } from "./snoozeTime";
@@ -29,18 +29,26 @@ export function SnoozePicker({
   const dialogRef = useRef<HTMLDivElement>(null);
   const customInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
+    const trigger = document.activeElement;
     setActiveIndex(0);
     setCustomOpen(false);
     setCustomError(null);
     const defaultCustom = new Date(Date.now() + 24 * 60 * 60 * 1000);
     defaultCustom.setMinutes(0, 0, 0);
     setCustomValue(toDatetimeLocalValue(defaultCustom));
-    requestAnimationFrame(() => dialogRef.current?.focus());
+    dialogRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (!(trigger instanceof HTMLElement) || !trigger.isConnected ||
+        trigger.closest("[hidden], [inert]")) return;
+      // Focus the row first to reveal its keyboard actions after the picker closes.
+      trigger.closest<HTMLElement>(".focus-item[tabindex]")?.focus({ preventScroll: true });
+      trigger.focus({ preventScroll: true });
+    };
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open && customOpen) {
       customInputRef.current?.focus();
     }
@@ -78,6 +86,21 @@ export function SnoozePicker({
     }
 
     const target = event.target instanceof HTMLElement ? event.target : null;
+    if (event.key === "Tab") {
+      // WebKit can skip native buttons on Tab. Always advance inside the dialog.
+      const controls = Array.from(
+        dialogRef.current?.querySelectorAll<HTMLElement>("button:enabled, input:enabled") ?? [],
+      );
+      if (!controls.length) return;
+      event.preventDefault();
+      const index = target ? controls.indexOf(target) : -1;
+      const next = event.shiftKey
+        ? (index <= 0 ? controls.length - 1 : index - 1)
+        : (index + 1) % controls.length;
+      controls[next].focus();
+      return;
+    }
+    if (event.key === "Enter" && target?.closest('button:not([role="option"])')) return;
     if (target?.tagName.toLowerCase() === "input") {
       if (event.key === "Enter") {
         event.preventDefault();
@@ -86,14 +109,12 @@ export function SnoozePicker({
       return;
     }
 
-    if (event.key === "ArrowDown" || event.key === "j") {
+    const down = event.key === "ArrowDown" || event.key === "j";
+    const up = event.key === "ArrowUp" || event.key === "k";
+    if (down || up) {
       event.preventDefault();
-      setActiveIndex((idx) => Math.min(totalOptions - 1, idx + 1));
-      return;
-    }
-    if (event.key === "ArrowUp" || event.key === "k") {
-      event.preventDefault();
-      setActiveIndex((idx) => Math.max(0, idx - 1));
+      const next = Math.max(0, Math.min(totalOptions - 1, activeIndex + (down ? 1 : -1)));
+      dialogRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[next]?.focus();
       return;
     }
     if (event.key === "Enter") {
@@ -166,6 +187,7 @@ export function SnoozePicker({
               role="option"
               aria-selected={activeIndex === 0}
               className={`snooze-picker-option snooze-picker-option-unsnooze${activeIndex === 0 ? " is-active" : ""}`}
+              onFocus={() => setActiveIndex(0)}
               onMouseEnter={() => setActiveIndex(0)}
               onClick={onUnsnooze}
             >
@@ -185,6 +207,7 @@ export function SnoozePicker({
                 role="option"
                 aria-selected={isActive}
                 className={`snooze-picker-option${isActive ? " is-active" : ""}`}
+                onFocus={() => setActiveIndex(optionIdx)}
                 onMouseEnter={() => setActiveIndex(optionIdx)}
                 onClick={() => onSnooze(preset.date.toISOString())}
               >
@@ -232,7 +255,10 @@ export function SnoozePicker({
                 <button
                   type="button"
                   className="snooze-picker-btn"
-                  onClick={() => setCustomOpen(false)}
+                  onClick={() => {
+                    setCustomOpen(false);
+                    dialogRef.current?.focus({ preventScroll: true });
+                  }}
                 >
                   Cancel
                 </button>

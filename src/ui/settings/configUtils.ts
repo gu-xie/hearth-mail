@@ -330,6 +330,13 @@ export const MAX_TWO_PANE_EMAIL_ZOOM = 150;
 export const TWO_PANE_EMAIL_ZOOM_STEP = 5;
 export const TWO_PANE_EMAIL_ZOOM_PRESETS = [100, 110, 115, 125, 140] as const;
 
+/** A custom zoom between presets still needs one keyboard entry point. */
+export function nearestEmailZoomPreset(zoom: number): number {
+  return TWO_PANE_EMAIL_ZOOM_PRESETS.reduce((closest, preset) =>
+    Math.abs(preset - zoom) < Math.abs(closest - zoom) ? preset : closest,
+  );
+}
+
 export const DEFAULT_TWO_PANE_AFTER_TRIAGE: TwoPaneAfterTriage = "next_thread";
 
 export function clampTwoPaneEmailZoom(value: unknown): number {

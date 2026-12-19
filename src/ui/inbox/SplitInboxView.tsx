@@ -9,6 +9,7 @@ import {
   type DarkEmailMode,
   type DarkEmailSenderPref,
   type DraftSyncState,
+  type LayoutDensity,
   type ListThreadsRequest,
   type OpQueueItem,
   type OutboxItem,
@@ -112,6 +113,8 @@ import {
   isSentOnlyThread,
   isSentThread,
   isSpamCategory,
+  archiveToggleKind,
+  shouldMoveToInbox,
   isSpamThread,
   isThreadNeedsReply,
   isTopLevelTabRef,
@@ -207,6 +210,9 @@ export interface SplitInboxViewProps {
   /** @deprecated Legacy palette prop kept optional for backwards compatibility; ignored. */
   colorPalette?: ColorPalette;
   dense?: boolean;
+  density?: LayoutDensity;
+  /** The workspace stays mounted behind Settings, Calendar and onboarding. */
+  workspaceHidden?: boolean;
   isLoadingList?: boolean;
   isLoadingThread?: boolean;
   isSyncing?: boolean;
@@ -369,7 +375,7 @@ export interface SplitInboxViewProps {
   onChangeTwoPaneEmailZoom?: (zoom: number) => void;
 }
 
-function handlePaneButtonKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+function handlePaneButtonKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
   if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
     event.stopPropagation();
   }
@@ -382,6 +388,10 @@ const READER_LOADING_DELAY_MS = 140;
 const TRIAGE_SNAPSHOT_SETTLE_MS = GLIDE_DURATION_NORMAL_MS + 60;
 const EMPTY_OUTBOX_ITEMS: OutboxItem[] = [];
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function isUrgentThread(thread: Thread): boolean {
+  return (thread.decision_signals?.urgency_score ?? 0) >= 3;
+}
 
 function getAccountMonogram(account: Account): string {
   if (account.provider === "gmail") return "G";
@@ -488,6 +498,8 @@ export function SplitInboxView({
   accountTabSources,
   colorPalette: _ignoredColorPalette,
   dense = false,
+  density = dense ? "compact" : "comfortable",
+  workspaceHidden = false,
   isLoadingList = false,
   isLoadingThread = false,
   isSyncing = false,
@@ -586,6 +598,7 @@ export function SplitInboxView({
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
   const isTwoPane = paneLayout === "two_pane";
   const singleStage = narrow || isTwoPane;
+  const readerOnly = (singleStage && reading) || (!isTwoPane && layout.listHidden);
   const effectiveTwoPaneEmailZoom = clampTwoPaneEmailZoom(twoPaneEmailZoom);
   const readingRef = useRef(reading);
   readingRef.current = reading;
@@ -667,8 +680,38 @@ export function SplitInboxView({
   );
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSelection, setSearchSelection] = useState<Thread | null>(null);
+  const focusSearchResult = useCallback(() => {
+    const result = listRef.current?.querySelector<HTMLButtonElement>(
+      '.mail-search-results button[aria-pressed="true"]',
+    );
+    (result ?? listRef.current?.querySelector<HTMLInputElement>(".mail-search-main-input"))
+      ?.focus({ preventScroll: true });
+  }, []);
+  // Focus each new stage before paint. A deferred focus can steal keystrokes
+  // from Search if the user presses / immediately after Enter or Escape.
+  const previousReaderOnly = useRef(readerOnly);
+  useLayoutEffect(() => {
+    if (previousReaderOnly.current === readerOnly) return;
+    previousReaderOnly.current = readerOnly;
+    if (workspaceHidden) return;
+    if (readerOnly) {
+      readerRef.current?.focus({ preventScroll: true });
+    } else if (searchOpen) {
+      if (searchSelection) focusSearchResult();
+    } else {
+      listRef.current?.focus({ preventScroll: true });
+    }
+  }, [readerOnly, workspaceHidden, searchOpen, searchSelection, focusSearchResult]);
+
   const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(() => new Set());
   const selectionAnchorRef = useRef<string | null>(null);
+  // A hidden list must never supply targets for commands in the reader.
+  const canSelectRows = !readerOnly && !searchOpen;
+  useLayoutEffect(() => {
+    if (canSelectRows) return;
+    selectionAnchorRef.current = null;
+    setSelectedThreadIds((prev) => prev.size ? new Set() : prev);
+  }, [canSelectRows]);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const [movePickerTargets, setMovePickerTargets] = useState<Thread[] | null>(null);
   const [shortcutsHudOpen, setShortcutsHudOpen] = useState(false);
@@ -722,10 +765,10 @@ export function SplitInboxView({
     if (!searchOpen || !shortcutsEnabled) return;
     const back = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if ((singleStage && reading) || readerRef.current?.contains(document.activeElement)) {
+      if (singleStage ? reading : readerRef.current?.contains(document.activeElement)) {
         event.preventDefault();
         setReading(false);
-        requestAnimationFrame(() => listRef.current?.querySelector<HTMLButtonElement>('.mail-search-results button[aria-pressed="true"]')?.focus({ preventScroll: true }));
+        if (!singleStage) focusSearchResult();
         return;
       }
       event.preventDefault();
@@ -734,7 +777,7 @@ export function SplitInboxView({
     };
     document.addEventListener("keydown", back);
     return () => document.removeEventListener("keydown", back);
-  }, [searchOpen, shortcutsEnabled, singleStage, reading, setReading]);
+  }, [searchOpen, shortcutsEnabled, singleStage, reading, setReading, focusSearchResult]);
   const handleOpenSearch = useCallback(() => {
     if (singleStageRef.current && readingRef.current) {
       setReading(false);
@@ -748,10 +791,8 @@ export function SplitInboxView({
     if (isTwoPaneRef.current) {
       if (readingRef.current) {
         setReading(false);
-        requestAnimationFrame(() => listRef.current?.focus());
       } else if (selectedThreadIdRef.current) {
         setReading(true);
-        requestAnimationFrame(() => readerRef.current?.focus());
       }
       return;
     }
@@ -862,6 +903,7 @@ export function SplitInboxView({
   const fetchingIds = useRef(new Set<string>());
   const inFlightAutoReadRef = useRef(new Set<string>());
   const manuallyMarkedUnreadRef = useRef<string | null>(null);
+  const autoAdvanceId = useRef<string | null>(null);
   const stateThreadsRef = useRef<Thread[]>(state.threads);
   stateThreadsRef.current = state.threads;
   const visibleThreadsRef = useRef<Thread[]>([]);
@@ -1004,13 +1046,13 @@ export function SplitInboxView({
     () => smartRules.filter((r) => r.enabled),
     [smartRules],
   );
+  useEffect(() => {
+    if (activeSmartRuleId && !enabledSmartRules.some((rule) => rule.id === activeSmartRuleId)) {
+      setActiveSmartRuleId(null);
+    }
+  }, [activeSmartRuleId, enabledSmartRules]);
   const urgentThreadCount = useMemo(
-    () =>
-      baseVisibleThreads.filter(
-        (t) =>
-          typeof t.decision_signals?.urgency_score === "number" &&
-          t.decision_signals.urgency_score >= 3.0,
-      ).length,
+    () => baseVisibleThreads.filter(isUrgentThread).length,
     [baseVisibleThreads],
   );
   const smartRuleCounts = useMemo(() => {
@@ -1022,18 +1064,13 @@ export function SplitInboxView({
     }
     return counts;
   }, [baseVisibleThreads]);
+  // The chip strip belongs to Inbox. A hidden filter must never hide another
+  // folder's messages or leave keyboard actions pointing outside the results.
+  const filteringInbox = state.folder === "inbox" && (urgentOnlyFilter || Boolean(activeSmartRuleId));
   const visibleThreads = useMemo(() => {
-    if (!urgentOnlyFilter && !activeSmartRuleId) return baseVisibleThreads;
+    if (!filteringInbox) return baseVisibleThreads;
     return baseVisibleThreads.filter((t) => {
-      if (
-        urgentOnlyFilter &&
-        !(
-          typeof t.decision_signals?.urgency_score === "number" &&
-          t.decision_signals.urgency_score >= 3.0
-        )
-      ) {
-        return false;
-      }
+      if (urgentOnlyFilter && !isUrgentThread(t)) return false;
       if (
         activeSmartRuleId &&
         !(t.decision_signals?.smart_rule_ids ?? []).includes(activeSmartRuleId)
@@ -1042,7 +1079,7 @@ export function SplitInboxView({
       }
       return true;
     });
-  }, [baseVisibleThreads, urgentOnlyFilter, activeSmartRuleId]);
+  }, [baseVisibleThreads, filteringInbox, urgentOnlyFilter, activeSmartRuleId]);
   visibleThreadsRef.current = visibleThreads;
   inTurnRemovedIdsRef.current.clear();
 
@@ -1061,7 +1098,13 @@ export function SplitInboxView({
   }, [visibleThreads]);
 
   const selectedThread = useMemo(() => {
-    if (searchOpen && searchSelection) return searchSelection;
+    if (searchOpen && searchSelection) {
+      // Search can also return older mail outside the paginated folder.
+      return state.threads.find((t) => t.id === searchSelection.id) ?? searchSelection;
+    }
+    if (filteringInbox) {
+      return visibleThreads.find((t) => t.id === state.selectedThreadId) ?? visibleThreads[0] ?? null;
+    }
     if (!state.selectedThreadId) return visibleThreads[0] ?? null;
     return (
       state.threads.find((t) => {
@@ -1085,6 +1128,7 @@ export function SplitInboxView({
     );
   }, [
     visibleThreads,
+    filteringInbox,
     state.selectedThreadId,
     state.threads,
     state.accountId,
@@ -1437,6 +1481,7 @@ export function SplitInboxView({
       if (
         (kind === "archive" && (liveThread.is_archived || inTurnRemovedIdsRef.current.has(liveThread.id))) ||
         (kind === "unarchive" && (!liveThread.is_archived || inTurnRemovedIdsRef.current.has(liveThread.id))) ||
+        (kind === "unsnooze" && (!liveThread.snoozed_until || inTurnRemovedIdsRef.current.has(liveThread.id))) ||
         (kind === "trash" && (liveThread.is_trashed || inTurnRemovedIdsRef.current.has(liveThread.id)))
       ) {
         return;
@@ -1450,7 +1495,8 @@ export function SplitInboxView({
         kind === "trash" ||
         (kind === "mark_spam" && state.folder !== "spam") ||
         (kind === "unmark_spam" && state.folder === "spam") ||
-        kind === "snooze" ||
+        (kind === "snooze" && state.folder !== "snoozed") ||
+        (kind === "unsnooze" && state.folder === "snoozed") ||
         (kind === "unarchive" && state.folder === "archived") ||
         (kind === "unstar" && state.folder === "starred") ||
         (kind === "set_needs_reply" &&
@@ -1462,7 +1508,15 @@ export function SplitInboxView({
           state.categoryId !== ALL_CATEGORY_ID &&
           payload?.category_id !== state.categoryId);
 
-      if (removesFromCurrentView) {
+      let filteredNextId: string | null | undefined;
+      // Search has its own ordering. Never advance into the inbox behind it.
+      const actingOnSearch = searchOpen && searchSelection?.id === liveThread.id;
+      if (actingOnSearch && (removesFromCurrentView || kind === "archive" ||
+          kind === "unarchive" || kind === "snooze" || kind === "unsnooze")) {
+        autoAdvanceId.current = null;
+        flushReaderBurst(true);
+        if (singleStageRef.current) setReading(false);
+      } else if (removesFromCurrentView) {
         const burst = noteTriageBurst({ batch: options?.batch });
         const liveVisible = visibleThreadsRef.current.filter(
           (t) => !inTurnRemovedIdsRef.current.has(t.id),
@@ -1483,6 +1537,7 @@ export function SplitInboxView({
         inTurnRemovedIdsRef.current.add(liveThread.id);
         if (wasSelected) {
           selectedThreadIdRef.current = nextLiveId;
+          if (filteringInbox) filteredNextId = nextLiveId;
         }
 
         animateArchive(liveThread.id, {
@@ -1511,8 +1566,10 @@ export function SplitInboxView({
 
         if (wasSelected && isTwoPaneRef.current && readingRef.current) {
           if (twoPaneAfterTriageRef.current === "return_to_list" || nextLiveId === null) {
+            autoAdvanceId.current = null;
             setReading(false);
-            requestAnimationFrame(() => listRef.current?.focus());
+          } else {
+            autoAdvanceId.current = nextLiveId;
           }
         }
       }
@@ -1530,6 +1587,11 @@ export function SplitInboxView({
         selfEmails,
         accountTabSources,
       });
+      // The reducer knows about folders and categories, while these filters
+      // live in the view. Keep auto-advance on the next matching conversation.
+      if (filteredNextId !== undefined) {
+        dispatch({ type: "SELECT_THREAD", threadId: filteredNextId });
+      }
 
       operations.enqueue(localId, {
         account_id: liveThread.account_id,
@@ -1586,12 +1648,12 @@ export function SplitInboxView({
         triageChannelRef.current?.postMessage({ type: "settled", id: localId, threadId: liveThread.id } satisfies TriageMessage);
       });
     },
-    [operations, allCategories, selfEmails, accountTabSources, state.folder, state.categoryId, onSenderRulesChanged, flushReaderBurst, deferSnapshotsForTriageMotion],
+    [operations, allCategories, selfEmails, accountTabSources, state.folder, state.categoryId, filteringInbox, searchOpen, searchSelection, setReading, onSenderRulesChanged, flushReaderBurst, deferSnapshotsForTriageMotion],
   );
 
   const handleArchive = useCallback(
     (thread: Thread, source: TriageInputSource = "pointer") => {
-      runOptimisticOp(thread, thread.is_archived ? "unarchive" : "archive", null, undefined, { source });
+      runOptimisticOp(thread, archiveToggleKind(thread), null, undefined, { source });
     },
     [runOptimisticOp],
   );
@@ -1675,6 +1737,26 @@ export function SplitInboxView({
     },
     [api, resolvedCategories],
   );
+
+  // "Open next thread" is a deliberate reader navigation. Only mark a
+  // successfully displayed destination, never a passive refresh or skipped row.
+  useEffect(() => {
+    const id = autoAdvanceId.current;
+    if (!id) return;
+    if (!isTwoPane || !reading || selectedThread?.id !== id || !selectedThread.is_unread ||
+        failedThreadIds[id]) {
+      autoAdvanceId.current = null;
+      return;
+    }
+    if (workspaceHidden || isLoadingThread || readerSettling || !isSelectedThreadResolved) return;
+    const timer = window.setTimeout(() => {
+      if (autoAdvanceId.current !== id) return;
+      autoAdvanceId.current = null;
+      autoMarkThreadRead(selectedThread);
+    }, READER_BURST_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [isTwoPane, reading, selectedThread, failedThreadIds, workspaceHidden,
+    isLoadingThread, readerSettling, isSelectedThreadResolved, autoMarkThreadRead]);
 
   const handleToggleUnread = useCallback(
     (thread: Thread) => {
@@ -1988,10 +2070,7 @@ export function SplitInboxView({
       }
       dispatch({ type: "SELECT_THREAD", threadId: thread.id });
       autoMarkThreadRead(thread);
-      if (singleStage) {
-        setReading(true);
-        requestAnimationFrame(() => readerRef.current?.focus());
-      }
+      if (singleStage) setReading(true);
       onOpenThread?.(thread);
       loadThreadDetails(thread);
     },
@@ -2040,10 +2119,16 @@ export function SplitInboxView({
       return;
     }
     const target = state.threads.find((t) => t.id === openThreadRequest.threadId);
-    if (!target) {
-      return;
-    }
+    if (!target || target.is_trashed) return;
     lastHandledOpenSeqRef.current = openThreadRequest.seq;
+    // External opens (notifications and calendar links) take precedence over
+    // an earlier search result or filter that would hide the requested mail.
+    setSearchOpen(false);
+    setSearchSelection(null);
+    if (!isUrgentThread(target)) setUrgentOnlyFilter(false);
+    if (activeSmartRuleId && !target.decision_signals?.smart_rule_ids?.includes(activeSmartRuleId)) {
+      setActiveSmartRuleId(null);
+    }
     let effectiveScoped = scopedAccountIds;
     if (scopedAccountIds !== null && !scopedAccountIds.has(target.account_id)) {
       const owningSpaceId = resolveSpaceForAccount(target.account_id, spaces, accounts);
@@ -2062,11 +2147,13 @@ export function SplitInboxView({
         categories: allCategories,
       });
     }
-    const targetFolder: AccountFolder = target.is_archived
-      ? "archived"
-      : isSpamThread(target)
-        ? "spam"
-        : "inbox";
+    const targetFolder: AccountFolder = isSpamThread(target)
+      ? "spam"
+      : target.snoozed_until
+        ? "snoozed"
+        : target.is_archived
+          ? (isSentOnlyThread(target) ? "sent" : "archived")
+          : "inbox";
     const needsAccountOrFolderSwitch =
       state.folder !== targetFolder ||
       (state.accountId !== ALL_ACCOUNT_ID && state.accountId !== target.account_id);
@@ -2106,6 +2193,7 @@ export function SplitInboxView({
     handleSelectThread(target);
   }, [
     openThreadRequest,
+    activeSmartRuleId,
     state.threads,
     state.folder,
     state.accountId,
@@ -2160,8 +2248,8 @@ export function SplitInboxView({
   }, []);
 
   const selectedThreadsForBulk = useMemo(
-    () => visibleThreads.filter((t) => selectedThreadIds.has(t.id)),
-    [visibleThreads, selectedThreadIds],
+    () => canSelectRows ? visibleThreads.filter((t) => selectedThreadIds.has(t.id)) : [],
+    [canSelectRows, visibleThreads, selectedThreadIds],
   );
   const bulkAnyUnread = useMemo(
     () => selectedThreadsForBulk.some((t) => t.is_unread),
@@ -2174,9 +2262,7 @@ export function SplitInboxView({
     [selectedThreadsForBulk],
   );
   const bulkAllArchived = useMemo(
-    () =>
-      selectedThreadsForBulk.length > 0 &&
-      selectedThreadsForBulk.every((t) => t.is_archived),
+    () => shouldMoveToInbox(selectedThreadsForBulk),
     [selectedThreadsForBulk],
   );
   const bulkAllSpam = useMemo(
@@ -2189,12 +2275,11 @@ export function SplitInboxView({
   const handleBulkArchive = useCallback(
     (targets: Thread[], source: TriageInputSource = "pointer") => {
       if (targets.length === 0) return;
-      const allArchived = targets.every((t) => t.is_archived);
+      const allArchived = shouldMoveToInbox(targets);
       for (const thread of targets) {
-        if (allArchived) {
-          runOptimisticOp(thread, "unarchive", null, undefined, { source, batch: true });
-        } else if (!thread.is_archived) {
-          runOptimisticOp(thread, "archive", null, undefined, { source, batch: true });
+        const kind = archiveToggleKind(thread);
+        if (allArchived || kind === "archive") {
+          runOptimisticOp(thread, kind, null, undefined, { source, batch: true });
         }
       }
       setSelectedThreadIds((prev) => {
@@ -2444,10 +2529,7 @@ export function SplitInboxView({
       }
       dispatch({ type: "SELECT_THREAD", threadId: thread.id });
       autoMarkThreadRead(thread);
-      if (singleStage) {
-        setReading(true);
-        requestAnimationFrame(() => readerRef.current?.focus());
-      }
+      if (singleStage) setReading(true);
       onOpenThread?.(thread);
       loadThreadDetails(thread);
     },
@@ -2456,6 +2538,12 @@ export function SplitInboxView({
 
   const handleMoveSelection = useCallback(
     (delta: 1 | -1) => {
+      // After J/K or an arrow, Enter belongs to the new selection. Until
+      // then, Enter on a focused filter or action still activates that button.
+      if (document.activeElement?.closest(".smart-filter-strip, .thread-row, .reader-toolbar")) {
+        const pane = singleStageRef.current && readingRef.current ? readerRef : listRef;
+        pane.current?.focus({ preventScroll: true });
+      }
       flushReaderBurst(true);
       selectionAnchorRef.current = null;
       // Keep the next keyboard target stable while J/K repeats.
@@ -2521,7 +2609,12 @@ export function SplitInboxView({
             autoMarkThreadRead(nextThread);
           }
         }
+        if (filteringInbox) {
+          dispatch({ type: "SELECT_THREAD", threadId: nextThread.id });
+          return;
+        }
       }
+      if (filteringInbox) return;
       dispatch({
         type: "MOVE_SELECTION",
         delta,
@@ -2531,6 +2624,7 @@ export function SplitInboxView({
     [
       resolvedCategories,
       visibleThreads,
+      filteringInbox,
       autoMarkThreadRead,
       isNotificationsCategory,
       listItems,
@@ -3266,6 +3360,15 @@ export function SplitInboxView({
     [allCategories],
   );
 
+  const toggleStarSelection = useCallback((thread: Thread) => {
+    if (selectedThreadsForBulk.length) handleBulkStar(selectedThreadsForBulk, !bulkAllStarred);
+    else handleToggleStar(thread);
+  }, [selectedThreadsForBulk, bulkAllStarred, handleBulkStar, handleToggleStar]);
+  const toggleUnreadSelection = useCallback((thread: Thread) => {
+    if (selectedThreadsForBulk.length) handleBulkMarkUnread(selectedThreadsForBulk, !bulkAnyUnread);
+    else handleToggleUnread(thread);
+  }, [selectedThreadsForBulk, bulkAnyUnread, handleBulkMarkUnread, handleToggleUnread]);
+
   useInboxShortcuts({
     enabled:
       shortcutsEnabled &&
@@ -3283,9 +3386,9 @@ export function SplitInboxView({
     selectedThread,
     updatesSubCategoriesActive: isUpdatesView,
     onMoveSelection: handleMoveSelection,
-    onExtendSelection: handleExtendSelection,
-    onToggleSelect: handleToggleMultiSelect,
-    onSelectAll: handleSelectAllVisible,
+    onExtendSelection: canSelectRows ? handleExtendSelection : undefined,
+    onToggleSelect: canSelectRows ? handleToggleMultiSelect : undefined,
+    onSelectAll: canSelectRows ? handleSelectAllVisible : undefined,
     onActivateFocused: handleActivateFocused,
     onOpenThread: handleOpenSelectedThread,
     onArchive: (thread) => {
@@ -3316,20 +3419,8 @@ export function SplitInboxView({
     onReplyAll: handleReplyAll,
     onForward: handleForward,
     onCompose: handleCompose,
-    onToggleStar: (thread) => {
-      if (selectedThreadsForBulk.length > 0) {
-        handleBulkStar(selectedThreadsForBulk, !bulkAllStarred);
-      } else {
-        handleToggleStar(thread);
-      }
-    },
-    onToggleUnread: (thread) => {
-      if (selectedThreadsForBulk.length > 0) {
-        handleBulkMarkUnread(selectedThreadsForBulk, !bulkAnyUnread);
-      } else {
-        handleToggleUnread(thread);
-      }
-    },
+    onToggleStar: toggleStarSelection,
+    onToggleUnread: toggleUnreadSelection,
     onScrollReader: handleScrollReader,
     onSwitchCategory: handleSwitchCategory,
     onSwitchUpdatesSubCategory: handleSwitchUpdatesSubCategory,
@@ -3363,7 +3454,6 @@ export function SplitInboxView({
       }
       if (singleStage && reading && !state.paletteOpen) {
         setReading(false);
-        requestAnimationFrame(() => listRef.current?.focus());
       }
     },
   });
@@ -3371,6 +3461,7 @@ export function SplitInboxView({
   const paletteItems = useMemo(() => {
     const builtIn = buildCommandPaletteItems({
       selectedThread,
+      bulkThreads: selectedThreadsForBulk,
       categories: visibleTopLevelCategories,
       updatesSubCategories,
       accounts,
@@ -3393,7 +3484,8 @@ export function SplitInboxView({
         else handleUnmarkSpam(thread);
       },
       onToggleNeedsReply: (thread) => {
-        handleBulkToggleNeedsReply([thread], !isThreadNeedsReply(thread));
+        const targets = selectedThreadsForBulk.length ? selectedThreadsForBulk : [thread];
+        handleBulkToggleNeedsReply(targets, !targets.every(isThreadNeedsReply));
       },
       onOpenInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
       onOpenDrafts: () => handleSelectFolder("drafts"),
@@ -3412,9 +3504,9 @@ export function SplitInboxView({
       onReplyAll: handleReplyAll,
       onForward: handleForward,
       onCompose: handleCompose,
-      onToggleStar: handleToggleStar,
-      onToggleUnread: handleToggleUnread,
-      onSelectAll: handleSelectAllVisible,
+      onToggleStar: toggleStarSelection,
+      onToggleUnread: toggleUnreadSelection,
+      onSelectAll: canSelectRows ? handleSelectAllVisible : undefined,
       onUndo: handleUndo,
       onOpenSearch: handleOpenSearch,
       onSwitchCategory: handleSwitchCategory,
@@ -3525,6 +3617,14 @@ export function SplitInboxView({
     defaultComposeAccountId,
     state.undoStack.length,
     selectedThreadsForBulk,
+    canSelectRows,
+    paneLayout,
+    onChangePaneLayout,
+    effectiveTwoPaneEmailZoom,
+    onChangeTwoPaneEmailZoom,
+    handleOpenSnoozePicker,
+    handleUnsnoozeTargets,
+    handleOpenSearch,
     handleArchive,
     handleBulkArchive,
     handleTrash,
@@ -3543,8 +3643,8 @@ export function SplitInboxView({
     handleReplyAll,
     handleForward,
     handleCompose,
-    handleToggleStar,
-    handleToggleUnread,
+    toggleStarSelection,
+    toggleUnreadSelection,
     handleSelectAllVisible,
     handleUndo,
     handleSwitchCategory,
@@ -3614,6 +3714,7 @@ export function SplitInboxView({
       : activeAccount
         ? activeAccountTitle
         : "Inbox";
+  const returnTitle = searchOpen ? "Search results" : listTitle;
   const threadCountLabel = `${visibleThreads.length} loaded thread${visibleThreads.length === 1 ? "" : "s"}${hasOlderThreads ? " · more available" : ""}`;
 
   const activeFetchedThread: FetchedThread | null = useMemo(() => {
@@ -4654,7 +4755,7 @@ export function SplitInboxView({
           />
         ) : (
         <>
-        <section id="inbox-list" ref={listRef} tabIndex={-1} className="list-pane" aria-label="Split Inbox" hidden={singleStage && (reading || (!isTwoPane && layout.listHidden))} inert={!isTwoPane && layout.listHidden}>
+        <section id="inbox-list" ref={listRef} tabIndex={-1} className="list-pane" aria-label="Split Inbox" hidden={singleStage && readerOnly} inert={!isTwoPane && layout.listHidden}>
           <div
             className="list-topbar"
             data-tauri-drag-region
@@ -4741,7 +4842,7 @@ export function SplitInboxView({
               >
                 <Icon name="search" />
               </button>
-              {!singleStage && <button type="button" className="pane-control pane-control-icon" aria-label="Hide thread list" title="Hide thread list" onKeyDown={handlePaneButtonKeyDown} onClick={() => { setLayout((prev) => ({ ...prev, listHidden: true })); requestAnimationFrame(() => readerRef.current?.focus()); }}><Icon name="paneList" /></button>}
+              {!singleStage && <button type="button" className="pane-control pane-control-icon" aria-label="Hide thread list" title="Hide thread list" onKeyDown={handlePaneButtonKeyDown} onClick={() => setLayout((prev) => ({ ...prev, listHidden: true }))}><Icon name="paneList" /></button>}
               <button
                 type="button"
                 className="pane-control pane-control-icon sync-btn"
@@ -5048,7 +5149,38 @@ export function SplitInboxView({
               </span>
             </div>
           )}
-          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} activeSpace={activeSpace} spaceAccountIds={spaceAccountIdsList} threads={threads} fetched={fetchedThreadsById} search={searchThreads} onRerankSearch={enableTauriEvents && activeClassifierKind === "gemini_decision" ? (q, scope) => hearthApi.rerankSearch({ query: q, account_id: scope.accountId, space_id: scope.spaceId, folder: scope.folder }) : undefined} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (singleStage) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
+          <MailSearch
+            open={searchOpen}
+            onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined}
+            accounts={accounts}
+            activeSpace={activeSpace}
+            spaceAccountIds={spaceAccountIdsList}
+            threads={state.threads}
+            fetched={fetchedThreadsById}
+            search={searchThreads}
+            onRerankSearch={enableTauriEvents && activeClassifierKind === "gemini_decision"
+              ? (q, scope) => hearthApi.rerankSearch({
+                  query: q, account_id: scope.accountId, space_id: scope.spaceId, folder: scope.folder,
+                })
+              : undefined}
+            incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure}
+            selectedId={searchSelection?.id ?? null}
+            onSelect={(thread) => {
+              if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) {
+                manuallyMarkedUnreadRef.current = null;
+              }
+              selectedThreadIdRef.current = thread.id;
+              setSearchSelection(thread);
+              autoMarkThreadRead(thread);
+              if (singleStage) setReading(true);
+              onOpenThread?.(thread);
+              loadThreadDetails(thread);
+            }}
+            onClose={() => {
+              setSearchOpen(false);
+              setSearchSelection(null);
+            }}
+          />
           {state.folder === "inbox" &&
             !isLoadingList &&
             (urgentThreadCount > 0 || enabledSmartRules.length > 0 || urgentOnlyFilter || activeSmartRuleId) && (
@@ -5057,6 +5189,7 @@ export function SplitInboxView({
                 role="toolbar"
                 aria-label="Urgency and Smart Rule filters"
                 data-testid="smart-filter-strip"
+                onKeyDown={handlePaneButtonKeyDown}
               >
                 {(urgentThreadCount > 0 || urgentOnlyFilter) && (
                   <button
@@ -5089,7 +5222,7 @@ export function SplitInboxView({
                         className="cat-pill-dot"
                         style={{ background: rule.color }}
                       />
-                      <span>{rule.name}</span>
+                      <span className="truncate">{rule.name}</span>
                       {count > 0 && (
                         <span className="smart-filter-count tabular">{count}</span>
                       )}
@@ -5241,14 +5374,16 @@ export function SplitInboxView({
             selectedThreadId={selectedThread?.id ?? null}
             selectedThreadIds={selectedThreadIds}
             activeCategoryName={activeCategoryName}
-            listViewKey={`${resolvedActiveSpaceId}:${state.accountId}:${state.folder}:${state.categoryId}:${state.subCategoryId ?? "all"}`}
+            listViewKey={`${resolvedActiveSpaceId}:${state.accountId}:${state.folder}:${state.categoryId}:${state.subCategoryId ?? "all"}:${urgentOnlyFilter}:${activeSmartRuleId ?? ""}`}
             showCategoryPills={
               (state.folder !== "inbox" && state.folder !== "spam" && state.folder !== "sent") ||
               state.categoryId === ALL_CATEGORY_ID ||
               isNeedsReplyCategory(state.categoryId)
             }
             showSubCategoryPills={isUpdatesView && !state.subCategoryId}
-            dense={dense}
+            density={density}
+            twoPane={isTwoPane}
+            hidden={workspaceHidden || readerOnly}
             isLoading={isLoadingList}
             onSelectThread={(t) => handleSelectThread(resolveOriginalThread(t))}
             onToggleMultiSelect={(t) => handleToggleMultiSelect(resolveOriginalThread(t))}
@@ -5262,6 +5397,7 @@ export function SplitInboxView({
                   : undefined
             }
             onArchiveThread={(t) => handleArchive(resolveOriginalThread(t))}
+            onSnoozeThread={(t) => handleOpenSnoozePicker([resolveOriginalThread(t)])}
             onTrashThread={(t) => handleTrash(resolveOriginalThread(t))}
             onToggleStarThread={(t) => handleToggleStar(resolveOriginalThread(t))}
             onArchiveThreads={(ts) => handleBulkArchive(resolveOriginalThreads(ts))}
@@ -5279,13 +5415,14 @@ export function SplitInboxView({
             onContextMenuOpenChange={setContextMenuOpen}
             onVisibleThreadsChange={handleVisibleThreadsChange}
             smartRules={smartRules}
-            onClickSmartRule={(ruleId) =>
-              setActiveSmartRuleId((prev) => (prev === ruleId ? null : ruleId))
-            }
+            onClickSmartRule={state.folder === "inbox" ? (ruleId) => {
+              setActiveSmartRuleId((prev) => (prev === ruleId ? null : ruleId));
+              listRef.current?.focus({ preventScroll: true });
+            } : undefined}
             keyboardContextMenuEnabled={
               shortcutsEnabled &&
+              canSelectRows &&
               !state.paletteOpen &&
-              !searchOpen &&
               !movePickerOpen &&
               !shortcutsHudOpen
             }
@@ -5352,17 +5489,16 @@ export function SplitInboxView({
                 type="button"
                 className="pane-control"
                 data-testid="reader-back-to-list-btn"
-                title={singleStage ? `Back to ${listTitle} (Esc)` : "Show thread list"}
+                title={singleStage ? `Back to ${returnTitle} (Esc)` : "Show thread list"}
                 onKeyDown={handlePaneButtonKeyDown}
                 onClick={() => {
                   if (!isTwoPane) {
                     setLayout((prev) => ({ ...prev, listHidden: false }));
                   }
                   setReading(false);
-                  requestAnimationFrame(() => listRef.current?.focus());
                 }}
               >
-                {singleStage ? `← ${listTitle}` : "Show thread list"}
+                {singleStage ? `← ${returnTitle}` : "Show thread list"}
               </button>
             ) : undefined
           }

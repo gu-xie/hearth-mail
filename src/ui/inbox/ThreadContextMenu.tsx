@@ -6,6 +6,7 @@ import { KeyboardHint } from "../shared/KeyboardHint";
 import { formatShortcut } from "../shared/platform";
 import {
   isNeedsReplyCategory,
+  shouldMoveToInbox,
   isSpamThread,
   isThreadNeedsReply,
   isUpdatesThread,
@@ -113,6 +114,7 @@ export function ThreadContextMenu({
   const targets = targetThreads.length > 0 ? targetThreads : [thread];
   const targetCount = targets.length;
   const isBulkTarget = targetCount > 1;
+  const moveToInbox = shouldMoveToInbox(targets);
   const anyUnread = targets.some((t) => t.is_unread);
   const allStarred = targets.every((t) => t.is_starred);
   const allSpam = targets.every((t) => isSpamThread(t));
@@ -589,9 +591,11 @@ export function ThreadContextMenu({
           }}
         >
           <span className="thread-context-item-left">
-            <Icon name="archive" />
+            <Icon name={moveToInbox ? "inbox" : "archive"} />
             <span className="thread-context-item-label">
-              {isBulkTarget ? `Archive ${targetCount} selected` : "Archive"}
+              {moveToInbox
+                ? (isBulkTarget ? `Move ${targetCount} selected to Inbox` : "Move to Inbox")
+                : (isBulkTarget ? `Archive ${targetCount} selected` : "Archive")}
             </span>
           </span>
           <KeyboardHint subtle>E</KeyboardHint>

@@ -847,8 +847,8 @@
   transition: opacity var(--dur-fast) var(--ease-snappy);
 }
 
-.thread-list:not([data-triage-hover-lock]) .thread-row:hover .row-pills,
-.thread-list:not([data-triage-hover-lock]) .thread-row:focus-within .row-pills {
+.thread-list:not([data-triage-hover-lock]) .thread-row:not(.focus-item):hover .row-pills,
+.thread-list:not([data-triage-hover-lock]) .thread-row:not(.focus-item):focus-within .row-pills {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -1298,6 +1298,187 @@
   color: var(--amber);
 }
 
+/* The virtualizer chooses this layout and its height together. Keep the class
+   on the row itself so a departing triage clone retains the same columns. */
+.focus-item {
+  --action-width: 108px;
+  container-type: inline-size;
+}
+
+.thread-row.focus-row,
+.thread-row-skeleton.focus-row {
+  --sender-width: clamp(148px, 18%, 208px);
+  padding: 0 var(--space-5);
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0;
+}
+
+.focus-row .row-line-1,
+.focus-row .row-line-3 {
+  display: contents;
+}
+
+.focus-row .row-sender-wrap {
+  flex: 0 0 var(--sender-width);
+  gap: var(--space-2);
+  margin-right: var(--space-4);
+}
+
+.focus-row.bundle-child .row-sender-wrap {
+  padding-left: var(--space-4);
+}
+
+.focus-row .row-sender,
+.focus-row .row-subject {
+  font-size: var(--text-base);
+}
+
+.focus-row.unread .row-subject {
+  font-weight: 600;
+}
+
+.focus-row .row-line-2 {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+}
+
+/* The subject gets first use of the middle column. An empty or fully
+   truncated preview takes no space, including its separator. */
+.focus-row .row-snippet {
+  flex: 1 0 0;
+  font-size: var(--text-md);
+}
+
+.focus-row .row-snippet:not(:empty)::before {
+  content: "—";
+  margin-inline: var(--space-2);
+}
+
+.focus-row .row-pills {
+  margin-left: var(--space-3);
+  max-width: clamp(340px, 37%, 440px);
+  min-width: 0;
+}
+
+.focus-item:not(.focus-row, .dense) .row-pills {
+  max-width: calc(100% - var(--space-2));
+}
+
+.focus-item.dense .row-pills {
+  max-width: 100%;
+}
+
+/* Compact stacked rows omit the snippet, but keep warnings next to the subject. */
+.thread-row.focus-item.dense {
+  flex-flow: row wrap;
+  align-content: center;
+}
+
+.focus-item.dense .row-line-1 {
+  width: 100%;
+}
+
+.focus-item.dense .row-line-2 {
+  flex: 1;
+  min-width: 0;
+}
+
+.focus-item.dense .row-line-3:has(.row-pills) {
+  display: flex;
+  max-width: 64%;
+  justify-content: flex-end;
+  padding-left: 0;
+}
+
+.focus-item.dense .row-snippet {
+  display: none;
+}
+
+/* Keep the subject legible when a thread carries several signals and rules.
+   Risk, urgency and reply badges always come before the optional labels. */
+@container (max-width: 860px) {
+  .focus-row .row-pills > .cat-pill:nth-child(n + 4) {
+    display: none;
+  }
+
+  .focus-row .row-pills .smart-rule-pill {
+    max-width: 80px;
+  }
+}
+
+@container (max-width: 560px) {
+  .focus-item.dense .row-pills:has(.signal-badge, .needs-reply-badge) .cat-pill {
+    display: none;
+  }
+}
+
+.focus-item .cat-pill {
+  max-width: 82px;
+  font-family: inherit;
+}
+
+.focus-item .smart-rule-pill {
+  min-width: 44px;
+  max-width: 136px;
+  flex-shrink: 1;
+}
+
+.focus-item .cat-pill > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.focus-item .row-meta-right {
+  position: relative;
+  order: 1;
+  min-width: var(--action-width);
+  justify-content: flex-end;
+}
+
+.focus-row .row-meta-right {
+  gap: var(--space-4);
+  margin-left: var(--space-2);
+}
+
+.focus-row .row-time {
+  font-size: var(--text-md);
+  white-space: nowrap;
+}
+
+/* Swap just the timestamp. Smart Rule buttons stay under the pointer. */
+.thread-row.focus-item .row-meta-right .row-actions-hover {
+  inset: auto 0 auto auto;
+  padding: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.focus-item .mini-act {
+  width: 24px;
+  height: 24px;
+}
+
+.thread-list:not([data-triage-hover-lock]) .focus-item:not(.bundle-row):hover .row-time,
+.focus-item:not(.bundle-row):focus-within .row-time {
+  visibility: hidden;
+}
+
+.thread-row-skeleton.focus-row .w-40 {
+  width: var(--sender-width);
+  margin-right: var(--space-4);
+}
+
+.thread-row-skeleton.focus-row .w-75 {
+  width: 56%;
+}
+
+.thread-row-skeleton.focus-row .w-90 {
+  width: 48px;
+  margin-left: auto;
+}
+
 .toast-close {
   border: none;
   background: transparent;
@@ -1616,6 +1797,7 @@
 
 .smart-filter-chip {
   display: inline-flex;
+  max-width: min(100%, 240px);
   align-items: center;
   gap: var(--space-1);
   padding: 0 var(--space-2);
