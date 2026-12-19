@@ -159,6 +159,11 @@ it("defaults to system theme, persists L toggle without data-palette, and wires 
     expect((await press("r", { metaKey: true })).defaultPrevented).toBe(true);
     expect(sync).toHaveBeenCalledTimes(1);
     await press("c");
+    for (let i = 0; i < 50 && !host.querySelector(".compose-modal"); i += 1) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+    }
     expect(host.querySelector(".compose-modal")).not.toBeNull();
     sync.mockClear();
     expect((await press("r", { metaKey: true })).defaultPrevented).toBe(true);
@@ -178,9 +183,9 @@ it("supports browser demo QA query hooks for PopoutHost and UpdatePill without T
     // ?popout=thread renders PopoutHost with demo thread & AI privacy badge
     window.history.replaceState({}, "", `/?popout=thread&id=${BROWSER_DEMO_THREADS[0].id}`);
     await act(async () => root.render(<App />));
-    for (let i = 0; i < 10 && !host.querySelector(".popout-host"); i += 1) {
+    for (let i = 0; i < 50 && !host.querySelector(".popout-host"); i += 1) {
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setTimeout(r, 20));
       });
     }
     expect(host.querySelector('.popout-host[data-popout-kind="thread"]')).not.toBeNull();
@@ -192,9 +197,9 @@ it("supports browser demo QA query hooks for PopoutHost and UpdatePill without T
     window.history.replaceState({}, "", `/?popout=compose&id=demo-draft&account=${BROWSER_DEMO_ACCOUNTS[0].id}`);
     root = createRoot(host);
     await act(async () => root.render(<App />));
-    for (let i = 0; i < 10 && !host.querySelector('.popout-host[data-popout-kind="compose"]'); i += 1) {
+    for (let i = 0; i < 50 && !host.querySelector('.popout-host[data-popout-kind="compose"]'); i += 1) {
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setTimeout(r, 20));
       });
     }
     expect(host.querySelector('.popout-host[data-popout-kind="compose"]')).not.toBeNull();

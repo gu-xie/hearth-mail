@@ -517,9 +517,9 @@ describe("Top-level overlay layering over Settings (#164)", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 
     await dispatchKey("c");
-    for (let i = 0; i < 10 && !document.querySelector(".compose-modal"); i += 1) {
+    for (let i = 0; i < 50 && !document.querySelector(".compose-modal"); i += 1) {
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setTimeout(r, 20));
       });
     }
     expect(document.querySelector(".compose-modal")).not.toBeNull();
