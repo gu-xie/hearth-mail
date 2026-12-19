@@ -162,6 +162,18 @@ pnpm typecheck && pnpm test && pnpm build
 
 </details>
 
+<details>
+<summary>iOS prototype (SwiftUI, Xcode)</summary>
+
+A native SwiftUI iOS prototype lives under [`ios/HearthMail`](ios/HearthMail) using synthetic `example.com` fixtures and on-device rules (no network requests).
+
+```bash
+python3 ios/scripts/generate_xcodeproj.py   # regenerate HearthMail.xcodeproj from Sources/ & Tests/
+./ios/scripts/verify_ios.sh                 # build and run XCTest unit + DST suite on iOS Simulator
+```
+
+</details>
+
 ## Contributing, Support & License
 
 - **Contributing:** Issues and PRs welcome. See [`CONTRACTS.md`](CONTRACTS.md) for architecture/IPC contracts and [`site/`](site) for the website.
