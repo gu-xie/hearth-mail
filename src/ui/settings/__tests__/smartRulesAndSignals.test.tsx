@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SmartRulesSettings } from "../SmartRulesSettings";
+import { AiClassifierSettings } from "../AiClassifierSettings";
+import { AiDraftingSettings } from "../AiDraftingSettings";
 import { VirtualizedThreadList } from "../../inbox/VirtualizedThreadList";
 import { SplitInboxView } from "../../inbox/SplitInboxView";
 import { ThreadView } from "../../thread/ThreadView";
@@ -13,7 +15,21 @@ import type { AppConfig, FetchedThread, SmartRule, Thread } from "../../../contr
 let activeRoot: Root | null = null;
 let activeContainer: HTMLDivElement | null = null;
 
+function unmountActive() {
+  if (activeRoot) {
+    act(() => {
+      activeRoot?.unmount();
+    });
+    activeRoot = null;
+  }
+  if (activeContainer) {
+    activeContainer.remove();
+    activeContainer = null;
+  }
+}
+
 function mount(node: React.ReactElement): HTMLDivElement {
+  unmountActive();
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -26,16 +42,7 @@ function mount(node: React.ReactElement): HTMLDivElement {
 }
 
 afterEach(() => {
-  if (activeRoot) {
-    act(() => {
-      activeRoot?.unmount();
-    });
-    activeRoot = null;
-  }
-  if (activeContainer) {
-    activeContainer.remove();
-    activeContainer = null;
-  }
+  unmountActive();
 });
 
 function setInputValue(input: HTMLInputElement, value: string) {
@@ -461,5 +468,83 @@ describe("Decision 2 Smart Rules, Signals & Semantic Search UX", () => {
 
     expect(onRerank).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Park Hyatt Folio");
+  });
+
+  it("hides 'Ask before falling back to cloud' when a cloud provider is active, and shows it for local/LAN", () => {
+    const cloudConfig = makeConfig();
+    const localConfig: AppConfig = {
+      ...cloudConfig,
+      classifier: {
+        ...cloudConfig.classifier,
+        active: "local-lan",
+        profiles: {
+          ...cloudConfig.classifier.profiles,
+          "local-lan": {
+            kind: "jev_compatible",
+            base_url: "http://127.0.0.1:11434",
+            model: "clef-flash",
+          },
+        },
+      },
+      drafting: {
+        ...cloudConfig.drafting,
+        active: "cloud-draft",
+        profiles: {
+          "cloud-draft": {
+            kind: "openai_compatible",
+            base_url: "https://api.openai.com/v1",
+            model: "gpt-4o-mini",
+            keychain_item: "hearth.openai",
+          },
+          "local-draft": {
+            kind: "openai_compatible",
+            base_url: "http://127.0.0.1:11434/v1",
+            model: "qwen2.5:7b",
+          },
+        },
+      },
+    };
+
+    const cloudClassifier = mount(
+      <AiClassifierSettings config={cloudConfig} onChange={() => {}} />,
+    );
+    expect(
+      cloudClassifier.querySelector(
+        '[aria-label="Ask before falling back to cloud for classification"]',
+      ),
+    ).toBeNull();
+
+    const localClassifier = mount(
+      <AiClassifierSettings config={localConfig} onChange={() => {}} />,
+    );
+    expect(
+      localClassifier.querySelector(
+        '[aria-label="Ask before falling back to cloud for classification"]',
+      ),
+    ).not.toBeNull();
+
+    const cloudDrafting = mount(
+      <AiDraftingSettings config={localConfig} onChange={() => {}} />,
+    );
+    expect(
+      cloudDrafting.querySelector(
+        '[aria-label="Ask before falling back to cloud for drafting"]',
+      ),
+    ).toBeNull();
+
+    const localDrafting = mount(
+      <AiDraftingSettings
+        config={{
+          ...localConfig,
+          drafting: { ...localConfig.drafting, active: "local-draft" },
+        }}
+        onChange={() => {}}
+      />,
+    );
+    expect(
+      localDrafting.querySelector(
+        '[aria-label="Ask before falling back to cloud for drafting"]',
+      ),
+    ).not.toBeNull();
   });
 });

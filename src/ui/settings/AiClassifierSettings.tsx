@@ -349,6 +349,10 @@ export function AiClassifierSettings({
   }
 
   const activeProfile = config.classifier.profiles[config.classifier.active];
+  const activeProfileBadge = activeProfile
+    ? getClassifierProfilePrivacyBadge(activeProfile)
+    : null;
+  const activeIsCloud = Boolean(activeProfileBadge?.is_cloud);
 
   async function handleRunBackfill(reclassifyAll: boolean) {
     if (effectiveOnClassify) {
@@ -711,15 +715,6 @@ export function AiClassifierSettings({
                 );
               })}
             </select>
-            {activeProfile?.kind === "gemini_decision" && (
-              <div
-                className="hearth-toggle-desc"
-                data-testid="gemini-decision-2-capabilities-hint"
-              >
-                Unlocks 30-email single-pass batching, Urgency &amp; Phishing
-                alerts, Natural-Language Smart Rules, and AI Search.
-              </div>
-            )}
           </div>
 
           <div className="hearth-config-field">
@@ -823,36 +818,50 @@ export function AiClassifierSettings({
           </div>
         </div>
 
-        <div className="hearth-toggle-row">
-          <div>
-            <div className="hearth-toggle-title">
-              Ask before falling back to cloud
-            </div>
-            <div className="hearth-toggle-desc">
-              Prompts before escalating classification from local/LAN profiles to
-              a third-party cloud host such as <code className="hearth-mono">api.openai.com</code>.
-            </div>
+        {activeProfile?.kind === "gemini_decision" && (
+          <div
+            className="hearth-toggle-desc hearth-section-gap-sm"
+            data-testid="gemini-decision-2-capabilities-hint"
+          >
+            <strong>Gemini Decision 2 active:</strong> 30-email single-pass
+            batching, Urgency &amp; Phishing alerts, Natural-Language Smart
+            Rules, and AI Search are enabled.
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={config.classifier.ask_before_cloud_fallback}
-            aria-label="Ask before falling back to cloud for classification"
-            className={`hearth-switch ${
-              config.classifier.ask_before_cloud_fallback ? "on" : ""
-            }`}
-            onClick={() =>
-              onChange({
-                ...config,
-                classifier: {
-                  ...config.classifier,
-                  ask_before_cloud_fallback:
-                    !config.classifier.ask_before_cloud_fallback,
-                },
-              })
-            }
-          />
-        </div>
+        )}
+
+        {!activeIsCloud && (
+          <div className="hearth-toggle-row">
+            <div>
+              <div className="hearth-toggle-title">
+                Ask before falling back to cloud
+              </div>
+              <div className="hearth-toggle-desc">
+                Prompts before escalating classification from local/LAN profiles
+                to a third-party cloud host such as{" "}
+                <code className="hearth-mono">api.openai.com</code>.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={config.classifier.ask_before_cloud_fallback}
+              aria-label="Ask before falling back to cloud for classification"
+              className={`hearth-switch ${
+                config.classifier.ask_before_cloud_fallback ? "on" : ""
+              }`}
+              onClick={() =>
+                onChange({
+                  ...config,
+                  classifier: {
+                    ...config.classifier,
+                    ask_before_cloud_fallback:
+                      !config.classifier.ask_before_cloud_fallback,
+                  },
+                })
+              }
+            />
+          </div>
+        )}
       </div>
 
       <div

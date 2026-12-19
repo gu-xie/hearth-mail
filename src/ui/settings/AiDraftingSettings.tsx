@@ -175,6 +175,10 @@ export function AiDraftingSettings({
     () => Object.entries(config.drafting.profiles),
     [config.drafting.profiles],
   );
+  const activeDraftProfile = config.drafting.profiles[config.drafting.active];
+  const activeDraftIsCloud = Boolean(
+    activeDraftProfile && getDraftProfilePrivacyBadge(activeDraftProfile)?.is_cloud,
+  );
 
   const fallbackMeta = useMemo(
     () =>
@@ -677,36 +681,38 @@ export function AiDraftingSettings({
           <strong>{ghostAvailability.title}:</strong> {ghostAvailability.detail}
         </div>
 
-        <div className="hearth-toggle-row">
-          <div>
-            <div className="hearth-toggle-title">
-              Ask before falling back to cloud
+        {!activeDraftIsCloud && (
+          <div className="hearth-toggle-row">
+            <div>
+              <div className="hearth-toggle-title">
+                Ask before falling back to cloud
+              </div>
+              <div className="hearth-toggle-desc">
+                Requires explicit confirmation before escalating drafting from
+                local/LAN models to an external host.
+              </div>
             </div>
-            <div className="hearth-toggle-desc">
-              Requires explicit confirmation before escalating drafting from
-              local/LAN models to an external host.
-            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={config.drafting.ask_before_cloud_fallback}
+              aria-label="Ask before falling back to cloud for drafting"
+              className={`hearth-switch ${
+                config.drafting.ask_before_cloud_fallback ? "on" : ""
+              }`}
+              onClick={() =>
+                onChange({
+                  ...config,
+                  drafting: {
+                    ...config.drafting,
+                    ask_before_cloud_fallback:
+                      !config.drafting.ask_before_cloud_fallback,
+                  },
+                })
+              }
+            />
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={config.drafting.ask_before_cloud_fallback}
-            aria-label="Ask before falling back to cloud for drafting"
-            className={`hearth-switch ${
-              config.drafting.ask_before_cloud_fallback ? "on" : ""
-            }`}
-            onClick={() =>
-              onChange({
-                ...config,
-                drafting: {
-                  ...config.drafting,
-                  ask_before_cloud_fallback:
-                    !config.drafting.ask_before_cloud_fallback,
-                },
-              })
-            }
-          />
-        </div>
+        )}
       </div>
 
       <div
