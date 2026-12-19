@@ -84,11 +84,15 @@ import {
 import type { SettingsTabId } from "./ui/settings/SettingsPanel";
 import type { SpacesSettingsApi } from "./ui/settings/SpacesSettings";
 import {
+  clampTwoPaneEmailZoom,
   resolveAppearanceConfig,
   resolveDarkEmailDimImages,
   resolveDarkEmailMode,
   resolveDarkEmailSenderPrefs,
+  resolvePaneLayout,
   resolveSendingDelaySeconds,
+  resolveTwoPaneAfterTriage,
+  resolveTwoPaneEmailZoom,
   setDarkEmailSenderPref,
 } from "./ui/settings/configUtils";
 import { AtmosphereBackdrop } from "./ui/shared/AtmosphereBackdrop";
@@ -1384,6 +1388,45 @@ function MainApp() {
     [handleSaveConfig],
   );
 
+  const paneLayout = resolvePaneLayout(config);
+  const twoPaneEmailZoom = resolveTwoPaneEmailZoom(config);
+  const twoPaneAfterTriage = resolveTwoPaneAfterTriage(config);
+
+  const handleChangePaneLayout = useCallback(
+    (mode: "three_pane" | "two_pane") => {
+      const current = configRef.current;
+      if (resolvePaneLayout(current) === mode) return;
+      const next = {
+        ...current,
+        layout: {
+          ...current.layout,
+          pane_layout: mode,
+        },
+      };
+      setConfig(next);
+      void handleSaveConfig(next).catch(() => setConfig(current));
+    },
+    [handleSaveConfig],
+  );
+
+  const handleChangeTwoPaneEmailZoom = useCallback(
+    (zoom: number) => {
+      const clamped = clampTwoPaneEmailZoom(zoom);
+      const current = configRef.current;
+      if (resolveTwoPaneEmailZoom(current) === clamped) return;
+      const next = {
+        ...current,
+        layout: {
+          ...current.layout,
+          two_pane_email_zoom: clamped,
+        },
+      };
+      setConfig(next);
+      void handleSaveConfig(next).catch(() => setConfig(current));
+    },
+    [handleSaveConfig],
+  );
+
   const handleRerunSetup = useCallback(async (): Promise<"opened" | "accounts"> => {
     if (!configReady) {
       throw new Error("Configuration is not available. Try again after it loads.");
@@ -2139,6 +2182,11 @@ function MainApp() {
               fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
               initialTheme={theme}
               dense={config.layout.density === "compact"}
+              paneLayout={paneLayout}
+              twoPaneEmailZoom={twoPaneEmailZoom}
+              twoPaneAfterTriage={twoPaneAfterTriage}
+              onChangePaneLayout={handleChangePaneLayout}
+              onChangeTwoPaneEmailZoom={handleChangeTwoPaneEmailZoom}
               darkEmailMode={darkEmailMode}
               darkEmailDimImages={darkEmailDimImages}
               darkEmailSenderPrefs={darkEmailSenderPrefs}

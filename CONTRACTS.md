@@ -221,6 +221,9 @@ shortcut_map = "hearth"
 density = "comfortable"
 theme = "system"
 palette = "indigo" # indigo, hearth, or pine. Independent of theme.
+pane_layout = "three_pane"        # three_pane (split) or two_pane (focus)
+two_pane_email_zoom = 115         # 100..=150 email reading zoom percent in 2-panel focus mode
+two_pane_after_triage = "next_thread" # next_thread or return_to_list
 
 [layout.appearance]
 preset = "default"            # default, alpine-dusk, misty-dolomites, fuji-dawn, redwood-fog, moss-fern, still-fjord, aurora-drift, warm-dune, ember-ash, pacific-gradient, topo-ink, or custom

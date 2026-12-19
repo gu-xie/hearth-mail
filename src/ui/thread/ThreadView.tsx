@@ -5,7 +5,14 @@ import { Icon, type IconName } from "../shared/Icon";
 import { isAltGraph } from "../shared/platform";
 import { startWindowDragOnMouseDown } from "../shared/windowDrag";
 import { isModalOrPopoverTarget } from "../inbox/useInboxShortcuts";
-import { normalizeDarkEmailSenderKey } from "../settings/configUtils";
+import {
+  DEFAULT_TWO_PANE_EMAIL_ZOOM,
+  MAX_TWO_PANE_EMAIL_ZOOM,
+  MIN_TWO_PANE_EMAIL_ZOOM,
+  TWO_PANE_EMAIL_ZOOM_STEP,
+  clampTwoPaneEmailZoom,
+  normalizeDarkEmailSenderKey,
+} from "../settings/configUtils";
 import type { DarkEmailResult } from "./darkEmail";
 import {
   createContext,
@@ -167,6 +174,12 @@ export interface ThreadViewProps {
   onToggleCalendarPeek?: () => void;
   /** Optional user-defined Smart Rules for resolving matched rule badges in the thread header. */
   smartRules?: readonly SmartRule[];
+  /** Reader-only email zoom percentage (100 in 3-panel; 100–150 in 2-panel focus mode). */
+  emailZoomPercent?: number;
+  /** Whether to show inline email zoom controls in the reader toolbar (2-panel focus mode). */
+  showEmailZoomControls?: boolean;
+  /** Called when the user adjusts email reading zoom from the reader toolbar. */
+  onChangeEmailZoom?: (nextPercent: number) => void;
 }
 
 function readThreadDocumentTheme(): "dark" | "light" {
@@ -308,6 +321,9 @@ export const ThreadView = memo(function ThreadView({
   calendarPeekOpen = false,
   onToggleCalendarPeek,
   smartRules = [],
+  emailZoomPercent = 100,
+  showEmailZoomControls = false,
+  onChangeEmailZoom,
 }: ThreadViewProps) {
   const effectiveTheme = useThreadTheme(theme);
   const contextMessageAction = useContext(ThreadMessageActionContext);
@@ -970,7 +986,14 @@ export const ThreadView = memo(function ThreadView({
       ? `${category.name} · ${subCategory.name}`
       : (category?.name ?? (isSpamThread ? "Spam" : "Uncategorized"));
   const showNeedsReplyChip = !isSpamThread && Boolean(activeThread.needs_reply);
+  const effectiveEmailZoomPercent = clampTwoPaneEmailZoom(
+    showEmailZoomControls ? emailZoomPercent : 100,
+  );
+  const effectiveEmailZoomFactor = showEmailZoomControls
+    ? effectiveEmailZoomPercent / 100
+    : 1;
   const hasSecondaryToolbar =
+    (showEmailZoomControls && Boolean(onChangeEmailZoom)) ||
     messages.length > 1 ||
     Boolean(onPopout) ||
     Boolean(onToggleCalendarPeek);
@@ -986,6 +1009,15 @@ export const ThreadView = memo(function ThreadView({
       ref={sectionRef}
       className="reader-pane"
       aria-label="Thread Reader"
+      data-email-zoomed={effectiveEmailZoomFactor > 1.001 ? "true" : undefined}
+      style={
+        effectiveEmailZoomFactor > 1.001
+          ? ({
+              "--reader-zoom": String(effectiveEmailZoomFactor),
+              "--reader-measure-max": `${Math.round(820 * effectiveEmailZoomFactor)}px`,
+            } as React.CSSProperties)
+          : undefined
+      }
       onKeyDown={handleReaderKeyDown}
     >
       <div
@@ -1134,6 +1166,69 @@ export const ThreadView = memo(function ThreadView({
         </div>
         {hasSecondaryToolbar && (
           <div className="toolbar-group toolbar-group-secondary" data-tauri-drag-region>
+            {showEmailZoomControls && onChangeEmailZoom && (
+              <div
+                className="reader-zoom-pill"
+                role="group"
+                aria-label="Email reading zoom"
+                data-testid="reader-email-zoom-controls"
+              >
+                <button
+                  type="button"
+                  className="reader-zoom-btn"
+                  data-testid="reader-email-zoom-out"
+                  aria-label="Zoom out email"
+                  title="Zoom out email"
+                  disabled={effectiveEmailZoomPercent <= MIN_TWO_PANE_EMAIL_ZOOM}
+                  onClick={() =>
+                    onChangeEmailZoom(
+                      clampTwoPaneEmailZoom(
+                        effectiveEmailZoomPercent - TWO_PANE_EMAIL_ZOOM_STEP,
+                      ),
+                    )
+                  }
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  className="reader-zoom-value tabular"
+                  data-testid="reader-email-zoom-reset"
+                  aria-label={`Email zoom ${effectiveEmailZoomPercent}% (click to toggle default)`}
+                  title={
+                    effectiveEmailZoomPercent === DEFAULT_TWO_PANE_EMAIL_ZOOM
+                      ? "Reset email zoom to 100%"
+                      : `Reset email zoom to ${DEFAULT_TWO_PANE_EMAIL_ZOOM}%`
+                  }
+                  onClick={() =>
+                    onChangeEmailZoom(
+                      effectiveEmailZoomPercent === DEFAULT_TWO_PANE_EMAIL_ZOOM
+                        ? MIN_TWO_PANE_EMAIL_ZOOM
+                        : DEFAULT_TWO_PANE_EMAIL_ZOOM,
+                    )
+                  }
+                >
+                  {effectiveEmailZoomPercent}%
+                </button>
+                <button
+                  type="button"
+                  className="reader-zoom-btn"
+                  data-testid="reader-email-zoom-in"
+                  aria-label="Zoom in email"
+                  title="Zoom in email"
+                  disabled={effectiveEmailZoomPercent >= MAX_TWO_PANE_EMAIL_ZOOM}
+                  onClick={() =>
+                    onChangeEmailZoom(
+                      clampTwoPaneEmailZoom(
+                        effectiveEmailZoomPercent + TWO_PANE_EMAIL_ZOOM_STEP,
+                      ),
+                    )
+                  }
+                >
+                  +
+                </button>
+              </div>
+            )}
             {onToggleCalendarPeek && (
               <button
                 type="button"
@@ -1722,6 +1817,7 @@ export const ThreadView = memo(function ThreadView({
                             darkEmailMode={darkEmailMode}
                             darkEmailDimImages={darkEmailDimImages}
                             darkEmailShowOriginal={showOriginal}
+                            emailZoom={effectiveEmailZoomFactor}
                             onDarkEmailStatusChange={(status) =>
                               handleDarkEmailStatusChange(message.id, status)
                             }

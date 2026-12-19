@@ -10,6 +10,7 @@ import {
   type SetStateAction,
 } from "react";
 import { matchesPlatformModAltKey } from "../shared/platform";
+import type { PaneLayoutMode } from "../../contracts";
 
 type SidebarMode = "expanded" | "rail";
 type Layout = { sidebar: SidebarMode; listHidden: boolean; sidebarWidth: number; listWidth: number };
@@ -141,9 +142,14 @@ export function usePaneLayout() {
 
 export function useSidebarToggleShortcuts(
   toggleSidebar: () => void,
-  options: { enabled: boolean; nativeWindow: boolean; onToggleList?: () => void },
+  options: {
+    enabled: boolean;
+    nativeWindow: boolean;
+    onToggleList?: () => void;
+    onSetPaneLayout?: (mode: PaneLayoutMode) => void;
+  },
 ) {
-  const { enabled, nativeWindow, onToggleList } = options;
+  const { enabled, nativeWindow, onToggleList, onSetPaneLayout } = options;
   const lastMenuToggleAtRef = useRef<number | null>(null);
   const lastKeyToggleAtRef = useRef<number | null>(null);
 
@@ -188,9 +194,11 @@ export function useSidebarToggleShortcuts(
         toggleSidebar();
       }
       if (payload === "list") onToggleList?.();
+      if (payload === "layout_three_pane") onSetPaneLayout?.("three_pane");
+      if (payload === "layout_two_pane") onSetPaneLayout?.("two_pane");
     }).then((stop) => { if (active) unlisten = stop; else stop(); });
     return () => { active = false; unlisten?.(); };
-  }, [nativeWindow, enabled, toggleSidebar, onToggleList]);
+  }, [nativeWindow, enabled, toggleSidebar, onToggleList, onSetPaneLayout]);
 }
 
 interface DividerProps {

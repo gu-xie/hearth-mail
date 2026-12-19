@@ -12,12 +12,20 @@ import {
   type ListThreadsRequest,
   type OpQueueItem,
   type OutboxItem,
+  type PaneLayoutMode,
   type PrivacyBadge,
   type SenderBundlePref,
   type SmartRule,
   type Space,
+  type TwoPaneAfterTriage,
 } from "../../contracts";
-import { normalizeDarkEmailSenderKey } from "../settings/configUtils";
+import {
+  DEFAULT_PANE_LAYOUT,
+  DEFAULT_TWO_PANE_AFTER_TRIAGE,
+  DEFAULT_TWO_PANE_EMAIL_ZOOM,
+  clampTwoPaneEmailZoom,
+  normalizeDarkEmailSenderKey,
+} from "../settings/configUtils";
 import type { SettingsTabId } from "../settings/SettingsPanel";
 import {
   RATE_LIMIT_VISIBLE_STALL_MS,
@@ -349,6 +357,16 @@ export interface SplitInboxViewProps {
   ) => void;
   /** Whether to render Windows custom window caption controls when active (default `true`). */
   showWindowControls?: boolean;
+  /** Primary inbox pane layout (`three_pane` split or `two_pane` focus). */
+  paneLayout?: PaneLayoutMode;
+  /** Email reading zoom percentage applied in 2-panel focus layout (`100`–`150`). */
+  twoPaneEmailZoom?: number;
+  /** Behavior after archiving/snoozing/trashing an open thread in 2-panel focus layout. */
+  twoPaneAfterTriage?: TwoPaneAfterTriage;
+  /** Called when the user switches between 3-panel and 2-panel layout. */
+  onChangePaneLayout?: (mode: PaneLayoutMode) => void;
+  /** Called when the user adjusts 2-panel email reading zoom from the reader toolbar or palette. */
+  onChangeTwoPaneEmailZoom?: (zoom: number) => void;
 }
 
 function handlePaneButtonKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
@@ -559,8 +577,37 @@ export function SplitInboxView({
   onSummarizeThread,
   onUseQuickReply,
   showWindowControls = true,
+  paneLayout = DEFAULT_PANE_LAYOUT,
+  twoPaneEmailZoom = DEFAULT_TWO_PANE_EMAIL_ZOOM,
+  twoPaneAfterTriage = DEFAULT_TWO_PANE_AFTER_TRIAGE,
+  onChangePaneLayout,
+  onChangeTwoPaneEmailZoom,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
+  const isTwoPane = paneLayout === "two_pane";
+  const singleStage = narrow || isTwoPane;
+  const effectiveTwoPaneEmailZoom = clampTwoPaneEmailZoom(twoPaneEmailZoom);
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
+  const isTwoPaneRef = useRef(isTwoPane);
+  isTwoPaneRef.current = isTwoPane;
+  const singleStageRef = useRef(singleStage);
+  singleStageRef.current = singleStage;
+  const twoPaneAfterTriageRef = useRef(twoPaneAfterTriage);
+  twoPaneAfterTriageRef.current = twoPaneAfterTriage;
+
+  const prevPaneLayoutRef = useRef<PaneLayoutMode>(paneLayout);
+  useEffect(() => {
+    if (prevPaneLayoutRef.current !== paneLayout) {
+      prevPaneLayoutRef.current = paneLayout;
+      if (paneLayout === "two_pane") {
+        setReading(false);
+        setLayout((prev) => (prev.listHidden ? { ...prev, listHidden: false } : prev));
+      } else {
+        setReading(false);
+      }
+    }
+  }, [paneLayout, setReading, setLayout]);
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const toggleSidebar = useCallback(
     () => setLayout((prev) => ({ ...prev, sidebar: prev.sidebar === "expanded" ? "rail" : "expanded" })),
@@ -696,6 +743,7 @@ export function SplitInboxView({
     enabled: shortcutsEnabled,
     nativeWindow,
     onToggleList: toggleListPane,
+    onSetPaneLayout: onChangePaneLayout,
   });
   const allCategories = useMemo(
     () => (categories.length > 0 ? categories : DEFAULT_SPLIT_CATEGORIES),
@@ -1441,6 +1489,13 @@ export function SplitInboxView({
         } else {
           flushReaderBurst(true);
         }
+
+        if (isTwoPaneRef.current && readingRef.current) {
+          if (twoPaneAfterTriageRef.current === "return_to_list" || nextLiveId === null) {
+            setReading(false);
+            requestAnimationFrame(() => listRef.current?.focus());
+          }
+        }
       }
 
       const entry: UndoEntry = { localId, opId: null, threadId: liveThread.id, accountId: liveThread.account_id, kind, previousThread: liveThread, label: formatOpToastLabel(kind, liveThread), payload };
@@ -1914,14 +1969,14 @@ export function SplitInboxView({
       }
       dispatch({ type: "SELECT_THREAD", threadId: thread.id });
       autoMarkThreadRead(thread);
-      if (narrow) {
+      if (singleStage) {
         setReading(true);
         requestAnimationFrame(() => readerRef.current?.focus());
       }
       onOpenThread?.(thread);
       loadThreadDetails(thread);
     },
-    [onOpenThread, loadThreadDetails, narrow, setReading, autoMarkThreadRead, flushReaderBurst],
+    [onOpenThread, loadThreadDetails, singleStage, setReading, autoMarkThreadRead, flushReaderBurst],
   );
 
   const lastHandledScheduledSeqRef = useRef<number>(0);
@@ -2370,14 +2425,14 @@ export function SplitInboxView({
       }
       dispatch({ type: "SELECT_THREAD", threadId: thread.id });
       autoMarkThreadRead(thread);
-      if (narrow) {
+      if (singleStage) {
         setReading(true);
         requestAnimationFrame(() => readerRef.current?.focus());
       }
       onOpenThread?.(thread);
       loadThreadDetails(thread);
     },
-    [onOpenThread, loadThreadDetails, narrow, setReading, autoMarkThreadRead],
+    [onOpenThread, loadThreadDetails, singleStage, setReading, autoMarkThreadRead],
   );
 
   const handleMoveSelection = useCallback(
@@ -2418,7 +2473,9 @@ export function SplitInboxView({
               ) {
                 manuallyMarkedUnreadRef.current = null;
               }
-              autoMarkThreadRead(nextItem.thread);
+              if (!singleStageRef.current || readingRef.current) {
+                autoMarkThreadRead(nextItem.thread);
+              }
             }
             dispatch({ type: "SELECT_THREAD", threadId: nextItem.thread.id });
           }
@@ -2441,7 +2498,9 @@ export function SplitInboxView({
           ) {
             manuallyMarkedUnreadRef.current = null;
           }
-          autoMarkThreadRead(nextThread);
+          if (!singleStageRef.current || readingRef.current) {
+            autoMarkThreadRead(nextThread);
+          }
         }
       }
       dispatch({
@@ -2586,6 +2645,9 @@ export function SplitInboxView({
     (categoryId: string) => {
       flushReaderBurst(true);
       manuallyMarkedUnreadRef.current = null;
+      if (isTwoPaneRef.current && readingRef.current) {
+        setReading(false);
+      }
       if (isSpamCategory({ id: categoryId, slug: categoryId })) {
         dispatch({
           type: "SET_ACCOUNT_FOLDER",
@@ -2701,6 +2763,9 @@ export function SplitInboxView({
       const nextScoped = resolveScopedAccountIds(targetId, spaces, accounts);
       flushReaderBurst(true);
       manuallyMarkedUnreadRef.current = null;
+      if (isTwoPaneRef.current && readingRef.current) {
+        setReading(false);
+      }
       if (controlledActiveSpaceId === undefined) {
         setInternalSpaceId(targetId);
       }
@@ -2740,6 +2805,9 @@ export function SplitInboxView({
     (accountId: string) => {
       flushReaderBurst(true);
       manuallyMarkedUnreadRef.current = null;
+      if (isTwoPaneRef.current && readingRef.current) {
+        setReading(false);
+      }
       if (
         accountId !== ALL_ACCOUNT_ID &&
         scopedAccountIds !== null &&
@@ -2794,6 +2862,9 @@ export function SplitInboxView({
     (folder: AccountFolder) => {
       flushReaderBurst(true);
       manuallyMarkedUnreadRef.current = null;
+      if (isTwoPaneRef.current && readingRef.current) {
+        setReading(false);
+      }
       dispatch({
         type: "SET_ACCOUNT_FOLDER",
         accountId: state.accountId,
@@ -3265,7 +3336,7 @@ export function SplitInboxView({
         handleClearSelection();
         return;
       }
-      if (narrow && reading && !state.paletteOpen) {
+      if (singleStage && reading && !state.paletteOpen) {
         setReading(false);
         requestAnimationFrame(() => listRef.current?.focus());
       }
@@ -3346,6 +3417,10 @@ export function SplitInboxView({
       onToggleShortcutsHud: () => setShortcutsHudOpen((open) => !open),
       onSyncNow: handleSyncNow,
       onResetZoom,
+      paneLayout,
+      onChangePaneLayout,
+      twoPaneEmailZoom: effectiveTwoPaneEmailZoom,
+      onChangeTwoPaneEmailZoom,
     });
     const windows: CommandPaletteActionExtra[] = [];
     if (onSwitchToCalendar) {
@@ -3901,7 +3976,9 @@ export function SplitInboxView({
       className={`app-shell${activeSpace ? ` has-active-space space-preset-${activeSpace.color_preset}` : ""}`}
       data-theme={resolvedTheme}
       data-active-space={activeSpace ? activeSpace.id : undefined}
-      data-sidebar={sidebar} data-list-hidden={layout.listHidden || undefined} data-narrow={narrow || undefined} data-reading={reading || undefined}
+      data-layout-mode={isTwoPane ? "two-pane" : "three-pane"}
+      data-single-stage={singleStage || undefined}
+      data-sidebar={sidebar} data-list-hidden={(!isTwoPane && layout.listHidden) || undefined} data-narrow={narrow || undefined} data-reading={reading || undefined}
       data-windows-chrome={hasWindowsChrome ? "true" : undefined}
       data-calendar-peek={calendarPeekOpen && Boolean(onSwitchToCalendar) ? "true" : undefined}
       style={{ "--sidebar-width": `${layout.sidebarWidth}px`, "--list-width": `${layout.listWidth}px` } as React.CSSProperties}
@@ -4552,7 +4629,7 @@ export function SplitInboxView({
           />
         ) : (
         <>
-        <section id="inbox-list" ref={listRef} tabIndex={-1} className="list-pane" aria-label="Split Inbox" hidden={narrow && (reading || layout.listHidden)} inert={layout.listHidden}>
+        <section id="inbox-list" ref={listRef} tabIndex={-1} className="list-pane" aria-label="Split Inbox" hidden={singleStage && (reading || (!isTwoPane && layout.listHidden))} inert={!isTwoPane && layout.listHidden}>
           <div
             className="list-topbar"
             data-tauri-drag-region
@@ -4639,7 +4716,7 @@ export function SplitInboxView({
               >
                 <Icon name="search" />
               </button>
-              {!narrow && <button type="button" className="pane-control pane-control-icon" aria-label="Hide thread list" title="Hide thread list" onKeyDown={handlePaneButtonKeyDown} onClick={() => { setLayout((prev) => ({ ...prev, listHidden: true })); requestAnimationFrame(() => readerRef.current?.focus()); }}><Icon name="paneList" /></button>}
+              {!singleStage && <button type="button" className="pane-control pane-control-icon" aria-label="Hide thread list" title="Hide thread list" onKeyDown={handlePaneButtonKeyDown} onClick={() => { setLayout((prev) => ({ ...prev, listHidden: true })); requestAnimationFrame(() => readerRef.current?.focus()); }}><Icon name="paneList" /></button>}
               <button
                 type="button"
                 className="pane-control pane-control-icon sync-btn"
@@ -4946,7 +5023,7 @@ export function SplitInboxView({
               </span>
             </div>
           )}
-          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} activeSpace={activeSpace} spaceAccountIds={spaceAccountIdsList} threads={threads} fetched={fetchedThreadsById} search={searchThreads} onRerankSearch={enableTauriEvents && activeClassifierKind === "gemini_decision" ? (q, scope) => hearthApi.rerankSearch({ query: q, account_id: scope.accountId, space_id: scope.spaceId, folder: scope.folder }) : undefined} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
+          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} activeSpace={activeSpace} spaceAccountIds={spaceAccountIdsList} threads={threads} fetched={fetchedThreadsById} search={searchThreads} onRerankSearch={enableTauriEvents && activeClassifierKind === "gemini_decision" ? (q, scope) => hearthApi.rerankSearch({ query: q, account_id: scope.accountId, space_id: scope.spaceId, folder: scope.folder }) : undefined} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (singleStage) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
           {state.folder === "inbox" &&
             !isLoadingList &&
             (urgentThreadCount > 0 || enabledSmartRules.length > 0 || urgentOnlyFilter || activeSmartRuleId) && (
@@ -5202,17 +5279,20 @@ export function SplitInboxView({
           ) : null}
         </section>
 
-        {!narrow && !layout.listHidden && <PaneDivider label="Resize thread list" controls="inbox-list" value={Math.min(layout.listWidth, listMax)} min={260} max={listMax} reset={Math.min(410, listMax)} onChange={(listWidth) => setLayout((prev) => ({ ...prev, listWidth }))} />}
+        {!singleStage && !layout.listHidden && <PaneDivider label="Resize thread list" controls="inbox-list" value={Math.min(layout.listWidth, listMax)} min={260} max={listMax} reset={Math.min(410, listMax)} onChange={(listWidth) => setLayout((prev) => ({ ...prev, listWidth }))} />}
         <div
           ref={readerRef}
           className="reader-wrapper"
           tabIndex={-1}
-          hidden={narrow && !reading && !layout.listHidden}
+          hidden={singleStage && !reading && (isTwoPane || !layout.listHidden)}
           onPointerDown={() => {
             if (readerBurstSettling) flushReaderBurst(true);
           }}
         >
         <ThreadView
+          emailZoomPercent={isTwoPane ? effectiveTwoPaneEmailZoom : 100}
+          showEmailZoomControls={isTwoPane}
+          onChangeEmailZoom={onChangeTwoPaneEmailZoom}
           topBanner={
             state.folder === "inbox" && !searchOpen && selectedThread && !visibleThreads.includes(selectedThread) ? (
               <div className="classification-move" role="status">
@@ -5242,18 +5322,22 @@ export function SplitInboxView({
             (!readerSettling && Boolean(readerThread && api.getThread && !failedThreadIds[readerThread.id] && selectedFetchedThread?.thread.id !== readerThread.id && !fetchedThreadsById?.[readerThread.id] && !loadedFetchedMap[readerThread.id]))
           }
           leadingToolbar={
-            layout.listHidden || (narrow && reading) ? (
+            (!isTwoPane && layout.listHidden) || (singleStage && reading) ? (
               <button
                 type="button"
                 className="pane-control"
+                data-testid="reader-back-to-list-btn"
+                title={singleStage ? `Back to ${listTitle} (Esc)` : "Show thread list"}
                 onKeyDown={handlePaneButtonKeyDown}
                 onClick={() => {
-                  setLayout((prev) => ({ ...prev, listHidden: false }));
+                  if (!isTwoPane) {
+                    setLayout((prev) => ({ ...prev, listHidden: false }));
+                  }
                   setReading(false);
                   requestAnimationFrame(() => listRef.current?.focus());
                 }}
               >
-                {narrow ? "← Inbox" : "Show thread list"}
+                {singleStage ? `← ${listTitle}` : "Show thread list"}
               </button>
             ) : undefined
           }

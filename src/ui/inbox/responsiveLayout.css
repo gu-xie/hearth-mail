@@ -90,8 +90,32 @@
 .reader-wrapper { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .reader-wrapper:focus, .reader-wrapper:focus-visible { outline: none; box-shadow: none; }
 .reader-wrapper .reader-pane { height: auto; }
-.app-shell[data-narrow][data-reading] .reader-wrapper .reader-pane {
+.app-shell[data-single-stage] .list-pane {
+  width: 100%;
+  flex: 1;
+  border-right: 0;
+  container-type: inline-size;
+}
+.app-shell[data-single-stage][data-reading] .reader-wrapper .reader-pane {
   animation: readerSlideOpen var(--dur-enter) var(--ease-out) both;
+}
+.app-shell[data-layout-mode="three-pane"] .reader-scroll {
+  padding-left: var(--space-5);
+  padding-right: var(--space-5);
+}
+.app-shell[data-layout-mode="two-pane"] .reader-scroll {
+  padding-left: var(--space-8);
+  padding-right: var(--space-8);
+}
+.app-shell[data-layout-mode="two-pane"] .thread-row {
+  padding-left: var(--space-5);
+  padding-right: var(--space-5);
+}
+@container (min-width: 720px) {
+  .app-shell[data-layout-mode="two-pane"] .thread-row .row-line-2,
+  .app-shell[data-layout-mode="two-pane"] .thread-row .row-line-3 {
+    max-width: 92ch;
+  }
 }
 @keyframes readerSlideOpen {
   from {
@@ -109,7 +133,7 @@
 .app-shell[data-sidebar="rail"] .drafts-pane-head,
 .app-shell[data-sidebar="rail"] .cal-topbar { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
 .app-shell[data-sidebar="rail"][data-list-hidden] .reader-toolbar,
-.app-shell[data-sidebar="rail"][data-narrow][data-reading] .reader-toolbar { padding-left: max(var(--space-4), calc(var(--titlebar-inset) - var(--rail-width))); }
+.app-shell[data-sidebar="rail"][data-single-stage][data-reading] .reader-toolbar { padding-left: max(var(--space-4), calc(var(--titlebar-inset) - var(--rail-width))); }
 @media (max-width: 760px) {
   .list-pane { width: 100%; flex: 1; border-right: 0; }
   .drafts-list-pane { width: 100%; min-width: 0; flex: 1 1 50%; }
@@ -124,7 +148,7 @@
   .ai-draft-controls, .ai-draft-footer, .ai-draft-banner { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .app-shell[data-narrow][data-reading] .reader-wrapper .reader-pane { animation: none; }
+  .app-shell[data-single-stage][data-reading] .reader-wrapper .reader-pane { animation: none; }
 }
 
 /* Reader panes can be much narrower than the window after resizing or zooming. */

@@ -405,6 +405,14 @@ fn resolve_menu_event(menu_id: &str) -> Option<MenuEventDispatch> {
             event: "hearth://pane",
             action: "list",
         }),
+        "view_layout_three_pane" => Some(MenuEventDispatch::FocusedWindow {
+            event: "hearth://pane",
+            action: "layout_three_pane",
+        }),
+        "view_layout_two_pane" => Some(MenuEventDispatch::FocusedWindow {
+            event: "hearth://pane",
+            action: "layout_two_pane",
+        }),
         _ => None,
     }
 }
@@ -578,10 +586,17 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     }
     let sidebar = sidebar_builder.build(app)?;
     let list = MenuItemBuilder::with_id("view_list", "Toggle Thread List").build(app)?;
+    let layout_three_pane =
+        MenuItemBuilder::with_id("view_layout_three_pane", "3-Panel Split Layout").build(app)?;
+    let layout_two_pane =
+        MenuItemBuilder::with_id("view_layout_two_pane", "2-Panel Focus Layout").build(app)?;
 
     let view_builder = SubmenuBuilder::new(app, "View")
         .item(&sidebar)
         .item(&list)
+        .separator()
+        .item(&layout_three_pane)
+        .item(&layout_two_pane)
         .separator()
         .item(&zoom_in)
         .item(&zoom_out)
@@ -1502,6 +1517,20 @@ mod tests {
             Some(MenuEventDispatch::FocusedWindow {
                 event: "hearth://pane",
                 action: "list",
+            })
+        );
+        assert_eq!(
+            resolve_menu_event("view_layout_three_pane"),
+            Some(MenuEventDispatch::FocusedWindow {
+                event: "hearth://pane",
+                action: "layout_three_pane",
+            })
+        );
+        assert_eq!(
+            resolve_menu_event("view_layout_two_pane"),
+            Some(MenuEventDispatch::FocusedWindow {
+                event: "hearth://pane",
+                action: "layout_two_pane",
             })
         );
         assert_eq!(resolve_menu_event("unknown_item"), None);

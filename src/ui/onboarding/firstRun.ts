@@ -4,8 +4,10 @@ import {
   type AppConfig,
   type ClassifierProfile,
   type DraftProfile,
+  type PaneLayoutMode,
   type PrivacyBadge,
   type SyncErrorKind,
+  type TwoPaneAfterTriage,
 } from "../../contracts";
 import { classifySyncError } from "../inbox/syncErrorUtils";
 import {
@@ -16,7 +18,11 @@ import {
   safeClassifyEndpointPrivacy,
 } from "../privacy/privacyBadge";
 import {
+  clampTwoPaneEmailZoom,
   defaultKeychainItemForProfile,
+  resolvePaneLayout,
+  resolveTwoPaneAfterTriage,
+  resolveTwoPaneEmailZoom,
   stripSecretsFromConfig,
 } from "../settings/configUtils";
 import { isTauriRuntime } from "./gmailSetup";
@@ -822,6 +828,49 @@ export async function runPreflight(
 
   await Promise.all([checkMail(), checkClassifier(), checkDrafting()]);
   return checks;
+}
+
+export interface LayoutChoiceInput {
+  paneLayout: PaneLayoutMode;
+  twoPaneEmailZoom: number;
+  twoPaneAfterTriage?: TwoPaneAfterTriage;
+}
+
+/**
+ * Applies the Step 4 Layout choice cleanly to `[layout]` while preserving all other config.
+ */
+export function applyLayoutChoice(
+  config: AppConfig,
+  input: LayoutChoiceInput,
+): AppConfig {
+  return stripSecretsFromConfig({
+    ...config,
+    layout: {
+      ...config.layout,
+      pane_layout: input.paneLayout,
+      two_pane_email_zoom: clampTwoPaneEmailZoom(input.twoPaneEmailZoom),
+      two_pane_after_triage:
+        input.twoPaneAfterTriage ?? resolveTwoPaneAfterTriage(config),
+    },
+  });
+}
+
+export function describeConfiguredLayout(config: AppConfig): {
+  title: string;
+  detail: string;
+} {
+  const mode = resolvePaneLayout(config);
+  const zoom = resolveTwoPaneEmailZoom(config);
+  if (mode === "two_pane") {
+    return {
+      title: "2-Panel Focus",
+      detail: `Full-width inbox & reader · ${zoom}% email zoom`,
+    };
+  }
+  return {
+    title: "3-Panel Split",
+    detail: "Sidebar, thread list & condensed reader side by side",
+  };
 }
 
 /** Ready to open the inbox once the account is connected and Gmail answered the probe. */

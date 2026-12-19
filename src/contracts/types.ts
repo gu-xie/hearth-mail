@@ -758,6 +758,9 @@ export interface AppearanceConfig {
   custom_accent_hue?: number | null;
 }
 
+export type PaneLayoutMode = "three_pane" | "two_pane";
+export type TwoPaneAfterTriage = "next_thread" | "return_to_list";
+
 export interface LayoutConfig {
   split_inbox: boolean;
   shortcut_map: string;
@@ -768,6 +771,9 @@ export interface LayoutConfig {
   dark_email_dim_images?: boolean;
   dark_email_sender_prefs?: Record<string, DarkEmailSenderPref>;
   appearance?: AppearanceConfig;
+  pane_layout?: PaneLayoutMode;
+  two_pane_email_zoom?: number;
+  two_pane_after_triage?: TwoPaneAfterTriage;
 }
 
 export interface PrivacyConfig {

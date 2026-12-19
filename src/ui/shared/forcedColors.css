@@ -2129,4 +2129,30 @@
     box-shadow: none !important;
     forced-color-adjust: none;
   }
+
+  :root .reader-zoom-pill {
+    background: ButtonFace !important;
+    border: 1px solid ButtonBorder !important;
+    box-shadow: none !important;
+  }
+
+  :root .reader-zoom-btn,
+  :root .reader-zoom-value {
+    color: ButtonText !important;
+    border-color: ButtonBorder !important;
+  }
+
+  :root .reader-zoom-btn:hover:not(:disabled),
+  :root .reader-zoom-value:hover:not(:disabled) {
+    background: Highlight !important;
+    color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-pane-layout-choice.selected,
+  :root .hearth-pane-layout-choice:has(:checked) {
+    border-color: Highlight !important;
+    outline: 2px solid Highlight;
+    box-shadow: none !important;
+  }
 }

@@ -399,6 +399,26 @@ export function getSettingsSearchItems(
       keywords: "dark mode html email body dim images show original sender",
     },
     {
+      id: "layout-pane-mode",
+      title: "Workspace panels (3-Panel Split / 2-Panel Focus)",
+      description:
+        "Choose side-by-side 3-Panel Split view or 2-Panel Focus with full-width inbox list and zoomed email reader.",
+      tab: "layout",
+      sectionLabel: "Appearance & Shortcuts",
+      keywords:
+        "2 panel 3 panel two pane three pane split view focus layout reader width",
+    },
+    {
+      id: "layout-two-pane-zoom",
+      title: "Email reading zoom (2-Panel)",
+      description:
+        "Adjust default email zoom (100%–150%) and post-archive navigation for 2-Panel Focus layout.",
+      tab: "layout",
+      sectionLabel: "Appearance & Shortcuts",
+      keywords:
+        "email zoom scale larger text 2 panel reader focus archive next thread return to list",
+    },
+    {
       id: "layout-density",
       title: "List density",
       description: "Choose Compact, Comfortable, or Spacious thread row spacing.",

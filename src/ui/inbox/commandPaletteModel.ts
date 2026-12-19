@@ -1,4 +1,11 @@
-import type { Account, Category, Space, Thread } from "../../contracts";
+import type { Account, Category, PaneLayoutMode, Space, Thread } from "../../contracts";
+import {
+  DEFAULT_TWO_PANE_EMAIL_ZOOM,
+  MAX_TWO_PANE_EMAIL_ZOOM,
+  MIN_TWO_PANE_EMAIL_ZOOM,
+  TWO_PANE_EMAIL_ZOOM_STEP,
+  clampTwoPaneEmailZoom,
+} from "../settings/configUtils";
 import type { SettingsTabId } from "../settings/SettingsPanel";
 import {
   formatAccountShortcut,
@@ -141,6 +148,10 @@ export interface BuildPaletteItemsOptions {
   onToggleShortcutsHud?: () => void;
   onSyncNow?: () => void;
   onResetZoom?: () => void;
+  paneLayout?: PaneLayoutMode;
+  onChangePaneLayout?: (mode: PaneLayoutMode) => void;
+  twoPaneEmailZoom?: number;
+  onChangeTwoPaneEmailZoom?: (zoom: number) => void;
 }
 
 export function buildCommandPaletteItems(
@@ -563,6 +574,75 @@ export function buildCommandPaletteItems(
       keywords: "refresh sync fetch mail f5",
       run: () => opts.onSyncNow?.(),
     },
+    ...(opts.onChangePaneLayout
+      ? [
+          {
+            id: "layout-toggle-pane-mode",
+            label:
+              opts.paneLayout === "two_pane"
+                ? "Switch to 3-Panel Split Layout"
+                : "Switch to 2-Panel Focus Layout",
+            group: "App" as const,
+            hint: opts.paneLayout === "two_pane" ? "3-Panel" : "2-Panel",
+            keywords:
+              "layout panes panels 2 panel 3 panel split view focus wide reader",
+            run: () =>
+              opts.onChangePaneLayout?.(
+                opts.paneLayout === "two_pane" ? "three_pane" : "two_pane",
+              ),
+          },
+        ]
+      : []),
+    ...(opts.paneLayout === "two_pane" && opts.onChangeTwoPaneEmailZoom
+      ? [
+          {
+            id: "email-zoom-in",
+            label: "Zoom In Email (2-Panel Reader)",
+            group: "App" as const,
+            hint: `${clampTwoPaneEmailZoom((opts.twoPaneEmailZoom ?? DEFAULT_TWO_PANE_EMAIL_ZOOM) + TWO_PANE_EMAIL_ZOOM_STEP)}%`,
+            keywords: "email zoom larger text scale 2 panel reader focus",
+            disabled:
+              (opts.twoPaneEmailZoom ?? DEFAULT_TWO_PANE_EMAIL_ZOOM) >=
+              MAX_TWO_PANE_EMAIL_ZOOM,
+            run: () =>
+              opts.onChangeTwoPaneEmailZoom?.(
+                clampTwoPaneEmailZoom(
+                  (opts.twoPaneEmailZoom ?? DEFAULT_TWO_PANE_EMAIL_ZOOM) +
+                    TWO_PANE_EMAIL_ZOOM_STEP,
+                ),
+              ),
+          },
+          {
+            id: "email-zoom-out",
+            label: "Zoom Out Email (2-Panel Reader)",
+            group: "App" as const,
+            hint: `${clampTwoPaneEmailZoom((opts.twoPaneEmailZoom ?? DEFAULT_TWO_PANE_EMAIL_ZOOM) - TWO_PANE_EMAIL_ZOOM_STEP)}%`,
+            keywords: "email zoom smaller text scale 2 panel reader focus",
+            disabled:
+              (opts.twoPaneEmailZoom ?? DEFAULT_TWO_PANE_EMAIL_ZOOM) <=
+              MIN_TWO_PANE_EMAIL_ZOOM,
+            run: () =>
+              opts.onChangeTwoPaneEmailZoom?.(
+                clampTwoPaneEmailZoom(
+                  (opts.twoPaneEmailZoom ?? DEFAULT_TWO_PANE_EMAIL_ZOOM) -
+                    TWO_PANE_EMAIL_ZOOM_STEP,
+                ),
+              ),
+          },
+          {
+            id: "email-zoom-reset",
+            label: `Reset Email Zoom (${DEFAULT_TWO_PANE_EMAIL_ZOOM}%)`,
+            group: "App" as const,
+            hint: `${DEFAULT_TWO_PANE_EMAIL_ZOOM}%`,
+            keywords: "email zoom reset default 2 panel reader",
+            disabled:
+              (opts.twoPaneEmailZoom ?? DEFAULT_TWO_PANE_EMAIL_ZOOM) ===
+              DEFAULT_TWO_PANE_EMAIL_ZOOM,
+            run: () =>
+              opts.onChangeTwoPaneEmailZoom?.(DEFAULT_TWO_PANE_EMAIL_ZOOM),
+          },
+        ]
+      : []),
     ...(opts.onResetZoom
       ? [
           {
