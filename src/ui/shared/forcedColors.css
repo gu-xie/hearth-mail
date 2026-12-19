@@ -934,6 +934,7 @@
   }
 
   :root .hearth-update-pill-dot,
+  :root .sidebar-update-dot,
   :root .hearth-demo-banner-dot,
   :root .hearth-contacts-reconnect-dot,
   :root .acct-auth-dot {
@@ -1004,6 +1005,7 @@
   /* Progress bars, distribution bars, step connectors, spinners & theme swatches */
   :root .toast-countdown,
   :root .hearth-update-pill-progress::after,
+  :root .sidebar-update-progress::after,
   :root .hearth-step-connector.active::after {
     background: Highlight !important;
     forced-color-adjust: none;
@@ -2081,6 +2083,50 @@
     background: Highlight !important;
     color: HighlightText !important;
     border-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  /* Bottom-left update reminder button in High Contrast mode */
+  :root .sidebar-update-wrap {
+    background-color: Canvas !important;
+  }
+
+  :root .sidebar-update-btn,
+  :root[data-atmosphere-surface="photo"] .sidebar-update-btn {
+    background: ButtonFace !important;
+    color: ButtonText !important;
+    border: 2px solid Highlight !important;
+    box-shadow: none !important;
+    animation: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .sidebar-update-btn::after,
+  :root .hearth-update-pill-dot::after {
+    display: none !important;
+  }
+
+  :root .sidebar-update-btn:hover:not(:disabled),
+  :root[data-atmosphere-surface="photo"] .sidebar-update-btn:hover:not(:disabled) {
+    background: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    transform: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .sidebar-update-btn:hover:not(:disabled) :is(.sidebar-update-title, .sidebar-update-icon, .sidebar-update-version, svg, .hearth-icon) {
+    color: HighlightText !important;
+    border-color: HighlightText !important;
+    background: Highlight !important;
+  }
+
+  :root .sidebar-update-icon,
+  :root .sidebar-update-version {
+    background: Canvas !important;
+    color: CanvasText !important;
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
     forced-color-adjust: none;
   }
 }

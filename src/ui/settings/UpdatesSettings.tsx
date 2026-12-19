@@ -89,8 +89,8 @@ export function UpdatesSettings({
               Check for updates automatically
             </div>
             <div className="hearth-toggle-desc">
-              Checks shortly after launch and once a day. Updates are only
-              installed when you click “Download &amp; Restart”.
+              Checks shortly after launch and every hour while open. Updates are
+              only installed when you click “Download &amp; Restart”.
             </div>
           </div>
           <button

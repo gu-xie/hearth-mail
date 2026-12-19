@@ -80,8 +80,10 @@ pub const UPDATER_PROVIDER_ID: &str = "hearth-updater";
 
 /// Delay before the first automatic check after launch, so startup stays quiet and fast.
 pub const AUTO_CHECK_INITIAL_DELAY: Duration = Duration::from_secs(15);
-/// Interval between automatic checks while the app stays open.
-pub const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Interval between automatic checks while the app stays open (hourly).
+pub const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// Wall-clock polling tick for the background checker so waking from sleep catches up promptly.
+pub const AUTO_CHECK_POLL_TICK: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -145,6 +147,24 @@ pub fn update_checks_allowed(config: &AppConfig) -> bool {
 /// Background checks additionally require `updates.auto_check`.
 pub fn auto_check_allowed(config: &AppConfig) -> bool {
     update_checks_allowed(config) && config.updates.auto_check
+}
+
+/// Returns `true` when enough wall-clock time (`>= interval`) has elapsed since `last_checked_at`
+/// (or when no check has run yet). Using wall-clock time ensures a machine waking from sleep
+/// catches up on overdue checks instead of waiting for monotonic sleep timers to finish.
+pub fn auto_check_is_due(
+    last_checked_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    interval: Duration,
+) -> bool {
+    let Some(last) = last_checked_at else {
+        return true;
+    };
+    let Ok(interval_chrono) = chrono::Duration::from_std(interval) else {
+        return true;
+    };
+    let elapsed = now.signed_duration_since(last);
+    elapsed >= interval_chrono || elapsed <= -interval_chrono
 }
 
 /// Builds the `network_log` row for one updater request to `url`.
@@ -1008,21 +1028,38 @@ pub async fn check_and_emit(
     Ok(result)
 }
 
-/// Spawns the background checker: one check shortly after launch, then once a day, each only
-/// when `updates.auto_check` is on and local-only mode is off.
+/// Spawns the background checker: one check shortly after launch, then hourly while the app
+/// stays open (catching up promptly after system sleep/wake), each only when
+/// `updates.auto_check` is on and local-only mode is off.
 pub fn spawn_auto_checker(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(AUTO_CHECK_INITIAL_DELAY).await;
+        let mut last_attempt_at: Option<DateTime<Utc>> = None;
         loop {
             let state = app.state::<AppState>();
             let allowed = state.read_config().map(|c| auto_check_allowed(&c)).unwrap_or(false);
             if allowed {
                 let updater = app.state::<UpdaterState>();
-                if let Err(err) = check_and_emit(&app, &state, &updater).await {
-                    tracing::warn!("automatic update check failed: {err}");
+                let last_recorded = updater
+                    .last
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|r| r.checked_at));
+                let last_checked_at = match (last_attempt_at, last_recorded) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                let now = Utc::now();
+                if auto_check_is_due(last_checked_at, now, AUTO_CHECK_INTERVAL) {
+                    last_attempt_at = Some(now);
+                    if let Err(err) = check_and_emit(&app, &state, &updater).await {
+                        tracing::warn!("automatic update check failed: {err}");
+                    }
                 }
             }
-            tokio::time::sleep(AUTO_CHECK_INTERVAL).await;
+            tokio::time::sleep(AUTO_CHECK_POLL_TICK).await;
         }
     });
 }
@@ -1638,6 +1675,48 @@ mod tests {
         cfg.privacy.local_only_mode = true;
         assert!(!update_checks_allowed(&cfg));
         assert!(!auto_check_allowed(&cfg));
+    }
+
+    #[test]
+    fn periodic_auto_check_runs_hourly_and_catches_up_after_sleep() {
+        assert_eq!(AUTO_CHECK_INTERVAL, Duration::from_secs(60 * 60));
+        assert!(AUTO_CHECK_POLL_TICK < AUTO_CHECK_INTERVAL);
+
+        let t0 = DateTime::parse_from_rfc3339("2026-12-18T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        // Never checked yet -> due immediately.
+        assert!(auto_check_is_due(None, t0, AUTO_CHECK_INTERVAL));
+        // 30 minutes later -> not due yet.
+        assert!(!auto_check_is_due(
+            Some(t0),
+            t0 + chrono::Duration::minutes(30),
+            AUTO_CHECK_INTERVAL
+        ));
+        // 59m59s later -> not due yet.
+        assert!(!auto_check_is_due(
+            Some(t0),
+            t0 + chrono::Duration::seconds(3599),
+            AUTO_CHECK_INTERVAL
+        ));
+        // Exactly 1 hour later -> due.
+        assert!(auto_check_is_due(
+            Some(t0),
+            t0 + chrono::Duration::hours(1),
+            AUTO_CHECK_INTERVAL
+        ));
+        // After a 6-hour laptop sleep -> overdue and immediately due.
+        assert!(auto_check_is_due(
+            Some(t0),
+            t0 + chrono::Duration::hours(6),
+            AUTO_CHECK_INTERVAL
+        ));
+        // Minor NTP backward adjustment (2 minutes) -> does not spam checks.
+        assert!(!auto_check_is_due(
+            Some(t0),
+            t0 - chrono::Duration::minutes(2),
+            AUTO_CHECK_INTERVAL
+        ));
     }
 
     #[tokio::test]

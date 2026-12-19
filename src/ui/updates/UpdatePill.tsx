@@ -8,6 +8,8 @@ export interface UpdatePillProps {
   error?: string | null;
   /** Opens the "Update to vX.Y.Z" release notes sheet. */
   onOpenNotes?: () => void;
+  /** Dismisses the floating alert for this version while keeping the bottom-left reminder button. */
+  onIgnore?: () => void;
   /** Runs only on the user's click: download, verify, install, then relaunch. */
   onInstall: () => void;
 }
@@ -17,6 +19,7 @@ export function UpdatePill({
   installing = false,
   error,
   onOpenNotes,
+  onIgnore,
   onInstall,
 }: UpdatePillProps) {
   const pillClass = [
@@ -48,6 +51,16 @@ export function UpdatePill({
       >
         What&apos;s new
       </button>
+      {onIgnore && !installing && (
+        <button
+          type="button"
+          className="hearth-update-pill-dismiss"
+          data-testid="update-pill-ignore"
+          onClick={onIgnore}
+        >
+          Ignore
+        </button>
+      )}
       <button
         type="button"
         className="hearth-update-pill-action"

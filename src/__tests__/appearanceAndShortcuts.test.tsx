@@ -190,7 +190,7 @@ it("supports browser demo QA query hooks for PopoutHost and UpdatePill without T
     expect(host.querySelector('.popout-host[data-popout-kind="compose"]')).not.toBeNull();
     expect(host.querySelector(".compose-modal")).not.toBeNull();
 
-    // ?demoUpdate=available renders UpdatePill in browser demo mode
+    // ?demoUpdate=available renders UpdatePill + bottom-left reminder, and Ignore dismisses only the pill
     await act(async () => root.unmount());
     window.history.replaceState({}, "", "/?demoUpdate=available");
     root = createRoot(host);
@@ -198,6 +198,39 @@ it("supports browser demo QA query hooks for PopoutHost and UpdatePill without T
     const pill = host.querySelector(".hearth-update-pill");
     expect(pill).not.toBeNull();
     expect(pill?.textContent).toContain("Update available");
+    const reminderBtn = host.querySelector<HTMLButtonElement>('[data-testid="sidebar-update-button"]');
+    expect(reminderBtn).not.toBeNull();
+    expect(reminderBtn?.textContent).toContain("Update ready");
+    const reminderWrap = reminderBtn!.closest(".sidebar-update-wrap");
+    const modeSwitch = host.querySelector(".sidebar-mode-switch-wrap");
+    const sidebarFooter = host.querySelector(".sidebar-footer");
+    expect(reminderWrap?.nextElementSibling).toBe(modeSwitch);
+    expect(modeSwitch?.nextElementSibling).toBe(sidebarFooter);
+
+    // Clicking Ignore dismisses the floating alert and nudges the bottom-left reminder button
+    const ignoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="update-pill-ignore"]');
+    expect(ignoreBtn).not.toBeNull();
+    await act(async () => {
+      ignoreBtn!.click();
+    });
+    expect(host.querySelector(".hearth-update-pill")).toBeNull();
+    const nudgedBtn = host.querySelector<HTMLButtonElement>('[data-testid="sidebar-update-button"]');
+    expect(nudgedBtn).not.toBeNull();
+    expect(nudgedBtn?.getAttribute("data-nudged")).toBe("true");
+
+    // Clicking the bottom-left reminder button opens the UpdateSheet
+    await act(async () => {
+      nudgedBtn!.click();
+    });
+    expect(host.querySelector(".hearth-update-sheet")).not.toBeNull();
+
+    // ?demoUpdate=ignored starts with only the bottom-left reminder button
+    await act(async () => root.unmount());
+    window.history.replaceState({}, "", "/?demoUpdate=ignored");
+    root = createRoot(host);
+    await act(async () => root.render(<App />));
+    expect(host.querySelector(".hearth-update-pill")).toBeNull();
+    expect(host.querySelector('[data-testid="sidebar-update-button"]')).not.toBeNull();
 
     // ?demoUpdate=installing renders installing state
     await act(async () => root.unmount());
@@ -205,6 +238,7 @@ it("supports browser demo QA query hooks for PopoutHost and UpdatePill without T
     root = createRoot(host);
     await act(async () => root.render(<App />));
     expect(host.querySelector(".hearth-update-pill.is-installing")).not.toBeNull();
+    expect(host.querySelector(".sidebar-update-btn.is-installing")).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     host.remove();

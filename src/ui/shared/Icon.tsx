@@ -336,6 +336,13 @@ const shapes = {
       <path d="M4 19h16" />
     </>
   ),
+  arrowUpCircle: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 16V8" />
+      <path d="m8.5 11.5 3.5-3.5 3.5 3.5" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof shapes;

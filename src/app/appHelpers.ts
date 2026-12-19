@@ -10,7 +10,7 @@ import { DEFAULT_APP_CONFIG } from "../ui/settings";
 export const SETTINGS_SHORTCUT_DEDUPE_MS = 500;
 
 export type AppView = "inbox" | "calendar" | "settings" | "onboarding";
-export type DemoUpdateState = "available" | "installing" | "ready" | "error";
+export type DemoUpdateState = "available" | "installing" | "ready" | "error" | "ignored";
 
 export type ReplyTarget = {
   thread: Thread;
@@ -132,11 +132,17 @@ export function initialView(tauri: boolean): AppView {
     : "inbox";
 }
 
-/** Browser preview only: `?demoUpdate=available|installing|ready|error` previews UpdatePill states. */
+/** Browser preview only: `?demoUpdate=available|installing|ready|error|ignored` previews update UI states. */
 export function readDemoUpdateParam(tauri: boolean): DemoUpdateState | null {
   if (tauri || typeof window === "undefined") return null;
   const raw = new URLSearchParams(window.location.search).get("demoUpdate");
-  if (raw === "available" || raw === "installing" || raw === "ready" || raw === "error") {
+  if (
+    raw === "available" ||
+    raw === "installing" ||
+    raw === "ready" ||
+    raw === "error" ||
+    raw === "ignored"
+  ) {
     return raw;
   }
   return null;

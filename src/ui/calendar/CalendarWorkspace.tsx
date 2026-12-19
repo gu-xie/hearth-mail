@@ -8,6 +8,7 @@ import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import type {
@@ -113,6 +114,8 @@ export interface CalendarWorkspaceProps {
   onSwitchToMail: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
+  /** Optional persistent bottom-left update reminder rendered in the space above the Mail/Calendar switcher. */
+  updateReminder?: ReactNode;
   onOpenLinkedThread?: (threadId: string) => void;
   onEmailAttendees?: (emails: string[], subject: string) => void;
   onInsertSharedTimesToCompose?: (formattedText: string) => void;
@@ -213,6 +216,7 @@ export function CalendarWorkspace({
   onSwitchToMail,
   onOpenSettings,
   onToggleTheme,
+  updateReminder,
   onOpenLinkedThread,
   onEmailAttendees,
   onInsertSharedTimesToCompose,
@@ -2962,6 +2966,8 @@ export function CalendarWorkspace({
             </>
           )}
         </div>
+
+        {updateReminder}
 
         {/* Mail | Calendar Mode Switcher */}
         <WorkspaceModeSwitch active="calendar" onSelectMail={onSwitchToMail} />
