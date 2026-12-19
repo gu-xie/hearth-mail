@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { UpdateCheckResult } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { formatVersion } from "./updateUtils";
@@ -22,9 +22,19 @@ export function SidebarUpdateButton({
   onClick,
 }: SidebarUpdateButtonProps) {
   const [nudged, setNudged] = useState(false);
+  const prevNudgeSeqRef = useRef(nudgeSeq);
 
   useEffect(() => {
-    if (nudgeSeq <= 0 || installing) return;
+    if (installing) {
+      prevNudgeSeqRef.current = nudgeSeq;
+      setNudged(false);
+      return;
+    }
+    if (nudgeSeq <= prevNudgeSeqRef.current) {
+      prevNudgeSeqRef.current = nudgeSeq;
+      return;
+    }
+    prevNudgeSeqRef.current = nudgeSeq;
     setNudged(true);
     const timer = window.setTimeout(() => setNudged(false), 960);
     return () => window.clearTimeout(timer);

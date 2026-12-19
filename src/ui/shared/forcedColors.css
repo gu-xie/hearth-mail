@@ -2092,7 +2092,7 @@
   }
 
   :root .sidebar-update-btn,
-  :root[data-atmosphere-surface="photo"] .sidebar-update-btn {
+  :root[data-atmosphere] .sidebar-update-btn {
     background: ButtonFace !important;
     color: ButtonText !important;
     border: 2px solid Highlight !important;
@@ -2107,7 +2107,7 @@
   }
 
   :root .sidebar-update-btn:hover:not(:disabled),
-  :root[data-atmosphere-surface="photo"] .sidebar-update-btn:hover:not(:disabled) {
+  :root[data-atmosphere] .sidebar-update-btn:hover:not(:disabled) {
     background: Highlight !important;
     color: HighlightText !important;
     border-color: Highlight !important;

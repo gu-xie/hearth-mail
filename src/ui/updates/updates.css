@@ -607,7 +607,7 @@
 }
 
 /* On-photo Atmosphere dark scenic sidebar legibility */
-:root[data-atmosphere-surface="photo"] .sidebar-update-btn {
+:root[data-atmosphere] .sidebar-update-btn {
   border-color: color-mix(in srgb, var(--atmo-dark-green) 52%, var(--atmo-on-photo-border));
   background: linear-gradient(
     135deg,
@@ -617,30 +617,53 @@
   color: var(--atmo-on-photo-primary);
 }
 
-:root[data-atmosphere-surface="photo"] .sidebar-update-icon {
+:root[data-atmosphere] .sidebar-update-btn:hover {
+  border-color: color-mix(in srgb, var(--atmo-dark-green) 76%, var(--atmo-on-photo-border));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--atmo-dark-green) 28%, var(--atmo-on-photo-surface-hover)) 0%,
+    var(--atmo-on-photo-surface-hover) 100%
+  );
+}
+
+:root[data-atmosphere] .sidebar-update-btn.is-error {
+  border-color: color-mix(in srgb, var(--atmo-dark-red) 56%, var(--atmo-on-photo-border));
+  background: linear-gradient(
+    135deg,
+    var(--atmo-dark-red-soft) 0%,
+    var(--atmo-on-photo-surface) 100%
+  );
+}
+
+:root[data-atmosphere] .sidebar-update-btn.is-error:hover {
+  border-color: var(--atmo-dark-red);
+}
+
+:root[data-atmosphere] .sidebar-update-icon {
   background: var(--atmo-dark-green-soft);
   border-color: color-mix(in srgb, var(--atmo-dark-green) 48%, transparent);
   color: var(--atmo-dark-green);
 }
 
-:root[data-atmosphere-surface="photo"] .sidebar-update-dot {
+:root[data-atmosphere] .sidebar-update-dot {
   background: var(--atmo-dark-green);
 }
 
-:root[data-atmosphere-surface="photo"] .sidebar-update-version {
+:root[data-atmosphere] .sidebar-update-version {
   background: var(--atmo-dark-green-soft);
   border-color: color-mix(in srgb, var(--atmo-dark-green) 48%, transparent);
   color: var(--atmo-dark-green);
+  text-shadow: none;
 }
 
-:root[data-atmosphere-surface="photo"] .sidebar-update-btn.is-error .sidebar-update-icon,
-:root[data-atmosphere-surface="photo"] .sidebar-update-btn.is-error .sidebar-update-version {
+:root[data-atmosphere] .sidebar-update-btn.is-error .sidebar-update-icon,
+:root[data-atmosphere] .sidebar-update-btn.is-error .sidebar-update-version {
   background: var(--atmo-dark-red-soft);
   border-color: color-mix(in srgb, var(--atmo-dark-red) 48%, transparent);
   color: var(--atmo-dark-red);
 }
 
-:root[data-atmosphere-surface="photo"] .sidebar-update-btn.is-error .sidebar-update-dot {
+:root[data-atmosphere] .sidebar-update-btn.is-error .sidebar-update-dot {
   background: var(--atmo-dark-red);
 }
 

@@ -697,6 +697,7 @@ function MainApp() {
     effectiveUpdateStatus,
     effectiveUpdateInstalling,
     effectiveUpdateError,
+    activeUpdateErrorAlert,
     ignoredUpdateVersion,
     updateReminderNudgeSeq,
     handleIgnoreUpdateAlert,
@@ -1910,7 +1911,7 @@ function MainApp() {
         effectiveUpdateStatus,
         config,
         ignoredUpdateVersion,
-        effectiveUpdateError,
+        activeUpdateErrorAlert,
       ),
   );
   const sidebarUpdateReminder =

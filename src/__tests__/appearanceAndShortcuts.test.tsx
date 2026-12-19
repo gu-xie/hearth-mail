@@ -232,6 +232,34 @@ it("supports browser demo QA query hooks for PopoutHost and UpdatePill without T
     expect(host.querySelector(".hearth-update-pill")).toBeNull();
     expect(host.querySelector('[data-testid="sidebar-update-button"]')).not.toBeNull();
 
+    // ?demoUpdate=error allows Ignore to dismiss the floating error pill while keeping SidebarUpdateButton in error state
+    await act(async () => root.unmount());
+    window.history.replaceState({}, "", "/?demoUpdate=error");
+    root = createRoot(host);
+    await act(async () => root.render(<App />));
+    expect(host.querySelector(".hearth-update-pill.is-error")).not.toBeNull();
+    const errorIgnoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="update-pill-ignore"]');
+    expect(errorIgnoreBtn).not.toBeNull();
+    await act(async () => {
+      errorIgnoreBtn!.click();
+    });
+    expect(host.querySelector(".hearth-update-pill")).toBeNull();
+    const errorSidebarBtn = host.querySelector<HTMLButtonElement>('[data-testid="sidebar-update-button"]');
+    expect(errorSidebarBtn?.classList.contains("is-error")).toBe(true);
+    expect(errorSidebarBtn?.getAttribute("data-nudged")).toBe("true");
+
+    // Switching to Calendar after ignoring does not replay the Ignore nudge on a fresh SidebarUpdateButton mount
+    const calendarSwitch = host.querySelector<HTMLButtonElement>('[data-testid="mode-switch-calendar"]');
+    expect(calendarSwitch).not.toBeNull();
+    await act(async () => {
+      calendarSwitch!.click();
+    });
+    const calendarReminderBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="calendar-workspace"] [data-testid="sidebar-update-button"]',
+    );
+    expect(calendarReminderBtn).not.toBeNull();
+    expect(calendarReminderBtn?.getAttribute("data-nudged")).toBeNull();
+
     // ?demoUpdate=installing renders installing state
     await act(async () => root.unmount());
     window.history.replaceState({}, "", "/?demoUpdate=installing");

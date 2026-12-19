@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   hearthApi,
   type OutboxItem,
@@ -65,6 +65,7 @@ export function useAppUpdater({
     return readIgnoredUpdateVersion();
   });
   const [updateReminderNudgeSeq, setUpdateReminderNudgeSeq] = useState(0);
+  const [dismissedErrorAlert, setDismissedErrorAlert] = useState(false);
   const [demoUpdateInstalling, setDemoUpdateInstalling] = useState(
     () => demoUpdateMode === "installing",
   );
@@ -92,9 +93,19 @@ export function useAppUpdater({
     : demoUpdateMode === "error"
       ? "Signature check timed out"
       : updater.installError;
+  const prevEffectiveErrorRef = useRef<string | null>(effectiveUpdateError ?? null);
+  useEffect(() => {
+    const next = effectiveUpdateError ?? null;
+    if (next !== prevEffectiveErrorRef.current) {
+      prevEffectiveErrorRef.current = next;
+      setDismissedErrorAlert(false);
+    }
+  }, [effectiveUpdateError]);
+  const activeUpdateErrorAlert = dismissedErrorAlert ? null : effectiveUpdateError;
   const checkingOutboxForUpdateRef = useRef(false);
 
   const handleInstallUpdate = useCallback(async () => {
+    setDismissedErrorAlert(false);
     if (!tauri && demoUpdateMode) {
       setDemoUpdateInstalling((prev) => !prev);
       return;
@@ -148,6 +159,7 @@ export function useAppUpdater({
     if (!version) return;
     const normalized = normalizeVersion(version);
     setIgnoredUpdateVersion(normalized);
+    setDismissedErrorAlert(true);
     if (tauri) {
       writeIgnoredUpdateVersion(normalized);
     }
@@ -157,6 +169,7 @@ export function useAppUpdater({
   const updaterCheckNow = updater.checkNow;
   const checkForUpdatesNow = useCallback(async () => {
     setIgnoredUpdateVersion(null);
+    setDismissedErrorAlert(false);
     if (tauri) {
       writeIgnoredUpdateVersion(null);
     }
@@ -202,6 +215,7 @@ export function useAppUpdater({
     effectiveUpdateStatus,
     effectiveUpdateInstalling,
     effectiveUpdateError,
+    activeUpdateErrorAlert,
     ignoredUpdateVersion,
     updateReminderNudgeSeq,
     handleIgnoreUpdateAlert,
