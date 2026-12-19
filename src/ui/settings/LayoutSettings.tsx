@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { PaneLayoutPreview } from "../shared/PaneLayoutPreview";
+import { handleRadioGroupKeyDown } from "../shared/radioGroup";
 import {
   enterKeyLabel,
   formatShortcut,
@@ -28,6 +30,7 @@ import {
   SHORTCUT_MAPS,
   THEME_MODES,
   TWO_PANE_EMAIL_ZOOM_PRESETS,
+  nearestEmailZoomPreset,
   TWO_PANE_EMAIL_ZOOM_STEP,
   clampTwoPaneEmailZoom,
   clearDarkEmailSenderPrefs,
@@ -50,8 +53,8 @@ interface DensityOption {
 
 const DENSITY_OPTIONS: readonly DensityOption[] = [
   { id: "compact", title: "Compact", subtitle: "More rows visible" },
-  { id: "comfortable", title: "Comfortable", subtitle: "Balanced 3-line scan" },
-  { id: "spacious", title: "Spacious", subtitle: "Airy reading rhythm" },
+  { id: "comfortable", title: "Comfortable", subtitle: "Balanced spacing" },
+  { id: "spacious", title: "Spacious", subtitle: "More space between rows" },
 ];
 
 interface PaneLayoutOption {
@@ -69,7 +72,7 @@ const PANE_LAYOUT_OPTIONS: readonly PaneLayoutOption[] = [
   {
     id: "two_pane",
     title: "2-Panel Focus",
-    subtitle: "Full-width inbox list, then open emails wide with adjustable zoom.",
+    subtitle: "Scan one line per thread on wide screens. Open mail at your preferred zoom.",
   },
 ];
 
@@ -698,45 +701,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
                   data-testid={`layout-pane-${option.id}`}
                   className={`hearth-pane-layout-choice${selected ? " selected" : ""}`}
                 >
-                  <span
-                    className={`hearth-pane-layout-wireframe is-${option.id}`}
-                    aria-hidden="true"
-                  >
-                    <span className="hearth-wf-sidebar">
-                      <i />
-                      <i />
-                      <i />
-                    </span>
-                    {option.id === "three_pane" ? (
-                      <>
-                        <span className="hearth-wf-list">
-                          <i className="is-active" />
-                          <i />
-                          <i />
-                        </span>
-                        <span className="hearth-wf-reader is-condensed">
-                          <span className="hearth-wf-doc-head" />
-                          <span className="hearth-wf-doc-line" />
-                          <span className="hearth-wf-doc-line is-short" />
-                        </span>
-                      </>
-                    ) : (
-                      <span className="hearth-wf-reader is-focused">
-                        <span className="hearth-wf-zoom-tag tabular">
-                          {twoPaneEmailZoom}%
-                        </span>
-                        <span
-                          className="hearth-wf-doc-head"
-                          style={{
-                            transform: `scale(${Math.min(1.22, twoPaneEmailZoom / 100)})`,
-                            transformOrigin: "left center",
-                          }}
-                        />
-                        <span className="hearth-wf-doc-line" />
-                        <span className="hearth-wf-doc-line is-short" />
-                      </span>
-                    )}
-                  </span>
+                  <PaneLayoutPreview mode={option.id} zoom={twoPaneEmailZoom} />
                   <span className="hearth-density-meta">
                     <span className="hearth-density-title-row">
                       <input
@@ -775,7 +740,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
               </div>
               <p className="hearth-dark-email-help">
                 {paneLayout === "two_pane"
-                  ? "Zooms email text and HTML bodies inside the wide 2-Panel reader while keeping the sidebar crisp."
+                  ? "Enlarge the message without changing the rest of the app."
                   : "Applies when you switch to 2-Panel Focus layout. 3-Panel stays condensed at 100%."}
               </p>
             </div>
@@ -832,6 +797,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
           <div
             role="radiogroup"
             aria-label="2-Panel email reading zoom presets"
+            onKeyDown={handleRadioGroupKeyDown}
             className="hearth-segmented"
             data-testid="layout-email-zoom-presets"
           >
@@ -843,6 +809,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
                   type="button"
                   role="radio"
                   aria-checked={selected}
+                  tabIndex={preset === nearestEmailZoomPreset(twoPaneEmailZoom) ? 0 : -1}
                   data-testid={`layout-email-zoom-${preset}`}
                   className="hearth-segmented-btn tabular"
                   onClick={() =>
@@ -871,6 +838,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
             <div
               role="radiogroup"
               aria-label="After archiving or deleting in 2-Panel"
+              onKeyDown={handleRadioGroupKeyDown}
               className="hearth-segmented"
             >
               {AFTER_TRIAGE_OPTIONS.map((opt) => {
@@ -881,6 +849,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
                     type="button"
                     role="radio"
                     aria-checked={selected}
+                    tabIndex={selected ? 0 : -1}
                     data-testid={`layout-after-triage-${opt.value}`}
                     className="hearth-segmented-btn"
                     onClick={() =>

@@ -402,11 +402,11 @@ export function getSettingsSearchItems(
       id: "layout-pane-mode",
       title: "Workspace panels (3-Panel Split / 2-Panel Focus)",
       description:
-        "Choose side-by-side 3-Panel Split view or 2-Panel Focus with full-width inbox list and zoomed email reader.",
+        "Keep the reader beside the list in 3-Panel Split, or scan one line per thread in a wide 2-Panel Focus inbox.",
       tab: "layout",
       sectionLabel: "Appearance & Shortcuts",
       keywords:
-        "2 panel 3 panel two pane three pane split view focus layout reader width",
+        "2 panel 3 panel two pane three pane split view focus layout reader width single line one row horizontal sender",
     },
     {
       id: "layout-two-pane-zoom",

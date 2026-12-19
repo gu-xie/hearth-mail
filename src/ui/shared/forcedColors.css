@@ -827,6 +827,7 @@
     .kbd,
     .cat-pill,
     .needs-reply-badge,
+    .signal-badge,
     .bundle-count-pill,
     .outbox-count-pill,
     .acct-monogram,
@@ -865,11 +866,21 @@
     border: 1px solid HighlightText !important;
   }
 
-  :root .thread-row.selected .mini-act :is(svg, .hearth-icon),
-  :root .thread-row.multi-selected .mini-act :is(svg, .hearth-icon),
-  :root .thread-row.selected .btn-bundle-toggle :is(span, svg, .hearth-icon),
-  :root .thread-row.multi-selected .btn-bundle-toggle :is(span, svg, .hearth-icon) {
+  /* ButtonFace icons must override the HighlightText inherited by selected rows. */
+  :root .thread-list .thread-row:is(.selected, .multi-selected) :is(.mini-act, .btn-bundle-toggle) :is(span, .hearth-icon) {
     color: ButtonText !important;
+    stroke: ButtonText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .thread-list .thread-row:is(.selected, .multi-selected) :is(.mini-act, .btn-bundle-toggle):focus-visible {
+    outline: 2px solid HighlightText !important;
+    outline-offset: 1px !important;
+  }
+
+  :root .thread-list .thread-row:is(.selected, .multi-selected):focus-visible {
+    outline: 2px solid HighlightText !important;
+    outline-offset: -3px !important;
   }
 
   /* ------------------------------------------------------------------------
@@ -2154,5 +2165,31 @@
     border-color: Highlight !important;
     outline: 2px solid Highlight;
     box-shadow: none !important;
+  }
+
+  :root .hearth-pane-layout-wireframe :is(.hearth-wf-sidebar, .hearth-wf-list, .hearth-wf-reader) {
+    forced-color-adjust: none;
+    background: Canvas !important;
+    border: 1px solid CanvasText !important;
+  }
+
+  :root .hearth-pane-layout-wireframe :is(.hearth-wf-sidebar > i, .hearth-wf-doc-head, .hearth-wf-doc-line) {
+    background: CanvasText !important;
+    opacity: 1;
+  }
+
+  :root .hearth-pane-layout-wireframe.is-three_pane .hearth-wf-list > i {
+    border: 1px solid CanvasText;
+  }
+
+  :root .hearth-pane-layout-wireframe.is-two_pane .hearth-wf-list > i::before,
+  :root .hearth-pane-layout-wireframe.is-two_pane .hearth-wf-list > i::after {
+    border-color: CanvasText;
+    opacity: 1;
+  }
+
+  :root .hearth-pane-layout-wireframe .hearth-wf-reader .hearth-wf-zoom-tag {
+    background: Highlight !important;
+    color: HighlightText !important;
   }
 }

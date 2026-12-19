@@ -59,6 +59,7 @@ import {
   type ExtractedThreadInvite,
 } from "../calendar";
 import type { ReplyMode } from "../compose/helpers";
+import { archiveToggleKind } from "../inbox/inboxState";
 import { formatSnoozeIso } from "../inbox/snoozeTime";
 import { resolveThreadUnsubscribeInfo } from "./unsubscribe";
 import type {
@@ -755,6 +756,11 @@ export const ThreadView = memo(function ThreadView({
 
   const handleReaderKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (event.key === "Enter" && event.target instanceof Element &&
+        event.target.closest(".reader-toolbar button")) {
+        event.stopPropagation();
+        return;
+      }
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
         return;
       }
@@ -975,6 +981,7 @@ export const ThreadView = memo(function ThreadView({
       })
     : null;
 
+  const moveToInbox = archiveToggleKind(activeThread) !== "archive";
   const isSpamThread =
     isSpam ||
     activeThread.category_id === "cat-spam" ||
@@ -1074,12 +1081,12 @@ export const ThreadView = memo(function ThreadView({
             type="button"
             className="btn-triage toolbar-btn"
             onClick={() => onArchive?.(activeThread)}
-            title={activeThread.is_archived ? "Move to Inbox (E)" : "Archive (E)"}
-            aria-label={activeThread.is_archived ? "Move to Inbox" : "Archive"}
+            title={moveToInbox ? "Move to Inbox (E)" : "Archive (E)"}
+            aria-label={moveToInbox ? "Move to Inbox" : "Archive"}
           >
-            <Icon name="archive" />
+            <Icon name={moveToInbox ? "inbox" : "archive"} />
             <span className="toolbar-btn-label">
-              {activeThread.is_archived ? "Move to Inbox" : "Archive"}
+              {moveToInbox ? "Move to Inbox" : "Archive"}
             </span>
             <KeyboardHint>E</KeyboardHint>
           </button>

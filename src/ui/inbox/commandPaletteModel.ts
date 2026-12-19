@@ -19,6 +19,7 @@ import {
   ALL_CATEGORY_ID,
   ALL_SPACE_ID,
   getCategoryShortcutDigit,
+  shouldMoveToInbox,
   isSpamThread,
   isThreadNeedsReply,
   resolveCategories,
@@ -99,6 +100,7 @@ export function filterCommandPaletteItems(
 
 export interface BuildPaletteItemsOptions {
   selectedThread: Thread | null;
+  bulkThreads?: readonly Thread[];
   categories: Category[];
   accounts: Account[];
   spaces?: readonly Space[];
@@ -158,6 +160,11 @@ export function buildCommandPaletteItems(
   opts: BuildPaletteItemsOptions,
 ): CommandPaletteItem[] {
   const { selectedThread } = opts;
+  const targets = opts.bulkThreads?.length ? opts.bulkThreads : selectedThread ? [selectedThread] : [];
+  const target = targets[0];
+  const moveToInbox = shouldMoveToInbox(targets);
+  const allSpam = targets.every(isSpamThread);
+  const targetLabel = targets.length > 1 ? `${targets.length} Selected Threads` : "Selected Thread";
   const resolvedCategories = resolveCategories(opts.categories);
   const updatesSubCategories =
     opts.updatesSubCategories ?? resolveUpdatesSubCategories(opts.categories);
@@ -206,13 +213,13 @@ export function buildCommandPaletteItems(
     },
     {
       id: "archive",
-      label: "Archive Selected Thread",
+      label: moveToInbox ? `Move ${targetLabel} to Inbox` : `Archive ${targetLabel}`,
       group: "Triage",
       hint: "E",
-      keywords: "done triage remove",
-      disabled: !selectedThread,
+      keywords: moveToInbox ? "unarchive unsnooze restore" : "done triage remove",
+      disabled: !target,
       run: () => {
-        if (selectedThread) opts.onArchive(selectedThread);
+        if (target) opts.onArchive(target);
       },
     },
     ...(opts.onOpenSweep
@@ -242,33 +249,33 @@ export function buildCommandPaletteItems(
       : []),
     {
       id: "trash",
-      label: "Trash Selected Thread",
+      label: `Trash ${targetLabel}`,
       group: "Triage",
       hint: "Delete",
       keywords: "delete remove bin trash backspace d #",
-      disabled: !selectedThread,
+      disabled: !target,
       run: () => {
-        if (selectedThread) opts.onTrash?.(selectedThread);
+        if (target) opts.onTrash?.(target);
       },
     },
-    ...(selectedThread && isSpamThread(selectedThread) && opts.onUnmarkSpam
+    ...(target && allSpam && opts.onUnmarkSpam
       ? [
           {
             id: "unmark-spam",
             label: "Not Spam (Move to Inbox)",
             group: "Triage" as const,
             keywords: "not spam ham restore inbox unspam",
-            run: () => opts.onUnmarkSpam?.(selectedThread),
+            run: () => opts.onUnmarkSpam?.(target),
           },
         ]
-      : selectedThread && !isSpamThread(selectedThread) && opts.onMarkSpam
+      : target && !allSpam && opts.onMarkSpam
         ? [
             {
               id: "mark-spam",
               label: "Report Spam",
               group: "Triage" as const,
               keywords: "spam junk phishing report block",
-              run: () => opts.onMarkSpam?.(selectedThread),
+              run: () => opts.onMarkSpam?.(target),
             },
           ]
         : []),
@@ -278,23 +285,24 @@ export function buildCommandPaletteItems(
       group: "Triage",
       hint: "V",
       keywords: "move categorize folder label split tab sub-label",
-      disabled: !selectedThread,
+      disabled: !target,
       run: () => opts.onOpenMovePicker?.(),
     },
     ...(opts.onOpenSnoozePicker
       ? [
           {
             id: "snooze-thread",
-            label: selectedThread?.snoozed_until ? "Change Snooze…" : "Snooze Thread…",
+            label: targets.length > 1 ? `Snooze ${targetLabel}…`
+              : target?.snoozed_until ? "Change Snooze…" : "Snooze Thread…",
             group: "Triage" as const,
             hint: "B",
             keywords: "snooze later remind defer sleep",
-            disabled: !selectedThread,
+            disabled: !target,
             run: () => opts.onOpenSnoozePicker?.(),
           },
         ]
       : []),
-    ...(selectedThread?.snoozed_until && opts.onUnsnooze
+    ...(!opts.bulkThreads?.length && selectedThread?.snoozed_until && opts.onUnsnooze
       ? [
           {
             id: "unsnooze-thread",
@@ -305,16 +313,16 @@ export function buildCommandPaletteItems(
           },
         ]
       : []),
-    ...(selectedThread && !isSpamThread(selectedThread) && opts.onToggleNeedsReply
+    ...(target && !allSpam && opts.onToggleNeedsReply
       ? [
           {
             id: "toggle-needs-reply",
-            label: isThreadNeedsReply(selectedThread)
+            label: targets.every(isThreadNeedsReply)
               ? "Remove Needs Reply Flag"
               : "Flag as Needs Reply",
             group: "Triage" as const,
             keywords: "needs reply flag waiting follow up",
-            run: () => opts.onToggleNeedsReply?.(selectedThread),
+            run: () => opts.onToggleNeedsReply?.(target),
           },
         ]
       : []),
@@ -332,28 +340,24 @@ export function buildCommandPaletteItems(
       : []),
     {
       id: "star",
-      label: selectedThread?.is_starred
-        ? "Unstar Selected Thread"
-        : "Star Selected Thread",
+      label: targets.every((t) => t.is_starred) ? `Unstar ${targetLabel}` : `Star ${targetLabel}`,
       group: "Triage",
       hint: "S",
       keywords: "favorite flag",
-      disabled: !selectedThread,
+      disabled: !target,
       run: () => {
-        if (selectedThread) opts.onToggleStar(selectedThread);
+        if (target) opts.onToggleStar(target);
       },
     },
     {
       id: "unread",
-      label: selectedThread?.is_unread
-        ? "Mark Selected Thread Read"
-        : "Mark Selected Thread Unread",
+      label: targets.some((t) => t.is_unread) ? `Mark ${targetLabel} Read` : `Mark ${targetLabel} Unread`,
       group: "Triage",
       hint: "U",
       keywords: "read unread status",
-      disabled: !selectedThread,
+      disabled: !target,
       run: () => {
-        if (selectedThread) opts.onToggleUnread(selectedThread);
+        if (target) opts.onToggleUnread(target);
       },
     },
     {
@@ -362,7 +366,7 @@ export function buildCommandPaletteItems(
       group: "Triage",
       hint: formatShortcut({ mod: true, key: "A" }),
       keywords: "select all threads bulk multi selection view",
-      disabled: !selectedThread,
+      disabled: !selectedThread || !opts.onSelectAll,
       run: () => opts.onSelectAll?.(),
     },
     {

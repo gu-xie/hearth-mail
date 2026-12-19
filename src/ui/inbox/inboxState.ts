@@ -220,6 +220,19 @@ const SENT_ONLY_ALLOWED_FLAGS = new Set([
   "IMPORTANT",
 ]);
 
+/** Returning snoozed mail to the inbox must also clear its wake-up time. */
+export function archiveToggleKind(
+  thread: Pick<Thread, "is_archived" | "snoozed_until">,
+): "archive" | "unarchive" | "unsnooze" {
+  if (thread.snoozed_until) return "unsnooze";
+  return thread.is_archived ? "unarchive" : "archive";
+}
+
+/** Mixed selections archive inbox mail and leave already filed mail alone. */
+export function shouldMoveToInbox(targets: readonly Thread[]): boolean {
+  return targets.length > 0 && targets.every((t) => archiveToggleKind(t) !== "archive");
+}
+
 /**
  * Returns true when a thread is ONLY in Sent (carries SENT, has no INBOX label,
  * and carries no other mailbox/category/user labels). Sent-only threads appear

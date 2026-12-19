@@ -2181,7 +2181,8 @@ function MainApp() {
               openScheduledRequest={openScheduledRequest}
               fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
               initialTheme={theme}
-              dense={config.layout.density === "compact"}
+              density={config.layout.density}
+              workspaceHidden={view !== "inbox"}
               paneLayout={paneLayout}
               twoPaneEmailZoom={twoPaneEmailZoom}
               twoPaneAfterTriage={twoPaneAfterTriage}

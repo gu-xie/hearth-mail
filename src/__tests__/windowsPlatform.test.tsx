@@ -963,6 +963,7 @@ describe("Windows platform support", () => {
       onTrash: () => {},
       onToggleStar: () => {},
       onToggleUnread: () => {},
+      onSelectAll: () => {},
       onUndo: () => {},
       onSwitchCategory: () => {},
       onSwitchUpdatesSubCategory: () => {},

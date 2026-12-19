@@ -841,7 +841,7 @@ describe("Rapid-archive motion, coalescing, and state sync", () => {
     });
 
     const rowBtn = container.querySelector<HTMLButtonElement>(
-      '[data-thread-id="t-0"] .mini-act[title="Archive (E)"]',
+      '[data-thread-id="t-0"] .mini-act[title="Move to Inbox (E)"]',
     )!;
     await act(async () => {
       rowBtn.click();

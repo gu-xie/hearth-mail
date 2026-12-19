@@ -2,7 +2,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Thread } from "../../../contracts";
+import type { Account, LayoutDensity, Thread } from "../../../contracts";
 import { DEFAULT_SPLIT_CATEGORIES } from "../inboxState";
 import { SplitInboxView } from "../SplitInboxView";
 import { VirtualizedThreadList } from "../VirtualizedThreadList";
@@ -93,6 +93,58 @@ describe("Inbox list auto-paging, viewport resize, and multi-account boundary me
     container.remove();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("uses the measured list width and one height for placeholders, rows, selection and paging", async () => {
+    let width = 759;
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+      return this.classList.contains("thread-list") ? width : 1440;
+    });
+    const threads = Array.from({ length: 14 }, (_, i) => makeThread(i));
+    const loadOlder = vi.fn();
+    const render = async (density: LayoutDensity, isLoading = false) => {
+      await act(async () => {
+        root.render(
+          <VirtualizedThreadList
+            twoPane density={density} isLoading={isLoading}
+            threads={threads} accounts={ACCOUNTS} categories={DEFAULT_SPLIT_CATEGORIES}
+            selectedThreadId={threads[0].id} activeCategoryName="Inbox"
+            hasOlderThreads onLoadOlderThreads={loadOlder}
+            onSelectThread={vi.fn()} onArchiveThread={vi.fn()} onToggleStarThread={vi.fn()}
+          />,
+        );
+      });
+    };
+    const resize = async (next: number) => {
+      width = next;
+      await act(async () => { window.dispatchEvent(new Event("resize")); });
+    };
+    const height = (selector: string) => container.querySelector<HTMLElement>(selector)?.style.height;
+
+    await render("comfortable", true);
+    expect(height(".thread-row-skeleton")).toBe("76px");
+    await resize(760);
+    expect(height(".thread-row-skeleton")).toBe("46px");
+    expect(container.querySelectorAll(".thread-row-skeleton")).toHaveLength(Math.ceil(600 / 46));
+    await resize(759);
+    await render("comfortable");
+    expect(height(".thread-row")).toBe("76px");
+    expect(loadOlder).not.toHaveBeenCalled();
+    await resize(760);
+    // 14 stacked rows fill the viewport + threshold. The same 14 inline rows do not.
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+    for (const [density, pixels] of [["comfortable", 46], ["compact", 38], ["spacious", 54]] as const) {
+      await render(density);
+      expect(height(".focus-row.selected")).toBe(`${pixels}px`);
+      expect(height(".thread-selection-marker")).toBe(`${pixels}px`);
+      expect(height(".virtual-spacer")).toBe(`${threads.length * pixels}px`);
+    }
+    await resize(0);
+    expect(height(".thread-row")).toBe("54px");
+    await resize(759);
+    expect(height(".thread-row")).toBe("76px");
+    await render("compact");
+    expect(height(".thread-row")).toBe("60px");
   });
 
   it("keeps loading older pages automatically when a short list does not fill the pane until filled", async () => {

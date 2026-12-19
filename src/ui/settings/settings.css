@@ -3735,6 +3735,36 @@ details[open] > .hearth-disclosure-body {
   border-left: 2px solid var(--accent);
 }
 
+/* Focus uses the same space for the inbox and the open message. */
+.is-two_pane .hearth-wf-list {
+  flex: 1;
+}
+
+.is-two_pane .hearth-wf-list > i {
+  display: flex;
+  align-items: center;
+  gap: 6%;
+  padding-inline: 4%;
+}
+
+.is-two_pane .hearth-wf-list > i::before,
+.is-two_pane .hearth-wf-list > i::after {
+  content: "";
+  width: 19%;
+  border-top: 3px solid var(--text-secondary);
+  border-radius: var(--radius-xs);
+  opacity: 0.7;
+}
+
+.is-two_pane .hearth-wf-list > i::after {
+  width: 66%;
+  opacity: 0.4;
+}
+
+.is-two_pane .hearth-wf-list > i:nth-child(even)::after {
+  width: 45%;
+}
+
 .hearth-wf-reader {
   position: relative;
   flex: 1;
@@ -3750,8 +3780,17 @@ details[open] > .hearth-disclosure-body {
 }
 
 .hearth-wf-reader.is-focused {
+  display: none;
   padding: var(--space-2) var(--space-3);
   border-color: var(--accent-outline);
+}
+
+:is(.hearth-pane-layout-choice, .hearth-layout-card-trigger):is(:hover, :focus-visible, :has(input:focus-visible)) .is-two_pane .hearth-wf-list {
+  display: none;
+}
+
+:is(.hearth-pane-layout-choice, .hearth-layout-card-trigger):is(:hover, :focus-visible, :has(input:focus-visible)) .hearth-wf-reader.is-focused {
+  display: flex;
 }
 
 .hearth-wf-zoom-tag {

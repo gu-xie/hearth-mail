@@ -1,7 +1,14 @@
-import type { Thread } from "../../contracts";
+import type { LayoutDensity, Thread } from "../../contracts";
 
 export const DEFAULT_ROW_HEIGHT = 76;
 export const COMPACT_ROW_HEIGHT = 60;
+// Use the list's usable width after sidebar, calendar peek and app zoom.
+export const FOCUS_ROW_MIN_WIDTH = 760;
+export const FOCUS_ROW_HEIGHTS: Record<LayoutDensity, number> = {
+  compact: 38,
+  comfortable: 46,
+  spacious: 54,
+};
 export const DEFAULT_OVERSCAN = 6;
 export const LOAD_OLDER_THRESHOLD_PX = 300;
 export const MAX_CONSECUTIVE_EMPTY_PAGE_LOADS = 50;

@@ -104,18 +104,7 @@
   padding-right: var(--space-5);
 }
 .app-shell[data-layout-mode="two-pane"] .reader-scroll {
-  padding-left: var(--space-8);
-  padding-right: var(--space-8);
-}
-.app-shell[data-layout-mode="two-pane"] .thread-row {
-  padding-left: var(--space-5);
-  padding-right: var(--space-5);
-}
-@container (min-width: 720px) {
-  .app-shell[data-layout-mode="two-pane"] .thread-row .row-line-2,
-  .app-shell[data-layout-mode="two-pane"] .thread-row .row-line-3 {
-    max-width: 92ch;
-  }
+  padding-inline: clamp(var(--space-3), 3%, var(--space-8));
 }
 @keyframes readerSlideOpen {
   from {

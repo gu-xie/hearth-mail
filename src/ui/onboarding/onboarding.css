@@ -1774,6 +1774,30 @@ button.hearth-step-pill:hover:not(:disabled) {
   margin-bottom: var(--space-3);
 }
 
+.hearth-onboarding-zoom-card :is(.hearth-section-head, .hearth-section-copy) {
+  margin-bottom: 0;
+}
+
+@media (max-height: 740px) {
+  .hearth-first-run-body:has(#first-run-layout) {
+    padding-block: var(--space-3);
+  }
+  .hearth-wizard-card:has(#first-run-layout) {
+    padding-block: var(--space-3);
+  }
+  .hearth-wizard-card:has(#first-run-layout) .hearth-wizard-stepper-wrap {
+    margin-bottom: var(--space-3);
+    padding-bottom: var(--space-2);
+  }
+  .hearth-layout-card-trigger .hearth-pane-layout-wireframe {
+    height: 64px;
+    padding-block: var(--space-1-5);
+  }
+  .hearth-onboarding-zoom-card {
+    padding-block: var(--space-3);
+  }
+}
+
 .hearth-onboarding-zoom-preview {
   padding: var(--space-3);
   border-radius: var(--radius-sm);

@@ -636,15 +636,26 @@ describe("first-run wizard: interactive 5-step flow", () => {
     const twoPaneBtn = document.querySelector<HTMLButtonElement>(
       '[data-testid="onboarding-layout-two_pane"]',
     )!;
+    const threePaneBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="onboarding-layout-three_pane"]',
+    )!;
+    expect(threePaneBtn.tabIndex).toBe(0);
+    expect(twoPaneBtn.querySelector(".hearth-wf-list")).not.toBeNull();
     await act(async () => {
-      twoPaneBtn.click();
+      threePaneBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     });
+    expect(document.activeElement).toBe(twoPaneBtn);
+    expect(twoPaneBtn.getAttribute("aria-checked")).toBe("true");
+    expect(threePaneBtn.tabIndex).toBe(-1);
     const zoom125Btn = document.querySelector<HTMLButtonElement>(
       '[data-testid="onboarding-email-zoom-125"]',
     )!;
     await act(async () => {
-      zoom125Btn.click();
+      document.querySelector('[data-testid="onboarding-email-zoom-115"]')!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     });
+    expect(document.activeElement).toBe(zoom125Btn);
+    expect(twoPaneBtn.querySelector(".hearth-wf-zoom-tag")?.textContent).toBe("125%");
 
     const toCheck = [...document.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === "Continue to Health Check",
