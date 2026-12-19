@@ -5,6 +5,7 @@ import SwiftUI
 public struct MailboxesView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.hearthLayoutMetrics) private var metrics
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchQuery: String = ""
@@ -48,15 +49,17 @@ public struct MailboxesView: View {
                             .foregroundStyle(palette.ink)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        store.startNewDraft()
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(palette.ink)
+                if !metrics.hasTrailingCoverCutout {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            store.startNewDraft()
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(palette.ink)
+                        }
+                        .accessibilityLabel("Compose")
                     }
-                    .accessibilityLabel("Compose")
                 }
             }
             .sheet(item: $previewDraft) { draft in
@@ -74,6 +77,10 @@ public struct MailboxesView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 searchBar(placeholder: "Search mail & drafts")
+                    .padding(
+                        .trailing,
+                        metrics.hasTrailingCoverCutout ? max(0, metrics.topBandTrailingClearance - 18) : 0
+                    )
 
                 // Account Switcher (All, Personal, Studio)
                 HStack(spacing: 8) {
@@ -81,7 +88,25 @@ public struct MailboxesView: View {
                     ForEach(store.accounts) { account in
                         accountChip(title: account.name, accountId: account.id)
                     }
+                    if metrics.hasTrailingCoverCutout {
+                        Spacer(minLength: 4)
+                        Button {
+                            store.startNewDraft()
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(palette.ink)
+                                .frame(width: 34, height: 34)
+                                .background(palette.chip, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Compose")
+                    }
                 }
+                .padding(
+                    .trailing,
+                    metrics.hasTrailingCoverCutout ? max(0, metrics.topBandTrailingClearance - 18) : 0
+                )
 
                 if !trimmedQuery.isEmpty {
                     globalSearchResults
@@ -93,6 +118,7 @@ public struct MailboxesView: View {
             }
             .padding(18)
         }
+        .ignoresSafeArea(.container, edges: metrics.hasTrailingCoverCutout ? .trailing : [])
     }
 
     private func accountChip(title: String, accountId: String?) -> some View {
@@ -297,6 +323,10 @@ public struct MailboxesView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 searchBar(placeholder: "Search \(folder.displayName.lowercased())")
+                    .padding(
+                        .trailing,
+                        metrics.hasTrailingCoverCutout ? max(0, metrics.topBandTrailingClearance - 18) : 0
+                    )
 
                 switch folder {
                 case .drafts, .scheduled, .sent:
@@ -334,6 +364,7 @@ public struct MailboxesView: View {
             }
             .padding(18)
         }
+        .ignoresSafeArea(.container, edges: metrics.hasTrailingCoverCutout ? .trailing : [])
     }
 
     private func filteredThreads(in folder: MailboxFolder) -> [MailThread] {

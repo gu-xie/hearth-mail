@@ -226,7 +226,11 @@ public struct ComposeView: View {
                 }
 
                 headerFields
-                    .padding(.horizontal, contentHorizontalPadding)
+                    .padding(.leading, contentHorizontalPadding)
+                    .padding(
+                        .trailing,
+                        metrics.hasTrailingCoverCutout ? metrics.topBandTrailingClearance : contentHorizontalPadding
+                    )
 
                 Divider()
                     .overlay(palette.line)
@@ -343,7 +347,8 @@ public struct ComposeView: View {
             .buttonStyle(HearthSendButtonStyle(palette: palette))
             .accessibilityLabel("Send message")
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 16)
+        .padding(.trailing, metrics.hasTrailingCoverCutout ? metrics.topBandTrailingClearance : 16)
         .padding(.vertical, 12)
         .background(palette.paper)
     }

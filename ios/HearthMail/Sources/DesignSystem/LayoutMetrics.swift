@@ -37,6 +37,13 @@ public struct HearthLayoutMetrics: Equatable, Sendable {
     public static let duoWidthThreshold: CGFloat = 600
     /// Width threshold (pt) for extra-narrow cover displays where header spacing tightens slightly.
     public static let narrowCoverThreshold: CGFloat = 385
+    /// Asymmetric trailing safe-area threshold (pt) identifying a cover-screen top-right cutout
+    /// (e.g., iPhone Duo Closed `--display=1` with ~80pt trailing cutout for clock + Wi-Fi ring).
+    public static let trailingCoverCutoutThreshold: CGFloat = 40
+    /// Breathing room (pt) added beyond the raw trailing safe-area inset for top-band chrome.
+    public static let topBandTrailingBreathingRoom: CGFloat = 12
+    /// Vertical clearance (pt from screen top) to clear the bottom of the top-right status/Wi-Fi ring.
+    public static let coverCutoutClearHeightDefault: CGFloat = 166
 
     public static let inboxSplitListRatio: CGFloat = 0.38
     public static let inboxSplitMinListWidth: CGFloat = 256
@@ -49,15 +56,44 @@ public struct HearthLayoutMetrics: Equatable, Sendable {
 
     public let mode: HearthLayoutMode
     public let containerSize: CGSize
+    public let safeAreaInsets: EdgeInsets
 
     public static let compactDefault = HearthLayoutMetrics(
         mode: .compact,
-        containerSize: CGSize(width: 393, height: 852)
+        containerSize: CGSize(width: 393, height: 852),
+        safeAreaInsets: EdgeInsets()
     )
 
-    public init(mode: HearthLayoutMode, containerSize: CGSize) {
+    public init(
+        mode: HearthLayoutMode,
+        containerSize: CGSize,
+        safeAreaInsets: EdgeInsets = EdgeInsets()
+    ) {
         self.mode = mode
         self.containerSize = containerSize
+        self.safeAreaInsets = safeAreaInsets
+    }
+
+    /// True on asymmetric cover displays (such as iPhone Duo Closed) where the system reports the
+    /// top-right camera/clock/Wi-Fi cutout as a full-height trailing safe area inset.
+    public var hasTrailingCoverCutout: Bool {
+        mode == .compact
+            && safeAreaInsets.trailing > Self.trailingCoverCutoutThreshold
+            && safeAreaInsets.leading < 20
+    }
+
+    /// Trailing clearance (pt from the full-width right edge) applied ONLY to top-band chrome
+    /// that sits beside the top-right clock and circular Wi-Fi/signal ring.
+    public var topBandTrailingClearance: CGFloat {
+        guard hasTrailingCoverCutout else { return 0 }
+        return ceil(safeAreaInsets.trailing) + Self.topBandTrailingBreathingRoom
+    }
+
+    /// Vertical height (pt from the top of the safe content area) required to clear the bottom
+    /// of the top-right status/Wi-Fi ring before full-width content begins.
+    public var coverCutoutClearHeight: CGFloat {
+        guard hasTrailingCoverCutout else { return 0 }
+        return max(148, Self.coverCutoutClearHeightDefault - safeAreaInsets.top)
     }
 
     /// True on narrower Closed/cover widths (< 385pt) where tighter horizontal rhythm avoids clipping.

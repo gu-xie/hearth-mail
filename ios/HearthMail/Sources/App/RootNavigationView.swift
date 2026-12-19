@@ -12,6 +12,7 @@ public struct RootNavigationView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var rawSafeAreaInsets: EdgeInsets = EdgeInsets()
 
     public init() {}
 
@@ -20,42 +21,78 @@ public struct RootNavigationView: View {
         return store.accounts.first(where: { $0.id == accountId })?.name
     }
 
-    public var body: some View {
-        GeometryReader { proxy in
-            let layoutMode = HearthLayoutMetrics.resolveMode(
-                preference: store.layoutPreference,
-                horizontalSizeClass: horizontalSizeClass,
-                containerWidth: proxy.size.width
-            )
-            let metrics = HearthLayoutMetrics(mode: layoutMode, containerSize: proxy.size)
+    private var ignoresTrailingSafeAreaForCover: Bool {
+        rawSafeAreaInsets.trailing > HearthLayoutMetrics.trailingCoverCutoutThreshold
+            && rawSafeAreaInsets.leading < 20
+    }
 
-            rootContent(layoutMode: layoutMode, metrics: metrics)
-                .environment(\.hearthLayoutMode, layoutMode)
-                .environment(\.hearthLayoutMetrics, metrics)
-                .onAppear {
-                    store.handleLayoutModeChange(to: layoutMode)
-                }
-                .onChange(of: layoutMode) { _, newMode in
-                    store.handleLayoutModeChange(to: newMode)
-                }
-                .onChange(of: store.selectedInboxFilter) { _, _ in
-                    if layoutMode == .duo && store.activeTab == .inbox {
-                        if let current = store.selectedThreadId,
-                           !store.filteredInboxThreads.contains(where: { $0.id == current }) {
-                            store.selectNextAvailableThread(after: nil)
-                        } else if store.selectedThreadId == nil {
-                            store.selectNextAvailableThread(after: nil)
+    public var body: some View {
+        ZStack {
+            // Invisible probe that respects system safe areas so we always measure the true
+            // trailing hardware/status cutout even while the main root view spans 100% width.
+            GeometryReader { safeProxy in
+                Color.clear
+                    .onAppear {
+                        updateRawSafeAreaInsets(safeProxy.safeAreaInsets)
+                    }
+                    .onChange(of: safeProxy.safeAreaInsets) { _, newInsets in
+                        updateRawSafeAreaInsets(newInsets)
+                    }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            GeometryReader { proxy in
+                let layoutMode = HearthLayoutMetrics.resolveMode(
+                    preference: store.layoutPreference,
+                    horizontalSizeClass: horizontalSizeClass,
+                    containerWidth: proxy.size.width
+                )
+                let metrics = HearthLayoutMetrics(
+                    mode: layoutMode,
+                    containerSize: proxy.size,
+                    safeAreaInsets: rawSafeAreaInsets
+                )
+
+                rootContent(layoutMode: layoutMode, metrics: metrics)
+                    .environment(\.hearthLayoutMode, layoutMode)
+                    .environment(\.hearthLayoutMetrics, metrics)
+                    .onAppear {
+                        store.handleLayoutModeChange(to: layoutMode)
+                    }
+                    .onChange(of: layoutMode) { _, newMode in
+                        store.handleLayoutModeChange(to: newMode)
+                    }
+                    .onChange(of: store.selectedInboxFilter) { _, _ in
+                        if layoutMode == .duo && store.activeTab == .inbox {
+                            if let current = store.selectedThreadId,
+                               !store.filteredInboxThreads.contains(where: { $0.id == current }) {
+                                store.selectNextAvailableThread(after: nil)
+                            } else if store.selectedThreadId == nil {
+                                store.selectNextAvailableThread(after: nil)
+                            }
                         }
                     }
-                }
-                .sheet(item: $store.presentedSheet) { sheet in
-                    sheetDestination(for: sheet)
-                        .environmentObject(store)
-                        .environment(\.hearthLayoutMode, layoutMode)
-                        .environment(\.hearthLayoutMetrics, metrics)
-                        .applyHearthTheme()
-                        .preferredColorScheme(store.settings.theme.preferredColorScheme)
-                }
+                    .sheet(item: $store.presentedSheet) { sheet in
+                        sheetDestination(for: sheet)
+                            .environmentObject(store)
+                            .environment(\.hearthLayoutMode, layoutMode)
+                            .environment(\.hearthLayoutMetrics, metrics)
+                            .applyHearthTheme()
+                            .preferredColorScheme(store.settings.theme.preferredColorScheme)
+                            .ignoresSafeArea(.container, edges: metrics.hasTrailingCoverCutout ? .trailing : [])
+                    }
+            }
+            .ignoresSafeArea(.container, edges: ignoresTrailingSafeAreaForCover ? .trailing : [])
+        }
+    }
+
+    private func updateRawSafeAreaInsets(_ newInsets: EdgeInsets) {
+        guard rawSafeAreaInsets != newInsets else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            rawSafeAreaInsets = newInsets
         }
     }
 
@@ -342,7 +379,11 @@ public struct RootNavigationView: View {
                 d[VerticalAlignment.center] + 6
             }
         }
-        .padding(.horizontal, metrics.horizontalPadding)
+        .padding(.leading, metrics.horizontalPadding)
+        .padding(
+            .trailing,
+            metrics.hasTrailingCoverCutout ? metrics.topBandTrailingClearance : metrics.horizontalPadding
+        )
         .padding(.top, 6)
         .padding(.bottom, 6)
         .animation(.easeOut(duration: 0.2), value: store.activeTab)
