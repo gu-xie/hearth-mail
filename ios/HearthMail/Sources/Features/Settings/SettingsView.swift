@@ -7,6 +7,7 @@ public struct SettingsView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMode) private var layoutMode
+    @Environment(\.hearthLayoutMetrics) private var metrics
     @Environment(\.dismiss) private var dismiss
 
     public init() {}
@@ -21,8 +22,11 @@ public struct SettingsView: View {
                     organizationSection
                     privacySection
                 }
-                .padding(18)
+                .padding(.horizontal, 18)
+                .padding(.top, metrics.hasTrailingCoverCutout ? max(18, metrics.coverCutoutClearHeight - 58) : 18)
+                .padding(.bottom, 18)
             }
+            .ignoresSafeArea(.container, edges: metrics.hasTrailingCoverCutout ? .trailing : [])
             .background(palette.paper.ignoresSafeArea())
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)

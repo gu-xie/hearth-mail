@@ -36,6 +36,10 @@ public struct InboxView: View {
         VStack(spacing: 0) {
             filterChipStrip
 
+            if metrics.hasTrailingCoverCutout {
+                coverTriageSummaryBar
+            }
+
             if store.filteredInboxThreads.isEmpty {
                 emptyStateView
             } else {
@@ -43,6 +47,91 @@ public struct InboxView: View {
             }
         }
         .background(palette.paper)
+    }
+
+    // MARK: - Cover Display Triage Summary Bar (iPhone Duo Closed top-left band)
+
+    private var coverTriageSummaryBar: some View {
+        let activeAccountTitle: String = {
+            if let id = store.selectedAccountId,
+               let account = store.accounts.first(where: { $0.id == id }) {
+                return account.name
+            }
+            return "All accounts"
+        }()
+        let unreadCount = store.filteredInboxThreads.filter(\.isUnread).count
+        let sweepCount = store.suggestedSweepThreads.count
+        let totalCount = store.filteredInboxThreads.count
+
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(activeAccountTitle)
+                        .font(HearthTypography.controlBold)
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+
+                    if unreadCount > 0 {
+                        Text("· \(unreadCount) unread")
+                            .font(HearthTypography.timestamp)
+                            .foregroundStyle(palette.ember)
+                            .lineLimit(1)
+                    }
+                }
+
+                Text(
+                    totalCount == 0
+                        ? "Inbox Zero · All caught up"
+                        : "\(totalCount) \(totalCount == 1 ? "message" : "messages") in \(store.selectedInboxFilter.displayName)"
+                )
+                .font(HearthTypography.timestamp)
+                .foregroundStyle(palette.muted)
+                .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            if sweepCount > 0 {
+                Button {
+                    store.presentedSheet = .reviewSweep
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "archivebox")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Sweep \(sweepCount)")
+                            .font(HearthTypography.tag)
+                    }
+                    .foregroundStyle(palette.ink)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(palette.chip, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("coverTriageSweepButton")
+            } else {
+                Button {
+                    store.presentedSheet = .mailboxes
+                } label: {
+                    Text("Folders")
+                        .font(HearthTypography.tag)
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(palette.chip, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("coverTriageFoldersButton")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(minHeight: 52)
+        .hearthCard(cornerRadius: 14)
+        .padding(.leading, metrics.horizontalPadding)
+        .padding(.trailing, metrics.topBandTrailingClearance)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .accessibilityIdentifier("coverTriageSummaryBar")
     }
 
     // MARK: - Filter Chips + Simulate Incoming Mail
@@ -93,9 +182,11 @@ public struct InboxView: View {
                     .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
                     .accessibilityLabel("Simulate incoming mail")
                 }
-                .padding(.horizontal, metrics.isNarrowCover ? 12 : 15)
+                .padding(.leading, metrics.isNarrowCover ? 12 : 15)
+                .padding(.trailing, metrics.hasTrailingCoverCutout ? 10 : (metrics.isNarrowCover ? 12 : 15))
                 .padding(.vertical, 6)
             }
+            .padding(.trailing, metrics.hasTrailingCoverCutout ? metrics.topBandTrailingClearance : 0)
         }
     }
 
