@@ -1113,7 +1113,7 @@ fn upgrade_backfill_resumes_after_quit_and_is_idempotent_on_rerun() {
         let db = Database::open_file(&db_path).unwrap();
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
 
         let b1 = db

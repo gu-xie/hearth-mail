@@ -31,6 +31,7 @@ import type {
   Message,
   PrivacyBadge,
   PrivacyScope,
+  SmartRule,
   Thread,
 } from "../../contracts";
 import {
@@ -164,6 +165,8 @@ export interface ThreadViewProps {
   calendarPeekOpen?: boolean;
   /** Toggles the right-hand Calendar Peek rail in Mail. */
   onToggleCalendarPeek?: () => void;
+  /** Optional user-defined Smart Rules for resolving matched rule badges in the thread header. */
+  smartRules?: readonly SmartRule[];
 }
 
 function readThreadDocumentTheme(): "dark" | "light" {
@@ -304,6 +307,7 @@ export const ThreadView = memo(function ThreadView({
   onViewInCalendar,
   calendarPeekOpen = false,
   onToggleCalendarPeek,
+  smartRules = [],
 }: ThreadViewProps) {
   const effectiveTheme = useThreadTheme(theme);
   const contextMessageAction = useContext(ThreadMessageActionContext);
@@ -1420,12 +1424,81 @@ export const ThreadView = memo(function ThreadView({
               />
             )}
 
+            {activeThread &&
+              typeof activeThread.decision_signals?.phishing_risk === "number" &&
+              activeThread.decision_signals.phishing_risk >= 0.7 && (
+                <div
+                  className="thread-phishing-banner"
+                  role="alert"
+                  data-testid="thread-phishing-banner"
+                >
+                  <Icon name="warning" size={16} />
+                  <span className="thread-phishing-copy">
+                    Possible phishing or impersonation detected — verify links and sender before
+                    replying, paying, or signing in.
+                  </span>
+                  {onMarkSpam && !isSpamThread && (
+                    <button
+                      type="button"
+                      className="btn-triage thread-phishing-action"
+                      data-testid="thread-phishing-mark-spam-btn"
+                      onClick={() => onMarkSpam(activeThread)}
+                    >
+                      Move to Spam
+                    </button>
+                  )}
+                </div>
+              )}
+
             <div className="thread-meta-bar">
               <span className="tabular">
                 {isPreview
                   ? "Conversation preview"
                   : `${messages.length} message${messages.length === 1 ? "" : "s"}`}
               </span>
+              {activeThread &&
+                typeof activeThread.decision_signals?.urgency_score === "number" &&
+                activeThread.decision_signals.urgency_score >= 3.0 && (
+                  <>
+                    <span className="thread-meta-sep" aria-hidden="true">·</span>
+                    <span
+                      className="thread-signal-chip urgent"
+                      data-testid="thread-urgency-chip"
+                    >
+                      Urgent
+                    </span>
+                  </>
+                )}
+              {activeThread?.decision_signals?.has_deadline && (
+                <>
+                  <span className="thread-meta-sep" aria-hidden="true">·</span>
+                  <span
+                    className="thread-signal-chip deadline"
+                    data-testid="thread-deadline-chip"
+                  >
+                    Deadline
+                  </span>
+                </>
+              )}
+              {activeThread?.decision_signals?.smart_rule_ids &&
+                activeThread.decision_signals.smart_rule_ids.length > 0 &&
+                smartRules.length > 0 &&
+                activeThread.decision_signals.smart_rule_ids
+                  .map((id) => smartRules.find((r) => r.id === id))
+                  .filter((r): r is SmartRule => Boolean(r))
+                  .map((rule) => (
+                    <span
+                      key={rule.id}
+                      className="thread-signal-chip smart-rule"
+                      data-testid={`thread-smart-rule-${rule.id}`}
+                    >
+                      <span
+                        className="cat-pill-dot"
+                        style={{ background: rule.color }}
+                      />
+                      <span>{rule.name}</span>
+                    </span>
+                  ))}
               {thread.labels.length > 0 && (
                 <>
                   <span className="thread-meta-sep" aria-hidden="true">·</span>

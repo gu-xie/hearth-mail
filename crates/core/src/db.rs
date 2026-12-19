@@ -11,10 +11,11 @@ use crate::error::{HearthError, Result};
 use crate::types::{
     gmail_category_label_to_category_id, is_needs_reply_category_ref, is_spam_category_ref,
     is_top_level_tab_ref, is_updates_sub_category_ref, matches_sender_key, matches_subject_pattern,
-    normalize_sender_key, Account, AccountTabSource, Category, CategoryKind, EmailAddress,
-    ImapAccountConfig, ImapPreset, ImapTlsMode, MailProviderKind, NetworkLogEntry,
-    NetworkLogPurpose, SenderBundlePref, SenderRule, SenderRuleSource, SiblingThreadSnapshot,
-    Space, SpaceColorPreset, Thread, ThreadClassificationUpdate, UpsertSenderRule,
+    normalize_sender_key, Account, AccountTabSource, Category, CategoryKind,
+    CreateSmartRuleRequest, EmailAddress, ImapAccountConfig, ImapPreset, ImapTlsMode,
+    MailProviderKind, NetworkLogEntry, NetworkLogPurpose, SenderBundlePref, SenderRule,
+    SenderRuleSource, SiblingThreadSnapshot, SmartRule, Space, SpaceColorPreset, Thread,
+    ThreadClassificationUpdate, ThreadDecisionSignals, UpdateSmartRuleRequest, UpsertSenderRule,
     UpsertSenderRuleOutcome,
     CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_GMAIL_CATEGORY,
     CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL,
@@ -48,7 +49,7 @@ pub fn sent_backfill_metadata_key(account_id: &str) -> String {
 }
 
 /// Highest SQLite migration version supported by this build of `hearth-core`.
-pub const LATEST_MIGRATION_VERSION: i64 = 22;
+pub const LATEST_MIGRATION_VERSION: i64 = 23;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -458,6 +459,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0022_perf_indexes",
         sql: include_str!("../migrations/0022_perf_indexes.sql"),
     },
+    Migration {
+        version: 23,
+        name: "0023_decision_signals_and_smart_rules",
+        sql: include_str!("../migrations/0023_decision_signals_and_smart_rules.sql"),
+    },
 ];
 
 /// Returns the highest applied migration version recorded in `schema_migrations`,
@@ -559,6 +565,8 @@ pub struct ThreadQuery<'a> {
     pub category_id: Option<&'a str>,
     pub sub_category_id: Option<&'a str>,
     pub needs_reply: Option<bool>,
+    pub smart_rule_id: Option<&'a str>,
+    pub min_urgency: Option<f64>,
     pub folder: Option<&'a str>,
     pub text: Option<&'a str>,
     pub sender: Option<&'a str>,
@@ -1377,7 +1385,8 @@ impl Database {
                     CASE WHEN t.msg_count > 0 THEN t.msg_count ELSE t.message_count END AS message_count,
                     t.ai_confidence, t.ai_provider_id,
                     t.classification_source, t.created_at, t.updated_at,
-                    t.sub_category_id, t.sub_classification_source, t.needs_reply, t.needs_reply_source
+                    t.sub_category_id, t.sub_classification_source, t.needs_reply, t.needs_reply_source,
+                    t.urgency_score, t.urgency_confidence, t.phishing_risk, t.has_deadline, t.smart_rule_ids_json
              FROM threads t
              WHERE t.is_trashed = 0
                AND NOT {draft_only_expr}
@@ -1410,6 +1419,16 @@ impl Database {
         if let Some(nr) = needs_reply_param {
             let idx = push_param(rusqlite::types::Value::Integer(nr));
             sql.push_str(&format!(" AND t.needs_reply = ?{idx}"));
+        }
+        if let Some(rule_id) = query.smart_rule_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let idx = push_param(rusqlite::types::Value::Text(rule_id.to_string()));
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM json_each(t.smart_rule_ids_json) WHERE value = ?{idx})"
+            ));
+        }
+        if let Some(min_u) = query.min_urgency.filter(|v| v.is_finite()) {
+            let idx = push_param(rusqlite::types::Value::Real(min_u));
+            sql.push_str(&format!(" AND t.urgency_score IS NOT NULL AND t.urgency_score >= ?{idx}"));
         }
         if let Some(is_unread) = query.is_unread {
             let idx = push_param(rusqlite::types::Value::Integer(if is_unread { 1 } else { 0 }));
@@ -1556,6 +1575,25 @@ impl Database {
                     let last_message_at: String = row.get(12)?;
                     let created_at: String = row.get(17)?;
                     let updated_at: String = row.get(18)?;
+                    let urgency_score: Option<f64> = row.get(23)?;
+                    let urgency_confidence: Option<f64> = row.get(24)?;
+                    let phishing_risk: Option<f64> = row.get(25)?;
+                    let has_deadline: bool = row.get::<_, i64>(26)? != 0;
+                    let smart_rule_ids_raw: String = row.get(27)?;
+                    let smart_rule_ids: Vec<String> =
+                        serde_json::from_str(&smart_rule_ids_raw).unwrap_or_default();
+                    let signals = ThreadDecisionSignals {
+                        urgency_score,
+                        urgency_confidence,
+                        phishing_risk,
+                        has_deadline,
+                        smart_rule_ids,
+                    };
+                    let decision_signals = if signals.is_empty() {
+                        None
+                    } else {
+                        Some(signals)
+                    };
                     Ok(Thread {
                         id: row.get(0)?,
                         account_id: row.get(1)?,
@@ -1579,6 +1617,7 @@ impl Database {
                         ai_provider_id: row.get(15)?,
                         classification_source: row.get(16)?,
                         sub_classification_source: row.get(20)?,
+                        decision_signals,
                         created_at: parse_rfc3339(&created_at)?,
                         updated_at: parse_rfc3339(&updated_at)?,
                     })
@@ -2370,11 +2409,17 @@ impl Database {
                 ai_conf: Option<f64>,
                 ai_prov: Option<String>,
                 is_archived: bool,
+                urgency_score: Option<f64>,
+                urgency_confidence: Option<f64>,
+                phishing_risk: Option<f64>,
+                has_deadline: bool,
+                smart_rule_ids_json: String,
             }
             let existing = conn
                 .query_row(
                     "SELECT category_id, classification_source, sub_category_id, sub_classification_source,
-                            needs_reply, needs_reply_source, ai_confidence, ai_provider_id, is_archived
+                            needs_reply, needs_reply_source, ai_confidence, ai_provider_id, is_archived,
+                            urgency_score, urgency_confidence, phishing_risk, has_deadline, smart_rule_ids_json
                      FROM threads
                      WHERE id = ?1",
                     params![thread_id],
@@ -2389,6 +2434,11 @@ impl Database {
                             ai_conf: row.get(6)?,
                             ai_prov: row.get(7)?,
                             is_archived: row.get::<_, i64>(8)? != 0,
+                            urgency_score: row.get(9)?,
+                            urgency_confidence: row.get(10)?,
+                            phishing_risk: row.get(11)?,
+                            has_deadline: row.get::<_, i64>(12)? != 0,
+                            smart_rule_ids_json: row.get(13)?,
                         })
                     },
                 )
@@ -2403,6 +2453,11 @@ impl Database {
                 mut ai_conf,
                 mut ai_prov,
                 mut is_archived,
+                mut urgency_score,
+                mut urgency_confidence,
+                mut phishing_risk,
+                mut has_deadline,
+                mut smart_rule_ids_json,
             }) = existing
             else {
                 return Ok(false);
@@ -2467,6 +2522,25 @@ impl Database {
             if let Some(ref next_prov) = update.ai_provider_id {
                 ai_prov = next_prov.clone();
             }
+            if let Some(ref next_signals) = update.decision_signals {
+                match next_signals {
+                    Some(sig) => {
+                        urgency_score = sig.urgency_score.filter(|v| v.is_finite());
+                        urgency_confidence = sig.urgency_confidence.filter(|v| v.is_finite());
+                        phishing_risk = sig.phishing_risk.filter(|v| v.is_finite());
+                        has_deadline = sig.has_deadline;
+                        smart_rule_ids_json = serde_json::to_string(&sig.smart_rule_ids)
+                            .unwrap_or_else(|_| "[]".to_string());
+                    }
+                    None => {
+                        urgency_score = None;
+                        urgency_confidence = None;
+                        phishing_risk = None;
+                        has_deadline = false;
+                        smart_rule_ids_json = "[]".to_string();
+                    }
+                }
+            }
 
             conn.execute(
                 "UPDATE threads
@@ -2479,7 +2553,12 @@ impl Database {
                      ai_confidence = ?8,
                      ai_provider_id = ?9,
                      is_archived = ?10,
-                     updated_at = ?11
+                     urgency_score = ?11,
+                     urgency_confidence = ?12,
+                     phishing_risk = ?13,
+                     has_deadline = ?14,
+                     smart_rule_ids_json = ?15,
+                     updated_at = ?16
                  WHERE id = ?1",
                 params![
                     thread_id,
@@ -2492,10 +2571,236 @@ impl Database {
                     ai_conf,
                     ai_prov,
                     if is_archived { 1 } else { 0 },
+                    urgency_score,
+                    urgency_confidence,
+                    phishing_risk,
+                    if has_deadline { 1 } else { 0 },
+                    smart_rule_ids_json,
                     now,
                 ],
             )?;
             Ok(true)
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // Natural-Language Smart Rules (Schema v23)
+    // -------------------------------------------------------------------------
+
+    pub fn list_smart_rules(
+        &self,
+        account_id: Option<&str>,
+        only_enabled: bool,
+    ) -> Result<Vec<SmartRule>> {
+        self.with_read_connection(|conn| {
+            let mut sql = String::from(
+                "SELECT id, account_id, name, description, color, enabled, min_confidence, sort_order, created_at, updated_at
+                 FROM smart_rules
+                 WHERE 1=1",
+            );
+            let mut bound: Vec<rusqlite::types::Value> = Vec::new();
+            if let Some(aid) = account_id.map(str::trim).filter(|s| !s.is_empty()) {
+                bound.push(rusqlite::types::Value::Text(aid.to_string()));
+                sql.push_str(&format!(
+                    " AND (account_id IS NULL OR account_id = ?{})",
+                    bound.len()
+                ));
+            }
+            if only_enabled {
+                sql.push_str(" AND enabled = 1");
+            }
+            sql.push_str(" ORDER BY sort_order ASC, created_at ASC");
+
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(bound.iter()), |row| {
+                let created_at: String = row.get(8)?;
+                let updated_at: String = row.get(9)?;
+                Ok(SmartRule {
+                    id: row.get(0)?,
+                    account_id: row.get(1)?,
+                    name: row.get(2)?,
+                    description: row.get(3)?,
+                    color: row.get(4)?,
+                    enabled: row.get::<_, i64>(5)? != 0,
+                    min_confidence: row.get(6)?,
+                    sort_order: row.get::<_, i64>(7)? as i32,
+                    created_at: parse_rfc3339(&created_at)?,
+                    updated_at: parse_rfc3339(&updated_at)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn create_smart_rule(&self, req: &CreateSmartRuleRequest) -> Result<SmartRule> {
+        let name = req.name.trim();
+        let description = req.description.trim();
+        if name.is_empty() {
+            return Err(HearthError::Config("smart rule name cannot be empty".to_string()));
+        }
+        if description.is_empty() {
+            return Err(HearthError::Config(
+                "smart rule description cannot be empty".to_string(),
+            ));
+        }
+        let color = req
+            .color
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| c.starts_with('#') && (c.len() == 4 || c.len() == 7))
+            .unwrap_or("#6366F1")
+            .to_string();
+        let enabled = req.enabled.unwrap_or(true);
+        let min_confidence = req
+            .min_confidence
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.70)
+            .clamp(0.1, 0.99);
+        let account_id = req
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let id = format!("sr-{}", Uuid::new_v4().simple());
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+
+        self.with_connection(|conn| {
+            let next_order: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM smart_rules",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            conn.execute(
+                "INSERT INTO smart_rules (id, account_id, name, description, color, enabled, min_confidence, sort_order, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    id,
+                    account_id,
+                    name,
+                    description,
+                    color,
+                    if enabled { 1 } else { 0 },
+                    min_confidence,
+                    next_order,
+                    now_str,
+                    now_str,
+                ],
+            )?;
+            Ok(SmartRule {
+                id,
+                account_id,
+                name: name.to_string(),
+                description: description.to_string(),
+                color,
+                enabled,
+                min_confidence,
+                sort_order: next_order as i32,
+                created_at: now,
+                updated_at: now,
+            })
+        })
+    }
+
+    pub fn update_smart_rule(&self, req: &UpdateSmartRuleRequest) -> Result<SmartRule> {
+        let id = req.id.trim();
+        if id.is_empty() {
+            return Err(HearthError::Config("smart rule id is required".to_string()));
+        }
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        self.with_connection(|conn| {
+            let existing: Option<SmartRule> = conn
+                .query_row(
+                    "SELECT id, account_id, name, description, color, enabled, min_confidence, sort_order, created_at, updated_at
+                     FROM smart_rules WHERE id = ?1",
+                    params![id],
+                    |row| {
+                        let created_at: String = row.get(8)?;
+                        let updated_at: String = row.get(9)?;
+                        Ok(SmartRule {
+                            id: row.get(0)?,
+                            account_id: row.get(1)?,
+                            name: row.get(2)?,
+                            description: row.get(3)?,
+                            color: row.get(4)?,
+                            enabled: row.get::<_, i64>(5)? != 0,
+                            min_confidence: row.get(6)?,
+                            sort_order: row.get::<_, i64>(7)? as i32,
+                            created_at: parse_rfc3339(&created_at)?,
+                            updated_at: parse_rfc3339(&updated_at)?,
+                        })
+                    },
+                )
+                .optional()?;
+            let mut rule = existing
+                .ok_or_else(|| HearthError::NotFound(format!("smart rule '{id}' not found")))?;
+
+            if let Some(ref next_name) = req.name {
+                let trimmed = next_name.trim();
+                if trimmed.is_empty() {
+                    return Err(HearthError::Config("smart rule name cannot be empty".to_string()));
+                }
+                rule.name = trimmed.to_string();
+            }
+            if let Some(ref next_desc) = req.description {
+                let trimmed = next_desc.trim();
+                if trimmed.is_empty() {
+                    return Err(HearthError::Config(
+                        "smart rule description cannot be empty".to_string(),
+                    ));
+                }
+                rule.description = trimmed.to_string();
+            }
+            if let Some(ref next_color) = req.color {
+                let trimmed = next_color.trim();
+                if trimmed.starts_with('#') && (trimmed.len() == 4 || trimmed.len() == 7) {
+                    rule.color = trimmed.to_string();
+                }
+            }
+            if let Some(enabled) = req.enabled {
+                rule.enabled = enabled;
+            }
+            if let Some(mc) = req.min_confidence.filter(|v| v.is_finite()) {
+                rule.min_confidence = mc.clamp(0.1, 0.99);
+            }
+            if let Some(order) = req.sort_order {
+                rule.sort_order = order;
+            }
+            rule.updated_at = now;
+
+            conn.execute(
+                "UPDATE smart_rules
+                 SET name = ?2, description = ?3, color = ?4, enabled = ?5,
+                     min_confidence = ?6, sort_order = ?7, updated_at = ?8
+                 WHERE id = ?1",
+                params![
+                    rule.id,
+                    rule.name,
+                    rule.description,
+                    rule.color,
+                    if rule.enabled { 1 } else { 0 },
+                    rule.min_confidence,
+                    rule.sort_order as i64,
+                    now_str,
+                ],
+            )?;
+            Ok(rule)
+        })
+    }
+
+    pub fn delete_smart_rule(&self, rule_id: &str) -> Result<()> {
+        let id = rule_id.trim();
+        self.with_connection(|conn| {
+            conn.execute("DELETE FROM smart_rules WHERE id = ?1", params![id])?;
+            Ok(())
         })
     }
 
@@ -4281,7 +4586,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open in-memory db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
         assert!(!db.needs_v4_reclassify().unwrap());
         assert!(!db.needs_v6_reclassify().unwrap());
@@ -4327,7 +4632,7 @@ mod tests {
         db.run_migrations().expect("re-run migrations idempotently");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
 
         let categories = db.list_categories().unwrap();
@@ -4782,7 +5087,7 @@ mod tests {
         let db = Database::init(conn, false, None, None).expect("upgrade v3 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
         assert!(db.needs_v4_reclassify().unwrap());
         assert!(db.needs_v6_reclassify().unwrap());
@@ -5090,7 +5395,7 @@ mod tests {
         let db = Database::init(conn, false, None, None).expect("upgrade v4 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
 
         // Existing Gmail OAuth account and child rows survive intact.
@@ -5360,7 +5665,7 @@ mod tests {
         let db = Database::init(conn, false, None, None).expect("upgrade v5 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
         assert!(db.needs_v6_reclassify().unwrap());
 
@@ -5618,6 +5923,7 @@ mod tests {
                     needs_reply_source: Some(Some("rule".into())),
                     ai_confidence: Some(Some(0.85)),
                     ai_provider_id: Some(Some("local".into())),
+                    decision_signals: None,
                     respect_manual: true,
                 },
             )
@@ -5852,7 +6158,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open fresh db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
 
         let allowlist_count: i64 = db
@@ -5991,7 +6297,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v7 -> v8 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
 
         // 1. Zero allowlist rows remain (seeded + user-added all deleted).
@@ -6061,7 +6367,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent run_migrations on reopen");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
         assert_eq!(reopened.list_sender_rules(None, None).unwrap(), rules);
         assert_eq!(read_nr(&reopened, "thr-allow-1"), (false, None));
@@ -6416,7 +6722,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v9 -> v10 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
         assert!(db.table_names().unwrap().contains(&"send_queue".to_string()));
 
@@ -6481,7 +6787,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent migrations");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -6751,7 +7057,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v11 -> v12 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
 
         let row = crate::send_queue::get_queued_send(&db, "sq-v11")
@@ -6889,7 +7195,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v12 -> v13 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
         assert!(!crate::draft_sync::is_draft_sync_disclosure_shown(&db).unwrap());
 
@@ -7172,7 +7478,7 @@ mod tests {
         let db = Database::open_file(&db_path).unwrap();
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
 
         // Backfilled sort_seconds matches 2026-06-01T10:00:00Z (1780308000).
@@ -7259,7 +7565,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v14 -> v15 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         );
         assert!(db.list_spaces().unwrap().is_empty());
         assert_eq!(db.get_active_space_id().unwrap(), None);
@@ -7702,5 +8008,129 @@ mod tests {
         writer.join().unwrap();
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].id, "thr-wal");
+    }
+
+    #[test]
+    fn smart_rules_crud_and_thread_decision_signals_roundtrip_and_filter() {
+        let db = Database::open_in_memory().unwrap();
+        let now = Utc::now().to_rfc3339();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-sr', 'imap', 'user@example.com', ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, last_message_at, created_at, updated_at)
+                 VALUES ('t-nda', 'acc-sr', 'p-nda', 'Mutual NDA redlines', 'Need sign-off by Friday', '[]', ?1, ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, last_message_at, created_at, updated_at)
+                 VALUES ('t-fyi', 'acc-sr', 'p-fyi', 'Weekly coffee notes', 'Just sharing notes', '[]', ?1, ?1, ?1)",
+                params![now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // CRUD on smart_rules
+        let rule = db
+            .create_smart_rule(&CreateSmartRuleRequest {
+                account_id: None,
+                name: "Legal & Contracts".to_string(),
+                description: "NDAs, vendor contracts, or legal redlines".to_string(),
+                color: Some("#059669".to_string()),
+                enabled: Some(true),
+                min_confidence: Some(0.75),
+            })
+            .unwrap();
+        assert!(rule.id.starts_with("sr-"));
+        assert_eq!(rule.color, "#059669");
+        assert!((rule.min_confidence - 0.75).abs() < 1e-6);
+
+        let listed = db.list_smart_rules(Some("acc-sr"), true).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, rule.id);
+
+        let updated_rule = db
+            .update_smart_rule(&UpdateSmartRuleRequest {
+                id: rule.id.clone(),
+                name: Some("Legal & NDAs".to_string()),
+                description: None,
+                color: None,
+                enabled: Some(true),
+                min_confidence: Some(0.80),
+                sort_order: Some(2),
+            })
+            .unwrap();
+        assert_eq!(updated_rule.name, "Legal & NDAs");
+        assert_eq!(updated_rule.sort_order, 2);
+
+        // Persist multi-signal decision output on t-nda
+        let ok = db
+            .update_thread_classification_v6(
+                "t-nda",
+                &ThreadClassificationUpdate {
+                    category_id: Some(Some("cat-primary".to_string())),
+                    classification_source: Some(Some("model".to_string())),
+                    needs_reply: Some(true),
+                    needs_reply_source: Some(Some("model".to_string())),
+                    ai_confidence: Some(Some(0.97)),
+                    ai_provider_id: Some(Some("gemini".to_string())),
+                    decision_signals: Some(Some(ThreadDecisionSignals {
+                        urgency_score: Some(3.4),
+                        urgency_confidence: Some(0.86),
+                        phishing_risk: Some(0.03),
+                        has_deadline: true,
+                        smart_rule_ids: vec![rule.id.clone()],
+                    })),
+                    respect_manual: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(ok);
+
+        // Filter by smart_rule_id and min_urgency
+        let by_rule = db
+            .query_threads(ThreadQuery {
+                account_id: Some("acc-sr"),
+                smart_rule_id: Some(&rule.id),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(by_rule.len(), 1);
+        assert_eq!(by_rule[0].id, "t-nda");
+        let sig = by_rule[0].decision_signals.as_ref().expect("signals present");
+        assert!((sig.urgency_score.unwrap() - 3.4).abs() < 1e-6);
+        assert!(sig.has_deadline);
+        assert_eq!(sig.smart_rule_ids, vec![rule.id.clone()]);
+
+        let urgent = db
+            .query_threads(ThreadQuery {
+                account_id: Some("acc-sr"),
+                min_urgency: Some(3.0),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(urgent.len(), 1);
+        assert_eq!(urgent[0].id, "t-nda");
+
+        // Threads without signals omit `decision_signals` (None)
+        let all = db
+            .query_threads(ThreadQuery {
+                account_id: Some("acc-sr"),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        let fyi = all.iter().find(|t| t.id == "t-fyi").unwrap();
+        assert!(fyi.decision_signals.is_none());
+
+        db.delete_smart_rule(&rule.id).unwrap();
+        assert!(db.list_smart_rules(None, false).unwrap().is_empty());
     }
 }

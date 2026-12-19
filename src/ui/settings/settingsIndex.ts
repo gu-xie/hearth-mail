@@ -256,6 +256,17 @@ export function getSettingsSearchItems(
       keywords: "fallback order chain backup priority",
     },
     {
+      id: "ai-smart-rules",
+      title: "Natural-Language Smart Rules",
+      description:
+        "Tag and filter emails using plain-English rules evaluated in the same single Decision pass.",
+      tab: "ai",
+      aiSubtab: "classifier",
+      sectionLabel: "AI · Sorter",
+      keywords:
+        "smart rules natural language folders tags gemini decision urgency phishing deadline semantic search",
+    },
+    {
       id: "ai-classifier-lab",
       title: "Classifier Test Area",
       description:

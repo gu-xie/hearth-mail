@@ -2,6 +2,7 @@
 //! `ClassifierRouter` orchestration (fallbacks, timeouts, privacy guards, compare mode,
 //! connection testing, and `network_log` auditing).
 
+pub mod batch_engine;
 pub mod error;
 pub mod eval;
 mod http;
@@ -11,6 +12,11 @@ pub mod router;
 pub mod rule_config;
 pub mod rules;
 
+pub use batch_engine::{
+    ActiveClassifierCapabilities, BatchClassifyItem, CorrectionExample, RankedSearchCandidate,
+    SearchCandidateInput, SearchRerankReport, SmartRuleSpec, MAX_IN_CONTEXT_CORRECTIONS,
+    MAX_QUESTIONS_PER_BATCH, MAX_SEARCH_RERANK_CANDIDATES, URGENCY_SCORE_CRITERIA,
+};
 pub use error::{ClassifyError, ClassifyResult};
 pub use network_log::{
     privacy_badge_for_url, DatabaseNetworkLogSink, InMemoryNetworkLogSink, NetworkLogSink,

@@ -1,19 +1,21 @@
-import type {
-  AccountTabSource,
-  Calendar,
-  CalendarEvent,
-  CalendarRsvpStatus,
-  ClassifierProfileKind,
-  ColorPalette,
-  DarkEmailMode,
-  DarkEmailSenderPref,
-  DraftSyncState,
-  ListThreadsRequest,
-  OpQueueItem,
-  OutboxItem,
-  PrivacyBadge,
-  SenderBundlePref,
-  Space,
+import {
+  hearthApi,
+  type AccountTabSource,
+  type Calendar,
+  type CalendarEvent,
+  type CalendarRsvpStatus,
+  type ClassifierProfileKind,
+  type ColorPalette,
+  type DarkEmailMode,
+  type DarkEmailSenderPref,
+  type DraftSyncState,
+  type ListThreadsRequest,
+  type OpQueueItem,
+  type OutboxItem,
+  type PrivacyBadge,
+  type SenderBundlePref,
+  type SmartRule,
+  type Space,
 } from "../../contracts";
 import { normalizeDarkEmailSenderKey } from "../settings/configUtils";
 import type { SettingsTabId } from "../settings/SettingsPanel";
@@ -276,6 +278,8 @@ export interface SplitInboxViewProps {
   onDismissClassifyNotice?: () => void;
   onOpenAiSettings?: () => void;
   senderBundlePrefs?: SenderBundlePref[];
+  /** Optional preloaded Smart Rules (primarily for tests/demo; live mode loads via Tauri). */
+  initialSmartRules?: SmartRule[];
   onSetSenderBundleEnabled?: (
     senderKey: string,
     enabled: boolean,
@@ -513,7 +517,7 @@ export function SplitInboxView({
   onLoadOlderThreads,
   searchThreads,
   activeClassifierId = "off",
-  activeClassifierKind: _activeClassifierKind = "off",
+  activeClassifierKind = "off",
   isClassifying = false,
   classifyNotice = null,
   classifyError = null,
@@ -522,6 +526,7 @@ export function SplitInboxView({
   onDismissClassifyNotice,
   onOpenAiSettings,
   senderBundlePrefs,
+  initialSmartRules,
   onSetSenderBundleEnabled,
   onSenderRulesChanged,
   openThreadRequest = null,
@@ -626,6 +631,34 @@ export function SplitInboxView({
   const [localBundlePrefs, setLocalBundlePrefs] = useState<SenderBundlePref[]>(
     () => senderBundlePrefs ?? DEFAULT_SENDER_BUNDLE_PREFS,
   );
+  const [smartRules, setSmartRules] = useState<SmartRule[]>(
+    () => initialSmartRules ?? [],
+  );
+  const [activeSmartRuleId, setActiveSmartRuleId] = useState<string | null>(null);
+  const [urgentOnlyFilter, setUrgentOnlyFilter] = useState(false);
+  useEffect(() => {
+    if (initialSmartRules) {
+      setSmartRules(initialSmartRules);
+    }
+  }, [initialSmartRules]);
+  useEffect(() => {
+    if (!enableTauriEvents) return;
+    let cancelled = false;
+    const refresh = () => {
+      hearthApi
+        .listSmartRules()
+        .then((rules) => {
+          if (!cancelled && Array.isArray(rules)) setSmartRules(rules);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    window.addEventListener("hearth:smart-rules-changed", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("hearth:smart-rules-changed", refresh);
+    };
+  }, [enableTauriEvents]);
   useEffect(() => {
     if (senderBundlePrefs) {
       setLocalBundlePrefs(senderBundlePrefs);
@@ -881,7 +914,7 @@ export function SplitInboxView({
     };
   }, [enableTauriEvents]);
 
-  const visibleThreads = useMemo(
+  const baseVisibleThreads = useMemo(
     () =>
       filterInboxThreads(state.threads, {
         accountId: state.accountId,
@@ -901,6 +934,49 @@ export function SplitInboxView({
       state.folder,
     ],
   );
+  const enabledSmartRules = useMemo(
+    () => smartRules.filter((r) => r.enabled),
+    [smartRules],
+  );
+  const urgentThreadCount = useMemo(
+    () =>
+      baseVisibleThreads.filter(
+        (t) =>
+          typeof t.decision_signals?.urgency_score === "number" &&
+          t.decision_signals.urgency_score >= 3.0,
+      ).length,
+    [baseVisibleThreads],
+  );
+  const smartRuleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of baseVisibleThreads) {
+      for (const id of t.decision_signals?.smart_rule_ids ?? []) {
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [baseVisibleThreads]);
+  const visibleThreads = useMemo(() => {
+    if (!urgentOnlyFilter && !activeSmartRuleId) return baseVisibleThreads;
+    return baseVisibleThreads.filter((t) => {
+      if (
+        urgentOnlyFilter &&
+        !(
+          typeof t.decision_signals?.urgency_score === "number" &&
+          t.decision_signals.urgency_score >= 3.0
+        )
+      ) {
+        return false;
+      }
+      if (
+        activeSmartRuleId &&
+        !(t.decision_signals?.smart_rule_ids ?? []).includes(activeSmartRuleId)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [baseVisibleThreads, urgentOnlyFilter, activeSmartRuleId]);
   visibleThreadsRef.current = visibleThreads;
   inTurnRemovedIdsRef.current.clear();
 
@@ -4870,7 +4946,69 @@ export function SplitInboxView({
               </span>
             </div>
           )}
-          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} activeSpace={activeSpace} spaceAccountIds={spaceAccountIdsList} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
+          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} activeSpace={activeSpace} spaceAccountIds={spaceAccountIdsList} threads={threads} fetched={fetchedThreadsById} search={searchThreads} onRerankSearch={enableTauriEvents && activeClassifierKind === "gemini_decision" ? (q, scope) => hearthApi.rerankSearch({ query: q, account_id: scope.accountId, space_id: scope.spaceId, folder: scope.folder }) : undefined} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
+          {state.folder === "inbox" &&
+            !isLoadingList &&
+            (urgentThreadCount > 0 || enabledSmartRules.length > 0 || urgentOnlyFilter || activeSmartRuleId) && (
+              <div
+                className="smart-filter-strip"
+                role="toolbar"
+                aria-label="Urgency and Smart Rule filters"
+                data-testid="smart-filter-strip"
+              >
+                {(urgentThreadCount > 0 || urgentOnlyFilter) && (
+                  <button
+                    type="button"
+                    className={`smart-filter-chip urgent${urgentOnlyFilter ? " active" : ""}`}
+                    aria-pressed={urgentOnlyFilter}
+                    data-testid="inbox-filter-urgent"
+                    onClick={() => setUrgentOnlyFilter((prev) => !prev)}
+                  >
+                    <span>Urgent</span>
+                    <span className="smart-filter-count tabular">{urgentThreadCount}</span>
+                  </button>
+                )}
+                {enabledSmartRules.map((rule) => {
+                  const count = smartRuleCounts.get(rule.id) ?? 0;
+                  const active = activeSmartRuleId === rule.id;
+                  return (
+                    <button
+                      key={rule.id}
+                      type="button"
+                      className={`smart-filter-chip${active ? " active" : ""}`}
+                      aria-pressed={active}
+                      data-testid={`inbox-filter-smart-rule-${rule.id}`}
+                      title={rule.description}
+                      onClick={() =>
+                        setActiveSmartRuleId((prev) => (prev === rule.id ? null : rule.id))
+                      }
+                    >
+                      <span
+                        className="cat-pill-dot"
+                        style={{ background: rule.color }}
+                      />
+                      <span>{rule.name}</span>
+                      {count > 0 && (
+                        <span className="smart-filter-count tabular">{count}</span>
+                      )}
+                    </button>
+                  );
+                })}
+                {(urgentOnlyFilter || activeSmartRuleId) && (
+                  <button
+                    type="button"
+                    className="smart-filter-clear"
+                    data-testid="inbox-filter-clear"
+                    onClick={() => {
+                      setUrgentOnlyFilter(false);
+                      setActiveSmartRuleId(null);
+                    }}
+                  >
+                    Clear filter
+                  </button>
+                )}
+              </div>
+            )}
           {selectedThreadsForBulk.length > 0 && !isLoadingList && (
             <div className="bulk-triage-bar" role="toolbar" aria-label="Bulk triage actions">
               <span className="bulk-triage-count tabular">
@@ -5038,6 +5176,10 @@ export function SplitInboxView({
             onForwardThread={(t) => handleForward(resolveOriginalThread(t))}
             onContextMenuOpenChange={setContextMenuOpen}
             onVisibleThreadsChange={handleVisibleThreadsChange}
+            smartRules={smartRules}
+            onClickSmartRule={(ruleId) =>
+              setActiveSmartRuleId((prev) => (prev === ruleId ? null : ruleId))
+            }
             keyboardContextMenuEnabled={
               shortcutsEnabled &&
               !state.paletteOpen &&
@@ -5089,6 +5231,7 @@ export function SplitInboxView({
           account={selectedThreadAccount}
           category={readerThreadCategory}
           subCategory={readerThreadSubCategory}
+          smartRules={smartRules}
           burstSettling={readerBurstSettling}
           fastEnter={readerBurstTransition}
           isPreview={Boolean(readerThread && !selectedFetchedThread && !fetchedThreadsById?.[readerThread.id] && !loadedFetchedMap[readerThread.id])}

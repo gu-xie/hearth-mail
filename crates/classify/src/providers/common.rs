@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use chrono::Utc;
 use hearth_core::{
-    DecisionRequest, DecisionResponse, HealthStatus, HearthError, LabelScore, ProviderHealth,
-    Result, SecretStore,
+    DecisionRequest, DecisionResponse, DecisionTaskKind, HealthStatus, HearthError, LabelScore,
+    MultiDecisionAnswer, MultiDecisionQuestion, MultiDecisionRequest, MultiDecisionResponse,
+    ProviderHealth, Result, SecretStore,
 };
 use reqwest::Client;
 use serde::Serialize;
@@ -463,4 +464,217 @@ fn parse_scores(raw: Option<&Value>) -> Result<Vec<LabelScore>> {
     Err(HearthError::Serialization(
         "decision 'scores' must be an array or object".to_string(),
     ))
+}
+
+/// Serializes a map of [`MultiDecisionQuestion`] entries into the wire JSON object accepted
+/// by Gemini Decisions API (`/v1beta/decisions`) and TypeSafe System One (`/v1/systemone`).
+pub(crate) fn serialize_multi_questions(
+    questions: &BTreeMap<String, MultiDecisionQuestion>,
+    allow_score: bool,
+) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    for (key, q) in questions {
+        match q {
+            MultiDecisionQuestion::Choice {
+                instructions,
+                criteria,
+            } => {
+                out.insert(
+                    key.clone(),
+                    serde_json::json!({
+                        "type": "choice",
+                        "instructions": instructions,
+                        "criteria": criteria,
+                    }),
+                );
+            }
+            MultiDecisionQuestion::Noul { instructions } => {
+                out.insert(
+                    key.clone(),
+                    serde_json::json!({
+                        "type": "noul",
+                        "instructions": instructions,
+                    }),
+                );
+            }
+            MultiDecisionQuestion::Score {
+                instructions,
+                criteria,
+            } => {
+                if allow_score {
+                    out.insert(
+                        key.clone(),
+                        serde_json::json!({
+                            "type": "score",
+                            "instructions": instructions,
+                            "criteria": criteria,
+                        }),
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parses a multi-question `answers` JSON payload from Gemini Decisions API or TypeSafe Jev.
+pub(crate) fn parse_multi_decision_response(
+    provider_id: &str,
+    default_model: &str,
+    leaves_device: bool,
+    req: &MultiDecisionRequest,
+    body: &[u8],
+    measured_latency_ms: u64,
+) -> Result<MultiDecisionResponse> {
+    let val: Value = serde_json::from_slice(body).map_err(|e| {
+        HearthError::Serialization(format!("failed to decode multi-decision JSON response: {e}"))
+    })?;
+    let obj = val.as_object().ok_or_else(|| {
+        HearthError::Serialization("multi-decision response JSON must be an object".to_string())
+    })?;
+    let answers_obj = obj
+        .get("answers")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| {
+            HearthError::Serialization("multi-decision response missing 'answers' object".to_string())
+        })?;
+
+    let model = obj
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or(default_model)
+        .to_string();
+
+    let input_tokens = obj.get("usage").and_then(|u| {
+        u.get("total_input_tokens")
+            .or_else(|| u.get("input_tokens"))
+            .or_else(|| u.get("total_tokens"))
+            .and_then(|v| v.as_u64())
+    });
+
+    let mut answers = BTreeMap::new();
+    for (q_key, raw_ans) in answers_obj {
+        let Some(ans) = raw_ans.as_object() else {
+            continue;
+        };
+        let q_type = ans
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("choice")
+            .to_ascii_lowercase();
+
+        match q_type.as_str() {
+            "noul" => {
+                let prob = ans
+                    .get("noul")
+                    .or_else(|| ans.get("probability"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                if !prob.is_finite() {
+                    continue;
+                }
+                let prob = prob.clamp(0.0, 1.0);
+                let conf = ans
+                    .get("confidence")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.clamp(0.0, 1.0))
+                    .unwrap_or(prob);
+                answers.insert(
+                    q_key.clone(),
+                    MultiDecisionAnswer {
+                        kind: DecisionTaskKind::YesNo,
+                        choice: None,
+                        confidence: conf,
+                        noul: Some(prob),
+                        score: None,
+                        probabilities: Vec::new(),
+                    },
+                );
+            }
+            "score" => {
+                let score_val = ans
+                    .get("score")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite());
+                let conf = ans
+                    .get("confidence")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.clamp(0.0, 1.0))
+                    .unwrap_or(0.0);
+                let probs = parse_scores(ans.get("probabilities")).unwrap_or_default();
+                answers.insert(
+                    q_key.clone(),
+                    MultiDecisionAnswer {
+                        kind: DecisionTaskKind::Score,
+                        choice: None,
+                        confidence: conf,
+                        noul: None,
+                        score: score_val,
+                        probabilities: probs,
+                    },
+                );
+            }
+            _ => {
+                let probs =
+                    parse_scores(ans.get("probabilities").or_else(|| ans.get("scores")))
+                        .unwrap_or_default();
+                let mut choice = ans
+                    .get("choice")
+                    .or_else(|| ans.get("label"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let mut conf = ans
+                    .get("confidence")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite());
+                if choice.is_none() && !probs.is_empty() {
+                    if let Some(best) = probs
+                        .iter()
+                        .max_by(|a, b| a.probability.total_cmp(&b.probability))
+                    {
+                        choice = Some(best.label.clone());
+                        if conf.is_none() {
+                            conf = Some(best.probability);
+                        }
+                    }
+                }
+                let confidence = conf
+                    .unwrap_or_else(|| {
+                        choice
+                            .as_deref()
+                            .and_then(|c| probs.iter().find(|s| s.label == c))
+                            .map(|s| s.probability)
+                            .unwrap_or(0.0)
+                    })
+                    .clamp(0.0, 1.0);
+                answers.insert(
+                    q_key.clone(),
+                    MultiDecisionAnswer {
+                        kind: DecisionTaskKind::Choice,
+                        choice,
+                        confidence,
+                        noul: None,
+                        score: None,
+                        probabilities: probs,
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(MultiDecisionResponse {
+        request_id: req.request_id.clone(),
+        provider_id: provider_id.to_string(),
+        model,
+        answers,
+        latency_ms: obj
+            .get("latency_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(measured_latency_ms),
+        leaves_device,
+        input_tokens,
+    })
 }

@@ -2,7 +2,7 @@ import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { isWindows } from "../shared/platform";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Account, Category, Thread } from "../../contracts";
+import type { Account, Category, SmartRule, Thread } from "../../contracts";
 import { cleanPreviewText, formatSenderShort, formatTimestamp } from "../thread/sanitize";
 import { formatSnoozeIso } from "./snoozeTime";
 import {
@@ -94,6 +94,10 @@ export interface VirtualizedThreadListProps {
   onVisibleThreadsChange?: (visibleThreads: Thread[]) => void;
   /** Whether keyboard context menu shortcuts (Menu key / Shift+F10 on Windows) are active. */
   keyboardContextMenuEnabled?: boolean;
+  /** Optional user-defined Smart Rules for resolving matched rule badges on rows. */
+  smartRules?: readonly SmartRule[];
+  /** Optional click handler when a user clicks a Smart Rule pill on a row to filter by it. */
+  onClickSmartRule?: (ruleId: string) => void;
 }
 
 /**
@@ -322,7 +326,16 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
   onContextMenuOpenChange,
   onVisibleThreadsChange,
   keyboardContextMenuEnabled = true,
+  smartRules,
+  onClickSmartRule,
 }: VirtualizedThreadListProps) {
+  const smartRuleById = useMemo(() => {
+    const map = new Map<string, SmartRule>();
+    if (smartRules) {
+      for (const r of smartRules) map.set(r.id, r);
+    }
+    return map;
+  }, [smartRules]);
   const incomingListItems: ThreadListItem[] = useMemo(
     () =>
       items ??
@@ -1908,43 +1921,126 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
 
                 <div className="row-line-3">
                   <span className="row-snippet">{cleanPreviewText(thread.snippet)}</span>
-                  {(showNeedsReplyBadge ||
-                    (showSubCategoryPills && subCat) ||
-                    (showCategoryPills && categoryLabel)) && (
-                    <div className="row-pills">
-                      {showNeedsReplyBadge && (
-                        <span
-                          className="needs-reply-badge"
-                          data-testid="needs-reply-badge"
-                          title="Needs Reply"
-                        >
-                          Needs Reply
-                        </span>
-                      )}
-                      {showSubCategoryPills && subCat && (
-                        <span
-                          className="cat-pill sub-cat-pill"
-                          data-testid={`sub-cat-pill-${subCat.slug}`}
-                          title={`Updates › ${subCat.name}`}
-                        >
+                  {(() => {
+                    const signals = thread.decision_signals;
+                    const showPhishingBadge =
+                      typeof signals?.phishing_risk === "number" && signals.phishing_risk >= 0.7;
+                    const showUrgencyBadge =
+                      !showPhishingBadge &&
+                      typeof signals?.urgency_score === "number" &&
+                      signals.urgency_score >= 3.0;
+                    const showDeadlineBadge =
+                      !showPhishingBadge && !showUrgencyBadge && Boolean(signals?.has_deadline);
+                    const matchedSmartRules = (signals?.smart_rule_ids ?? [])
+                      .map((id) => smartRuleById.get(id))
+                      .filter((r): r is SmartRule => Boolean(r))
+                      .slice(0, 2);
+                    const hasAnyPill =
+                      showNeedsReplyBadge ||
+                      showPhishingBadge ||
+                      showUrgencyBadge ||
+                      showDeadlineBadge ||
+                      matchedSmartRules.length > 0 ||
+                      (showSubCategoryPills && Boolean(subCat)) ||
+                      (showCategoryPills && Boolean(categoryLabel));
+                    if (!hasAnyPill) return null;
+                    return (
+                      <div className="row-pills">
+                        {showPhishingBadge && (
                           <span
-                            className="cat-pill-dot"
-                            style={{ background: subCat.color ?? "var(--accent)" }}
-                          />
-                          <span>{subCat.name}</span>
-                        </span>
-                      )}
-                      {showCategoryPills && categoryLabel && (
-                        <span className="cat-pill" title={`Category: ${categoryLabel}`}>
+                            className="signal-badge phishing-risk-badge"
+                            data-testid="phishing-risk-badge"
+                            title={`Possible phishing (${Math.round((signals?.phishing_risk ?? 0) * 100)}%)`}
+                          >
+                            Phishing risk
+                          </span>
+                        )}
+                        {showUrgencyBadge && (
                           <span
-                            className="cat-pill-dot"
-                            style={{ background: categoryDotColor }}
-                          />
-                          <span>{categoryLabel}</span>
-                        </span>
-                      )}
-                    </div>
-                  )}
+                            className="signal-badge urgency-badge"
+                            data-testid="urgency-badge"
+                            title={`High urgency (${(signals?.urgency_score ?? 0).toFixed(1)}/4)`}
+                          >
+                            Urgent
+                          </span>
+                        )}
+                        {showDeadlineBadge && (
+                          <span
+                            className="signal-badge deadline-badge"
+                            data-testid="deadline-badge"
+                            title="Contains a concrete deadline or scheduling request"
+                          >
+                            Deadline
+                          </span>
+                        )}
+                        {showNeedsReplyBadge && (
+                          <span
+                            className="needs-reply-badge"
+                            data-testid="needs-reply-badge"
+                            title="Needs Reply"
+                          >
+                            Needs Reply
+                          </span>
+                        )}
+                        {matchedSmartRules.map((rule) =>
+                          onClickSmartRule ? (
+                            <button
+                              key={rule.id}
+                              type="button"
+                              className="cat-pill smart-rule-pill clickable"
+                              data-testid={`smart-rule-pill-${rule.id}`}
+                              title={`Filter by Smart Rule: ${rule.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClickSmartRule(rule.id);
+                              }}
+                            >
+                              <span
+                                className="cat-pill-dot"
+                                style={{ background: rule.color }}
+                              />
+                              <span>{rule.name}</span>
+                            </button>
+                          ) : (
+                            <span
+                              key={rule.id}
+                              className="cat-pill smart-rule-pill"
+                              data-testid={`smart-rule-pill-${rule.id}`}
+                              title={`Smart Rule: ${rule.name}`}
+                            >
+                              <span
+                                className="cat-pill-dot"
+                                style={{ background: rule.color }}
+                              />
+                              <span>{rule.name}</span>
+                            </span>
+                          ),
+                        )}
+                        {showSubCategoryPills && subCat && (
+                          <span
+                            className="cat-pill sub-cat-pill"
+                            data-testid={`sub-cat-pill-${subCat.slug}`}
+                            title={`Updates › ${subCat.name}`}
+                          >
+                            <span
+                              className="cat-pill-dot"
+                              style={{ background: subCat.color ?? "var(--accent)" }}
+                            />
+                            <span>{subCat.name}</span>
+                          </span>
+                        )}
+                        {showCategoryPills && categoryLabel && (
+                          <span className="cat-pill" title={`Category: ${categoryLabel}`}>
+                            <span
+                              className="cat-pill-dot"
+                              style={{ background: categoryDotColor }}
+                            />
+                            <span>{categoryLabel}</span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             );

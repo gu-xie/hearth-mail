@@ -172,6 +172,7 @@ fn seed_test_account_and_threads(state: &AppState) {
                 ai_confidence: None,
                 ai_provider_id: None,
                 classification_source: None,
+                decision_signals: None,
                 created_at: ts,
                 updated_at: ts,
             },

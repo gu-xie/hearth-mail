@@ -1001,7 +1001,8 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
                     needs_reply, needs_reply_source,
                     is_unread, is_starred, is_archived, is_trashed, snoozed_until,
                     last_message_at, message_count, ai_confidence, ai_provider_id,
-                    classification_source, created_at, updated_at
+                    classification_source, created_at, updated_at,
+                    urgency_score, urgency_confidence, phishing_risk, has_deadline, smart_rule_ids_json
              FROM threads
              WHERE id = ?1",
         )?;
@@ -1020,6 +1021,21 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
                     let last_message_at: String = row.get(16)?;
                     let created_at: String = row.get(21)?;
                     let updated_at: String = row.get(22)?;
+                    let urgency_score: Option<f64> = row.get(23)?;
+                    let urgency_confidence: Option<f64> = row.get(24)?;
+                    let phishing_risk: Option<f64> = row.get(25)?;
+                    let has_deadline: bool = row.get::<_, i64>(26)? != 0;
+                    let smart_rule_ids_raw: String = row.get(27)?;
+                    let smart_rule_ids: Vec<String> =
+                        serde_json::from_str(&smart_rule_ids_raw).unwrap_or_default();
+                    let sig = hearth_core::ThreadDecisionSignals {
+                        urgency_score,
+                        urgency_confidence,
+                        phishing_risk,
+                        has_deadline,
+                        smart_rule_ids,
+                    };
+                    let decision_signals = if sig.is_empty() { None } else { Some(sig) };
                     Ok(Thread {
                         id: row.get(0)?,
                         account_id: row.get(1)?,
@@ -1043,6 +1059,7 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
                         ai_confidence: row.get(18)?,
                         ai_provider_id: row.get(19)?,
                         classification_source: row.get(20)?,
+                        decision_signals,
                         created_at: parse_rfc3339(&created_at)?,
                         updated_at: parse_rfc3339(&updated_at)?,
                     })

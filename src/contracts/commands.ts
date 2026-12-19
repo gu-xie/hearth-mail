@@ -74,9 +74,12 @@ import type {
   ReleaseNotesResult,
   ResetEncryptedMailCacheResult,
   SendAllQueuedResult,
+  SemanticSearchRerankRequest,
+  SemanticSearchRerankResult,
   SenderBundlePref,
   SenderRule,
   SenderRuleSource,
+  SmartRule,
   SendIntentCheckResult,
   SendIntentRecord,
   SendMessageRequest,
@@ -90,6 +93,7 @@ import type {
   ConnectCalDavRequest,
   CreateCalendarEventRequest,
   CreateCalendarRequest,
+  CreateSmartRuleRequest,
   GoogleCalendarAccountStatus,
   GoogleCalendarSyncResult,
   TestCalDavRequest,
@@ -112,6 +116,7 @@ import type {
   UnsubscribeResult,
   UpdateCheckResult,
   UpdateDraftAttachmentRequest,
+  UpdateSmartRuleRequest,
   UpdateSpaceRequest,
   UpsertSenderRuleRequest,
   WhatsNewState,
@@ -229,6 +234,11 @@ export const HEARTH_COMMANDS = {
   DELETE_SENDER_RULE: "delete_sender_rule",
   LIST_SENDER_BUNDLE_PREFS: "list_sender_bundle_prefs",
   SET_SENDER_BUNDLE_ENABLED: "set_sender_bundle_enabled",
+  LIST_SMART_RULES: "list_smart_rules",
+  CREATE_SMART_RULE: "create_smart_rule",
+  UPDATE_SMART_RULE: "update_smart_rule",
+  DELETE_SMART_RULE: "delete_smart_rule",
+  RERANK_SEARCH: "rerank_search",
   REVERT_MOVE_CATEGORY_SENDER_RULE: "revert_move_category_sender_rule",
   LIST_ACCOUNT_TAB_SOURCES: "list_account_tab_sources",
   TEST_IMAP_CONNECTION: "test_imap_connection",
@@ -1153,4 +1163,26 @@ export const hearthApi = {
   /** Lists recent Sweep runs (newest first) for audit and undo across restarts. */
   listSweepRuns: (limit?: number): Promise<SweepRun[]> =>
     invoke(HEARTH_COMMANDS.LIST_SWEEP_RUNS, { limit: limit ?? null }),
+
+  /** Lists natural-language Smart Rules evaluated in a single Decisions pass. */
+  listSmartRules: (accountId?: string | null): Promise<SmartRule[]> =>
+    invoke(HEARTH_COMMANDS.LIST_SMART_RULES, { accountId: accountId ?? null }),
+
+  /** Creates a new natural-language Smart Rule. */
+  createSmartRule: (req: CreateSmartRuleRequest): Promise<SmartRule> =>
+    invoke(HEARTH_COMMANDS.CREATE_SMART_RULE, { req }),
+
+  /** Updates an existing natural-language Smart Rule (name, description, color, enabled, min_confidence). */
+  updateSmartRule: (req: UpdateSmartRuleRequest): Promise<SmartRule> =>
+    invoke(HEARTH_COMMANDS.UPDATE_SMART_RULE, { req }),
+
+  /** Deletes a natural-language Smart Rule by ID. */
+  deleteSmartRule: (ruleId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.DELETE_SMART_RULE, { ruleId }),
+
+  /** Reranks local FTS5 search candidates against a natural-language query in a single Decision 2 score pass. */
+  rerankSearch: (
+    req: SemanticSearchRerankRequest,
+  ): Promise<SemanticSearchRerankResult> =>
+    invoke(HEARTH_COMMANDS.RERANK_SEARCH, { req }),
 };

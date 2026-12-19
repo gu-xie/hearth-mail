@@ -1740,6 +1740,7 @@ async fn cloud_classifier_without_api_key_makes_zero_http_requests_and_zero_netw
                 mode: ClassificationMode::GmailCategories,
                 latest_message_label_ids: None,
                 resolved_gmail_category: None,
+                ..Default::default()
             },
             None,
         )
@@ -2111,6 +2112,7 @@ async fn gmail_categories_on_makes_zero_model_calls_outside_updates_and_restrict
                     mode: ClassificationMode::GmailCategories,
                     latest_message_label_ids: case.latest_labels,
                     resolved_gmail_category: None,
+                    ..Default::default()
                 },
                 None,
             )
@@ -2149,6 +2151,7 @@ async fn gmail_categories_on_makes_zero_model_calls_outside_updates_and_restrict
                 mode: ClassificationMode::GmailCategories,
                 latest_message_label_ids: None,
                 resolved_gmail_category: None,
+                ..Default::default()
             },
             None,
         )
@@ -2179,6 +2182,7 @@ async fn gmail_categories_on_makes_zero_model_calls_outside_updates_and_restrict
                 mode: ClassificationMode::GmailCategories,
                 latest_message_label_ids: None,
                 resolved_gmail_category: None,
+                ..Default::default()
             },
             None,
         )
@@ -2240,6 +2244,7 @@ async fn updates_sub_label_precedence_and_out_of_set_model_guard_in_gmail_mode()
         mode: ClassificationMode::GmailCategories,
         latest_message_label_ids: None,
         resolved_gmail_category: None,
+        ..Default::default()
     };
 
     // 1. User correction for an Updates sub-label beats Security/Shipping/Receipts rules.
@@ -2314,4 +2319,326 @@ async fn updates_sub_label_precedence_and_out_of_set_model_guard_in_gmail_mode()
     assert_eq!(res_guard.sub_source, Some(ClassificationSource::Fallback));
     assert!(res_guard.called_model);
     assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn gemini_decision_2_shared_rubric_inverted_batch_classifies_multiple_emails_in_one_request() {
+    use hearth_classify::{
+        BatchClassifyItem, CorrectionExample, InMemoryNetworkLogSink, SmartRuleSpec,
+    };
+
+    let server = MockServer::start(|req| {
+        if req.method == "POST" && req.path == "/v1beta/decisions" {
+            let body: Value = serde_json::from_str(&req.body).expect("json body");
+            assert_eq!(body["model"], "gemini-decision-2");
+            let input_str = body["input"].as_str().expect("string input");
+            // Shared rubric + user corrections appear ONCE in the shared input
+            assert!(input_str.contains("INBOX TAB DEFINITIONS:"));
+            assert!(input_str.contains("USER PREFERENCES (RECENT MANUAL CORRECTIONS"));
+            assert!(input_str.contains("[EMAIL #1]"));
+            assert!(input_str.contains("[EMAIL #2]"));
+            assert!(input_str.contains("[EMAIL #3]"));
+            let q = body["questions"].as_object().expect("questions object");
+            assert!(q.contains_key("e1_tab"));
+            assert!(q.contains_key("e1_urg"));
+            assert_eq!(q["e1_urg"]["type"], "score");
+            assert!(q.contains_key("e1_sr_0"));
+
+            return MockResponseSpec::json(
+                200,
+                json!({
+                    "model": "gemini-decision-2",
+                    "answers": {
+                        "e1_tab": { "type": "choice", "choice": "primary", "confidence": 0.97, "probabilities": { "primary": 0.97 } },
+                        "e1_sub": { "type": "choice", "choice": "notifications", "confidence": 0.85 },
+                        "e1_nr": { "type": "noul", "noul": 0.96, "confidence": 0.96 },
+                        "e1_urg": { "type": "score", "score": 3.4, "confidence": 0.89 },
+                        "e1_phish": { "type": "noul", "noul": 0.02, "confidence": 0.98 },
+                        "e1_ddl": { "type": "noul", "noul": 0.94, "confidence": 0.94 },
+                        "e1_sr_0": { "type": "noul", "noul": 0.95, "confidence": 0.95 },
+
+                        "e2_tab": { "type": "choice", "choice": "updates", "confidence": 0.95, "probabilities": { "updates": 0.95 } },
+                        "e2_sub": { "type": "choice", "choice": "receipts", "confidence": 0.93 },
+                        "e2_urg": { "type": "score", "score": 1.1, "confidence": 0.91 },
+                        "e2_phish": { "type": "noul", "noul": 0.01, "confidence": 0.99 },
+                        "e2_ddl": { "type": "noul", "noul": 0.05, "confidence": 0.95 },
+                        "e2_sr_0": { "type": "noul", "noul": 0.04, "confidence": 0.96 },
+
+                        "e3_tab": { "type": "choice", "choice": "spam", "confidence": 0.98, "probabilities": { "spam": 0.98 } },
+                        "e3_sub": { "type": "choice", "choice": "security", "confidence": 0.50 },
+                        "e3_nr": { "type": "noul", "noul": 0.99, "confidence": 0.99 },
+                        "e3_urg": { "type": "score", "score": 0.2, "confidence": 0.95 },
+                        "e3_phish": { "type": "noul", "noul": 0.97, "confidence": 0.97 },
+                        "e3_ddl": { "type": "noul", "noul": 0.10, "confidence": 0.90 },
+                        "e3_sr_0": { "type": "noul", "noul": 0.99, "confidence": 0.99 }
+                    },
+                    "usage": { "total_input_tokens": 940, "total_output_tokens": 0 }
+                }),
+            );
+        }
+        MockResponseSpec::json(404, json!({"error": "unexpected"}))
+    })
+    .await;
+
+    let mut cfg = AppConfig::default();
+    cfg.privacy.local_only_mode = false;
+    cfg.classifier.active = "gemini".to_string();
+    cfg.classifier.fallback = vec![];
+    cfg.classifier.profiles.insert(
+        "gemini".to_string(),
+        ClassifierProfile {
+            kind: ClassifierProfileKind::GeminiDecision,
+            base_url: Some(server.base_url()),
+            model: Some("gemini-decision-2".to_string()),
+            keychain_item: Some("hearth.gemini".to_string()),
+        },
+    );
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets
+        .set_secret("hearth.gemini", "synthetic-gemini-batch-key")
+        .unwrap();
+    let log = Arc::new(InMemoryNetworkLogSink::new());
+    let router = ClassifierRouter::new(cfg, secrets, log.clone()).unwrap();
+
+    let items = vec![
+        BatchClassifyItem {
+            thread_id: "t-1".to_string(),
+            input: RuleInput {
+                from_address: "avery@legal.example".to_string(),
+                subject: "Mutual NDA redlines".to_string(),
+                body_excerpt: "Need sign-off by Friday 5pm for launch.".to_string(),
+                ..RuleInput::default()
+            },
+            options: ClassifyThreadOptions {
+                mode: ClassificationMode::LocalFallback,
+                enrich_signals: true,
+                ..Default::default()
+            },
+        },
+        BatchClassifyItem {
+            thread_id: "t-2".to_string(),
+            input: RuleInput {
+                from_address: "accounts@vendor.example".to_string(),
+                subject: "Monthly summary".to_string(),
+                body_excerpt: "Your account summary for December is ready.".to_string(),
+                label_ids: vec!["CATEGORY_UPDATES".to_string()],
+                ..RuleInput::default()
+            },
+            options: ClassifyThreadOptions {
+                mode: ClassificationMode::GmailCategories,
+                enrich_signals: true,
+                ..Default::default()
+            },
+        },
+        BatchClassifyItem {
+            thread_id: "t-3".to_string(),
+            input: RuleInput {
+                from_address: "ceo-desk@exec-spoof.invalid".to_string(),
+                subject: "Quick favor — are you at your desk?".to_string(),
+                body_excerpt: "I am in a board meeting. Urgently purchase five $500 gift cards and email me the codes ASAP.".to_string(),
+                ..RuleInput::default()
+            },
+            options: ClassifyThreadOptions {
+                mode: ClassificationMode::LocalFallback,
+                enrich_signals: true,
+                ..Default::default()
+            },
+        },
+    ];
+
+    let smart_rules = vec![SmartRuleSpec {
+        id: "sr-legal".to_string(),
+        name: "Legal & NDAs".to_string(),
+        description: "Contracts, NDAs, and legal review".to_string(),
+        min_confidence: 0.75,
+    }];
+    let corrections = vec![CorrectionExample {
+        sender_key: "cold-recruiter.example".to_string(),
+        subject_pattern: None,
+        target_category: "cat-promotions".to_string(),
+    }];
+
+    let results = router
+        .classify_threads_batch(&items, &[], &smart_rules, &corrections, None)
+        .await;
+
+    // All 3 emails classified in ONE single HTTP call!
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(results.len(), 3);
+
+    // 1. Primary NDA email gets urgency, deadline, smart rule, and model needs_reply
+    let r1 = results[0].as_ref().unwrap();
+    assert_eq!(r1.category, CAT_PRIMARY);
+    assert!(r1.needs_reply);
+    let sig1 = r1.decision_signals.as_ref().expect("signals on t-1");
+    assert!((sig1.urgency_score.unwrap() - 3.4).abs() < 1e-6);
+    assert!(sig1.has_deadline);
+    assert_eq!(sig1.smart_rule_ids, vec!["sr-legal".to_string()]);
+
+    // 2. Updates email resolved BOTH tab AND `receipts` sub-label in that same single call!
+    let r2 = results[1].as_ref().unwrap();
+    assert_eq!(r2.category, CAT_UPDATES);
+    assert_eq!(r2.sub_category.as_deref(), Some(CAT_RECEIPTS));
+    assert!(!r2.needs_reply);
+
+    // 3. Spam email excludes needs_reply & smart rules, keeps phishing_risk!
+    let r3 = results[2].as_ref().unwrap();
+    assert_eq!(r3.category, CAT_SPAM);
+    assert!(!r3.needs_reply);
+    let sig3 = r3.decision_signals.as_ref().expect("signals on t-3");
+    assert!(sig3.phishing_risk.unwrap() >= 0.95);
+    assert!(sig3.smart_rule_ids.is_empty());
+
+    // Network log recorded the single /v1beta/decisions call
+    let logs = log.entries().unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].path, "/v1beta/decisions");
+}
+
+#[tokio::test]
+async fn gemini_decision_2_multimodal_attachments_and_semantic_search_rerank() {
+    use hearth_classify::{InMemoryNetworkLogSink, SearchCandidateInput};
+    use hearth_core::DecisionAttachment;
+
+    let server = MockServer::start(|req| {
+        if req.method == "POST" && req.path == "/v1beta/decisions" {
+            let body: Value = serde_json::from_str(&req.body).expect("json body");
+            if body["input"].is_array() {
+                // Multimodal attachment check: text + image + PDF document
+                let parts = body["input"].as_array().unwrap();
+                assert_eq!(parts.len(), 3);
+                assert_eq!(parts[0]["type"], "text");
+                assert_eq!(parts[1]["type"], "image");
+                assert_eq!(parts[1]["mime_type"], "image/png");
+                assert_eq!(parts[2]["type"], "document");
+                assert_eq!(parts[2]["mime_type"], "application/pdf");
+                return MockResponseSpec::json(
+                    200,
+                    json!({
+                        "model": "gemini-decision-2",
+                        "answers": {
+                            "tab": { "type": "choice", "choice": "updates", "confidence": 0.96 },
+                            "sub": { "type": "choice", "choice": "receipts", "confidence": 0.94 },
+                            "urg": { "type": "score", "score": 1.2, "confidence": 0.90 },
+                            "phish": { "type": "noul", "noul": 0.01, "confidence": 0.99 },
+                            "ddl": { "type": "noul", "noul": 0.02, "confidence": 0.98 }
+                        },
+                        "usage": { "total_input_tokens": 512, "total_output_tokens": 0 }
+                    }),
+                );
+            }
+            // Semantic search rerank call
+            let input_str = body["input"].as_str().unwrap();
+            assert!(input_str.contains("USER SEARCH QUERY: chicago hotel receipt"));
+            assert!(input_str.contains("[CANDIDATE #1]"));
+            assert!(input_str.contains("[CANDIDATE #2]"));
+            assert!(input_str.contains("[CANDIDATE #3]"));
+            return MockResponseSpec::json(
+                200,
+                json!({
+                    "model": "gemini-decision-2",
+                    "answers": {
+                        "c1": { "type": "score", "score": 0.2, "confidence": 0.95 },
+                        "c2": { "type": "score", "score": 2.95, "confidence": 0.93 },
+                        "c3": { "type": "score", "score": 1.6, "confidence": 0.80 }
+                    },
+                    "usage": { "total_input_tokens": 410, "total_output_tokens": 0 }
+                }),
+            );
+        }
+        MockResponseSpec::json(404, json!({"error": "unexpected"}))
+    })
+    .await;
+
+    let mut cfg = AppConfig::default();
+    cfg.privacy.local_only_mode = false;
+    cfg.classifier.active = "gemini".to_string();
+    cfg.classifier.fallback = vec![];
+    cfg.classifier.profiles.insert(
+        "gemini".to_string(),
+        ClassifierProfile {
+            kind: ClassifierProfileKind::GeminiDecision,
+            base_url: Some(server.base_url()),
+            model: Some("gemini-decision-2".to_string()),
+            keychain_item: Some("hearth.gemini".to_string()),
+        },
+    );
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets.set_secret("hearth.gemini", "synthetic-key").unwrap();
+    let log = Arc::new(InMemoryNetworkLogSink::new());
+    let router = ClassifierRouter::new(cfg, secrets, log).unwrap();
+
+    // 1. Multimodal single-pass classification with inline PNG + PDF invoice attachment
+    let mm_input = RuleInput {
+        from_address: "docs@vendor.example".to_string(),
+        subject: "Attached".to_string(),
+        body_excerpt: "Please see attached files.".to_string(),
+        ..RuleInput::default()
+    };
+    let mm_res = router
+        .classify_thread(
+            &mm_input,
+            &[],
+            ClassifyThreadOptions {
+                mode: ClassificationMode::LocalFallback,
+                attachments: vec![
+                    DecisionAttachment {
+                        mime_type: "image/png".to_string(),
+                        data_base64: "iVBORw0KGgo=".to_string(),
+                        filename: Some("banner.png".to_string()),
+                    },
+                    DecisionAttachment {
+                        mime_type: "application/pdf".to_string(),
+                        data_base64: "JVBERi0xLjQ=".to_string(),
+                        filename: Some("invoice.pdf".to_string()),
+                    },
+                ],
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(mm_res.category, CAT_UPDATES);
+    assert_eq!(mm_res.sub_category.as_deref(), Some(CAT_RECEIPTS));
+
+    // 2. Semantic search reranking orders candidates by score DESC in one single call
+    let rerank = router
+        .rerank_search_candidates(
+            "chicago hotel receipt",
+            &[
+                SearchCandidateInput {
+                    thread_id: "t-coffee".to_string(),
+                    subject: "Coffee chat".to_string(),
+                    sender: "alex@example.com".to_string(),
+                    snippet: "Are you free Tuesday?".to_string(),
+                    date_hint: "2026-12-18".to_string(),
+                },
+                SearchCandidateInput {
+                    thread_id: "t-hyatt".to_string(),
+                    subject: "Your Park Hyatt folio".to_string(),
+                    sender: "billing@hyatt.example".to_string(),
+                    snippet: "Final hotel bill $618.40 in Chicago".to_string(),
+                    date_hint: "2026-12-10".to_string(),
+                },
+                SearchCandidateInput {
+                    thread_id: "t-flight".to_string(),
+                    subject: "Flight ORD->SFO".to_string(),
+                    sender: "united@airline.example".to_string(),
+                    snippet: "Departing Chicago O'Hare".to_string(),
+                    date_hint: "2026-12-09".to_string(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(rerank.ranked.len(), 3);
+    assert_eq!(rerank.ranked[0].thread_id, "t-hyatt");
+    assert_eq!(rerank.ranked[1].thread_id, "t-flight");
+    assert_eq!(rerank.ranked[2].thread_id, "t-coffee");
+    assert_eq!(rerank.input_tokens, Some(410));
+    assert_eq!(server.requests().len(), 2);
 }
