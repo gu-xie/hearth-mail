@@ -44,6 +44,12 @@ public struct HearthLayoutMetrics: Equatable, Sendable {
     public static let topBandTrailingBreathingRoom: CGFloat = 12
     /// Vertical clearance (pt from screen top) to clear the bottom of the top-right status/Wi-Fi ring.
     public static let coverCutoutClearHeightDefault: CGFloat = 166
+    /// Minimum width (pt) of the iPhone Duo Closed Right-Edge Thumb Rail so 44pt buttons and the 56pt
+    /// Hearth Flame button always have comfortable horizontal breathing room.
+    public static let coverRailMinWidth: CGFloat = 76
+    /// Vertical clearance (pt from screen top) inside the Right-Edge Thumb Rail so the top-right
+    /// clock and circular Wi-Fi/signal ring breathe cleanly above the first rail button.
+    public static let coverRailCutoutTopHeightDefault: CGFloat = 172
 
     public static let inboxSplitListRatio: CGFloat = 0.38
     public static let inboxSplitMinListWidth: CGFloat = 256
@@ -94,6 +100,20 @@ public struct HearthLayoutMetrics: Equatable, Sendable {
     public var coverCutoutClearHeight: CGFloat {
         guard hasTrailingCoverCutout else { return 0 }
         return max(148, Self.coverCutoutClearHeightDefault - safeAreaInsets.top)
+    }
+
+    /// Exact width (pt) of the dedicated Right-Edge Thumb Rail on iPhone Duo Closed cover displays,
+    /// matching the trailing hardware cutout column (at least `coverRailMinWidth`).
+    public var coverRailWidth: CGFloat {
+        guard hasTrailingCoverCutout else { return 0 }
+        return max(Self.coverRailMinWidth, ceil(safeAreaInsets.trailing))
+    }
+
+    /// Vertical clearance (pt from the top of the rail) so the system clock and circular
+    /// Wi-Fi/signal ring sit cleanly in the top of the rail with zero overlap over rail buttons.
+    public var coverRailCutoutTopHeight: CGFloat {
+        guard hasTrailingCoverCutout else { return 0 }
+        return max(152, Self.coverRailCutoutTopHeightDefault - safeAreaInsets.top)
     }
 
     /// True on narrower Closed/cover widths (< 385pt) where tighter horizontal rhythm avoids clipping.

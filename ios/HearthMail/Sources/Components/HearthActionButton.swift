@@ -7,6 +7,7 @@ import SwiftUI
 public struct HearthActionButton: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.hearthLayoutMetrics) private var metrics
 
     public static let buttonSize: CGFloat = 56
     public static let trailingInset: CGFloat = 16
@@ -15,7 +16,14 @@ public struct HearthActionButton: View {
     public init() {}
 
     private var isHiddenForScroll: Bool {
-        store.isScrolling && !store.isActionMenuOpen
+        !metrics.hasTrailingCoverCutout && store.isScrolling && !store.isActionMenuOpen
+    }
+
+    private var effectiveTrailingInset: CGFloat {
+        if metrics.hasTrailingCoverCutout {
+            return max(8, (metrics.coverRailWidth - Self.buttonSize) / 2)
+        }
+        return Self.trailingInset
     }
 
     public var body: some View {
@@ -39,7 +47,7 @@ public struct HearthActionButton: View {
 
                 floatingFlameButton
             }
-            .padding(.trailing, Self.trailingInset)
+            .padding(.trailing, effectiveTrailingInset)
             .padding(.bottom, Self.bottomInset)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)

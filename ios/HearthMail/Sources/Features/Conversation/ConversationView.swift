@@ -41,18 +41,6 @@ public struct ConversationView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
                             headerSection(thread)
-                                .padding(
-                                    .trailing,
-                                    (!isEmbedded && metrics.hasTrailingCoverCutout)
-                                        ? max(0, metrics.topBandTrailingClearance - readerHorizontalPadding)
-                                        : 0
-                                )
-                                .frame(
-                                    minHeight: (!isEmbedded && metrics.hasTrailingCoverCutout)
-                                        ? max(0, metrics.coverCutoutClearHeight - 60)
-                                        : 0,
-                                    alignment: .topLeading
-                                )
                             messagesSection(thread)
                             actionsSection(thread)
                         }
@@ -141,13 +129,7 @@ public struct ConversationView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(thread.isStarred ? "Remove star" : "Star conversation")
         }
-        .padding(.leading, isEmbedded ? 24 : (metrics.isNarrowCover ? 14 : 16))
-        .padding(
-            .trailing,
-            (!isEmbedded && metrics.hasTrailingCoverCutout)
-                ? metrics.topBandTrailingClearance
-                : (isEmbedded ? 24 : (metrics.isNarrowCover ? 14 : 16))
-        )
+        .padding(.horizontal, isEmbedded ? 24 : (metrics.isNarrowCover ? 14 : 16))
         .padding(.vertical, 8)
         .background(palette.paper)
     }

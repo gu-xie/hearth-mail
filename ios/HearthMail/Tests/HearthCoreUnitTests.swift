@@ -607,6 +607,8 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertTrue(duoClosed.hasTrailingCoverCutout)
         XCTAssertEqual(duoClosed.topBandTrailingClearance, 92)
         XCTAssertEqual(duoClosed.coverCutoutClearHeight, 166)
+        XCTAssertEqual(duoClosed.coverRailWidth, 80)
+        XCTAssertEqual(duoClosed.coverRailCutoutTopHeight, 172)
         XCTAssertFalse(duoClosed.isNarrowCover)
         XCTAssertEqual(duoClosed.horizontalPadding, 17)
         // Full-width content spans 100% of cover width
@@ -623,6 +625,8 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertTrue(duoClosedFractional.hasTrailingCoverCutout)
         XCTAssertEqual(duoClosedFractional.topBandTrailingClearance, 97)
         XCTAssertEqual(duoClosedFractional.coverCutoutClearHeight, 156)
+        XCTAssertEqual(duoClosedFractional.coverRailWidth, 85)
+        XCTAssertEqual(duoClosedFractional.coverRailCutoutTopHeight, 162)
 
         let duoClosedLargeTop = HearthLayoutMetrics(
             mode: .compact,
@@ -631,6 +635,7 @@ final class HearthCoreUnitTests: XCTestCase {
         )
         XCTAssertTrue(duoClosedLargeTop.hasTrailingCoverCutout)
         XCTAssertEqual(duoClosedLargeTop.coverCutoutClearHeight, 148)
+        XCTAssertEqual(duoClosedLargeTop.coverRailCutoutTopHeight, 152)
 
         // Exact threshold boundary (trailing == 40) must NOT trigger; > 40 must trigger
         let atThreshold = HearthLayoutMetrics(
@@ -641,6 +646,8 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertFalse(atThreshold.hasTrailingCoverCutout)
         XCTAssertEqual(atThreshold.topBandTrailingClearance, 0)
         XCTAssertEqual(atThreshold.coverCutoutClearHeight, 0)
+        XCTAssertEqual(atThreshold.coverRailWidth, 0)
+        XCTAssertEqual(atThreshold.coverRailCutoutTopHeight, 0)
 
         let aboveThreshold = HearthLayoutMetrics(
             mode: .compact,
@@ -649,6 +656,8 @@ final class HearthCoreUnitTests: XCTestCase {
         )
         XCTAssertTrue(aboveThreshold.hasTrailingCoverCutout)
         XCTAssertEqual(aboveThreshold.topBandTrailingClearance, 53)
+        XCTAssertEqual(aboveThreshold.coverRailWidth, 76)
+        XCTAssertEqual(aboveThreshold.coverRailCutoutTopHeight, 172)
 
         // Symmetric landscape safe areas (e.g. standard iPhone landscape) must NOT trigger cutout
         let symmetricLandscape = HearthLayoutMetrics(
@@ -659,6 +668,8 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertFalse(symmetricLandscape.hasTrailingCoverCutout)
         XCTAssertEqual(symmetricLandscape.topBandTrailingClearance, 0)
         XCTAssertEqual(symmetricLandscape.coverCutoutClearHeight, 0)
+        XCTAssertEqual(symmetricLandscape.coverRailWidth, 0)
+        XCTAssertEqual(symmetricLandscape.coverRailCutoutTopHeight, 0)
 
         // Standard Compact iPhone 18 Pro (portrait): unaffected
         let compactPhone = HearthLayoutMetrics(
@@ -669,6 +680,8 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertFalse(compactPhone.hasTrailingCoverCutout)
         XCTAssertEqual(compactPhone.topBandTrailingClearance, 0)
         XCTAssertEqual(compactPhone.coverCutoutClearHeight, 0)
+        XCTAssertEqual(compactPhone.coverRailWidth, 0)
+        XCTAssertEqual(compactPhone.coverRailCutoutTopHeight, 0)
         XCTAssertEqual(compactPhone.horizontalPadding, 17)
 
         // iPhone Duo Open (.duo): never treated as cover cutout even with large trailing inset
@@ -680,6 +693,8 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertFalse(duoOpen.hasTrailingCoverCutout)
         XCTAssertEqual(duoOpen.topBandTrailingClearance, 0)
         XCTAssertEqual(duoOpen.coverCutoutClearHeight, 0)
+        XCTAssertEqual(duoOpen.coverRailWidth, 0)
+        XCTAssertEqual(duoOpen.coverRailCutoutTopHeight, 0)
         XCTAssertEqual(duoOpen.inboxListPaneWidth, 256)
         XCTAssertEqual(duoOpen.splitLeftPaneWidth, 334)
     }
