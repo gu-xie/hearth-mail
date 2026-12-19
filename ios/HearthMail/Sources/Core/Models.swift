@@ -27,10 +27,24 @@ public enum AppThemePreference: String, CaseIterable, Codable, Sendable, Identif
     }
 }
 
-public enum RootTab: String, CaseIterable, Sendable {
+public enum RootTab: String, CaseIterable, Sendable, Identifiable {
     case inbox
     case calendar
+    case split
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .inbox: return "Inbox"
+        case .calendar: return "Calendar"
+        case .split: return "Split"
+        }
+    }
 }
+
+/// Alias for `RootTab` used by Duo split-pane APIs.
+public typealias PrimaryTab = RootTab
 
 public enum CalendarViewMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case agenda
@@ -59,6 +73,11 @@ public enum DemoScreen: String, Sendable {
     case settings = "settings"
     case pills = "pills"
     case sweep = "sweep"
+    case duoMail = "duo-mail"
+    case duoSplit = "duo-split"
+    case duoCalendar = "duo-calendar"
+    case duoCompose = "duo-compose"
+    case duoPills = "duo-pills"
 }
 
 public enum ActiveSheet: Identifiable, Equatable {

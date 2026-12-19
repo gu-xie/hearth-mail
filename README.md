@@ -163,13 +163,14 @@ pnpm typecheck && pnpm test && pnpm build
 </details>
 
 <details>
-<summary>iOS prototype (SwiftUI, Xcode)</summary>
+<summary>iOS prototype (SwiftUI, Xcode — iPhone &amp; iPhone Duo)</summary>
 
-A native SwiftUI iOS prototype lives under [`ios/HearthMail`](ios/HearthMail) using synthetic `example.com` fixtures and on-device rules (no network requests).
+A native SwiftUI iOS prototype lives under [`ios/HearthMail`](ios/HearthMail) using synthetic `example.com` fixtures and on-device rules (no network requests). It adapts automatically across standard iPhones, iPhone Duo Closed (cover display), and iPhone Duo Open (split Mail + Conversation, side-by-side Mail + Calendar Split, 5-day Calendar with inline Event Inspector, and two-column Compose + Ask AI).
 
 ```bash
-python3 ios/scripts/generate_xcodeproj.py   # regenerate HearthMail.xcodeproj from Sources/ & Tests/
-./ios/scripts/verify_ios.sh                 # build and run XCTest unit + DST suite on iOS Simulator
+python3 ios/scripts/generate_xcodeproj.py              # regenerate HearthMail.xcodeproj from Sources/ & Tests/
+./ios/scripts/verify_ios.sh                            # build & run XCTest + DST suite on iPhone 18 Pro Simulator
+./ios/scripts/verify_ios.sh --simulator "iPhone Duo"   # build & run XCTest + DST suite on iPhone Duo Simulator
 ```
 
 </details>

@@ -18,12 +18,14 @@
 		17DD4B077B2A326E42E3CD27 /* SampleData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93B73C1DCB075067F4048521 /* SampleData.swift */; };
 		D406E06CDF464ED881C8DF62 /* SweepEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD66981692AA2A8677405707 /* SweepEngine.swift */; };
 		8BF113D5CC8AECD6D1337746 /* HearthFlameIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB82DBB9A0C40D5AC02E0204 /* HearthFlameIcon.swift */; };
+		E417E383ABD209B815DEAB70 /* LayoutMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26E12668CB185F68C3C6D4E8 /* LayoutMetrics.swift */; };
 		37CD60BA31D623DEFF2E0A7B /* SurfaceStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0EE24007FD76A42F206392 /* SurfaceStyles.swift */; };
 		362E74E1DD6AC064699B134A /* ThemeTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD098C24628E3568CC85A616 /* ThemeTokens.swift */; };
 		999806F80761D8F80D410980 /* Typography.swift in Sources */ = {isa = PBXBuildFile; fileRef = D21631B9C329373023EFFD39 /* Typography.swift */; };
 		AF304EC764C8EF2BEC4473F3 /* AgendaView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58117D51629E3158A5A2F604 /* AgendaView.swift */; };
 		10AF227396B667C8804E0775 /* CalendarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21B3FD44953D4ACF477F2DF4 /* CalendarView.swift */; };
 		F8B3772282370DF0AA565DC1 /* EventDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBE04A5D9127F35DEF58F395 /* EventDetailSheet.swift */; };
+		8C13915AFA598E33EA403430 /* EventInspectorPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CFC29E805636596B1162B5C /* EventInspectorPane.swift */; };
 		196701E26CDAA53CDBE1AF56 /* NewEventSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E85DE6B0B0939E01EBFBC4E /* NewEventSheet.swift */; };
 		A53892C6A1FD2F5FC957B0E1 /* ThreeDayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDEFD1C11AD2F8DE6A2206FC /* ThreeDayView.swift */; };
 		52EA0E5558ED0F32D10885D2 /* TimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A676247D8CD63C259DE0358D /* TimelineView.swift */; };
@@ -66,12 +68,14 @@
 		93B73C1DCB075067F4048521 /* SampleData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/SampleData.swift; sourceTree = SOURCE_ROOT; };
 		BD66981692AA2A8677405707 /* SweepEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/SweepEngine.swift; sourceTree = SOURCE_ROOT; };
 		BB82DBB9A0C40D5AC02E0204 /* HearthFlameIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DesignSystem/HearthFlameIcon.swift; sourceTree = SOURCE_ROOT; };
+		26E12668CB185F68C3C6D4E8 /* LayoutMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DesignSystem/LayoutMetrics.swift; sourceTree = SOURCE_ROOT; };
 		7F0EE24007FD76A42F206392 /* SurfaceStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DesignSystem/SurfaceStyles.swift; sourceTree = SOURCE_ROOT; };
 		FD098C24628E3568CC85A616 /* ThemeTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DesignSystem/ThemeTokens.swift; sourceTree = SOURCE_ROOT; };
 		D21631B9C329373023EFFD39 /* Typography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DesignSystem/Typography.swift; sourceTree = SOURCE_ROOT; };
 		58117D51629E3158A5A2F604 /* AgendaView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/AgendaView.swift; sourceTree = SOURCE_ROOT; };
 		21B3FD44953D4ACF477F2DF4 /* CalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/CalendarView.swift; sourceTree = SOURCE_ROOT; };
 		CBE04A5D9127F35DEF58F395 /* EventDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/EventDetailSheet.swift; sourceTree = SOURCE_ROOT; };
+		0CFC29E805636596B1162B5C /* EventInspectorPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/EventInspectorPane.swift; sourceTree = SOURCE_ROOT; };
 		9E85DE6B0B0939E01EBFBC4E /* NewEventSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/NewEventSheet.swift; sourceTree = SOURCE_ROOT; };
 		FDEFD1C11AD2F8DE6A2206FC /* ThreeDayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/ThreeDayView.swift; sourceTree = SOURCE_ROOT; };
 		A676247D8CD63C259DE0358D /* TimelineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Calendar/TimelineView.swift; sourceTree = SOURCE_ROOT; };
@@ -161,6 +165,7 @@
 			isa = PBXGroup;
 			children = (
 				BB82DBB9A0C40D5AC02E0204 /* HearthFlameIcon.swift */,
+				26E12668CB185F68C3C6D4E8 /* LayoutMetrics.swift */,
 				7F0EE24007FD76A42F206392 /* SurfaceStyles.swift */,
 				FD098C24628E3568CC85A616 /* ThemeTokens.swift */,
 				D21631B9C329373023EFFD39 /* Typography.swift */,
@@ -174,6 +179,7 @@
 				58117D51629E3158A5A2F604 /* AgendaView.swift */,
 				21B3FD44953D4ACF477F2DF4 /* CalendarView.swift */,
 				CBE04A5D9127F35DEF58F395 /* EventDetailSheet.swift */,
+				0CFC29E805636596B1162B5C /* EventInspectorPane.swift */,
 				9E85DE6B0B0939E01EBFBC4E /* NewEventSheet.swift */,
 				FDEFD1C11AD2F8DE6A2206FC /* ThreeDayView.swift */,
 				A676247D8CD63C259DE0358D /* TimelineView.swift */,
@@ -378,12 +384,14 @@
 				17DD4B077B2A326E42E3CD27 /* SampleData.swift in Sources */,
 				D406E06CDF464ED881C8DF62 /* SweepEngine.swift in Sources */,
 				8BF113D5CC8AECD6D1337746 /* HearthFlameIcon.swift in Sources */,
+				E417E383ABD209B815DEAB70 /* LayoutMetrics.swift in Sources */,
 				37CD60BA31D623DEFF2E0A7B /* SurfaceStyles.swift in Sources */,
 				362E74E1DD6AC064699B134A /* ThemeTokens.swift in Sources */,
 				999806F80761D8F80D410980 /* Typography.swift in Sources */,
 				AF304EC764C8EF2BEC4473F3 /* AgendaView.swift in Sources */,
 				10AF227396B667C8804E0775 /* CalendarView.swift in Sources */,
 				F8B3772282370DF0AA565DC1 /* EventDetailSheet.swift in Sources */,
+				8C13915AFA598E33EA403430 /* EventInspectorPane.swift in Sources */,
 				196701E26CDAA53CDBE1AF56 /* NewEventSheet.swift in Sources */,
 				A53892C6A1FD2F5FC957B0E1 /* ThreeDayView.swift in Sources */,
 				52EA0E5558ED0F32D10885D2 /* TimelineView.swift in Sources */,

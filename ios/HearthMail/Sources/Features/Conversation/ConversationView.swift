@@ -2,16 +2,34 @@ import SwiftUI
 
 /// Full conversation reader with expandable messages, star, reclassify label,
 /// archive/snooze actions, attachment preview sheet, and Reply & Forward buttons.
+/// Adapts seamlessly between Compact full-screen presentation and Duo split-pane embedding.
 public struct ConversationView: View {
     public let threadId: String
+    public let isEmbeddedInSplit: Bool
 
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
-    @State private var expandedMessageIds: Set<String> = []
+    @Environment(\.hearthLayoutMode) private var layoutMode
+    @Environment(\.hearthLayoutMetrics) private var metrics
+    @Environment(\.hearthIsEmbeddedInSplit) private var envEmbeddedInSplit
+    @State private var manuallyExpandedIds: Set<String> = []
+    @State private var manuallyCollapsedIds: Set<String> = []
     @State private var previewAttachment: MailAttachment? = nil
 
-    public init(threadId: String) {
+    public init(threadId: String, isEmbeddedInSplit: Bool = false) {
         self.threadId = threadId
+        self.isEmbeddedInSplit = isEmbeddedInSplit
+    }
+
+    private var isEmbedded: Bool {
+        isEmbeddedInSplit || envEmbeddedInSplit
+    }
+
+    private var readerHorizontalPadding: CGFloat {
+        if isEmbedded {
+            return 28
+        }
+        return metrics.isNarrowCover ? 14 : 18
     }
 
     public var body: some View {
@@ -26,25 +44,28 @@ public struct ConversationView: View {
                             messagesSection(thread)
                             actionsSection(thread)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 8)
-                        .padding(.bottom, 44)
+                        .frame(maxWidth: isEmbedded ? 680 : .infinity, alignment: .leading)
+                        .padding(.horizontal, readerHorizontalPadding)
+                        .padding(.top, isEmbedded ? 12 : 8)
+                        .padding(.bottom, isEmbedded ? 112 : 44)
+                        .frame(maxWidth: .infinity, alignment: .center)
                     }
                 }
                 .background(palette.paper.ignoresSafeArea())
-                .onAppear {
-                    if expandedMessageIds.isEmpty, let latest = thread.messages.last {
-                        expandedMessageIds.insert(latest.id)
-                    }
+                .onChange(of: threadId) { _, _ in
+                    manuallyExpandedIds.removeAll()
+                    manuallyCollapsedIds.removeAll()
                 }
                 .onChange(of: thread.messages.count) { _, _ in
                     if let latest = thread.messages.last {
-                        expandedMessageIds.insert(latest.id)
+                        manuallyCollapsedIds.remove(latest.id)
                     }
                 }
                 .sheet(item: $previewAttachment) { attachment in
                     AttachmentPreviewSheet(attachment: attachment)
                 }
+            } else if isEmbedded {
+                ConversationEmptyPaneView()
             } else {
                 VStack(spacing: 12) {
                     Text("Conversation no longer available.")
@@ -65,21 +86,29 @@ public struct ConversationView: View {
 
     private func topBar(_ thread: MailThread) -> some View {
         HStack {
-            Button {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    store.selectedThreadId = nil
+            if !isEmbedded {
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        store.selectedThreadId = nil
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("Inbox")
+                            .font(HearthTypography.control)
+                    }
+                    .foregroundStyle(palette.ink)
+                    .padding(.vertical, 6)
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("Inbox")
-                        .font(HearthTypography.control)
-                }
-                .foregroundStyle(palette.ink)
-                .padding(.vertical, 6)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("conversationBackButton")
+            } else {
+                let msgCount = thread.messages.count
+                Text("\(msgCount) \(msgCount == 1 ? "message" : "messages")")
+                    .font(HearthTypography.timestamp)
+                    .foregroundStyle(palette.muted)
             }
-            .buttonStyle(.plain)
 
             Spacer()
 
@@ -100,7 +129,7 @@ public struct ConversationView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(thread.isStarred ? "Remove star" : "Star conversation")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, isEmbedded ? 24 : (metrics.isNarrowCover ? 14 : 16))
         .padding(.vertical, 8)
         .background(palette.paper)
     }
@@ -139,18 +168,37 @@ public struct ConversationView: View {
 
     // MARK: - Expandable Messages
 
+    private func isMessageExpanded(_ messageId: String, in thread: MailThread) -> Bool {
+        if messageId == thread.messages.last?.id {
+            return !manuallyCollapsedIds.contains(messageId)
+        }
+        return manuallyExpandedIds.contains(messageId)
+    }
+
+    private func toggleMessage(_ messageId: String, in thread: MailThread) {
+        if messageId == thread.messages.last?.id {
+            if manuallyCollapsedIds.contains(messageId) {
+                manuallyCollapsedIds.remove(messageId)
+            } else {
+                manuallyCollapsedIds.insert(messageId)
+            }
+        } else {
+            if manuallyExpandedIds.contains(messageId) {
+                manuallyExpandedIds.remove(messageId)
+            } else {
+                manuallyExpandedIds.insert(messageId)
+            }
+        }
+    }
+
     private func messagesSection(_ thread: MailThread) -> some View {
         VStack(spacing: 10) {
             ForEach(thread.messages) { message in
-                let isExpanded = expandedMessageIds.contains(message.id)
+                let isExpanded = isMessageExpanded(message.id, in: thread)
                 VStack(alignment: .leading, spacing: 0) {
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
-                            if isExpanded {
-                                expandedMessageIds.remove(message.id)
-                            } else {
-                                expandedMessageIds.insert(message.id)
-                            }
+                            toggleMessage(message.id, in: thread)
                         }
                     } label: {
                         HStack(alignment: .center, spacing: 10) {
@@ -272,10 +320,13 @@ public struct ConversationView: View {
 
     private func actionsSection(_ thread: MailThread) -> some View {
         VStack(spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(spacing: metrics.isNarrowCover ? 6 : 8) {
                 if thread.isInInbox {
                     actionPill(title: "Archive", systemImage: "archivebox") {
                         store.archive(threadIds: [thread.id])
+                        if layoutMode == .duo && store.selectedThreadId == thread.id {
+                            store.selectNextAvailableThread(after: thread.id)
+                        }
                     }
                     actionPill(title: "Snooze", systemImage: "clock") {
                         store.presentedSheet = .snooze(threadId: thread.id)
@@ -283,7 +334,9 @@ public struct ConversationView: View {
                 } else {
                     actionPill(title: "Move to Inbox", systemImage: "tray.and.arrow.down") {
                         store.restoreToInbox(threadId: thread.id)
-                        store.selectedThreadId = nil
+                        if !isEmbedded {
+                            store.selectedThreadId = nil
+                        }
                     }
                 }
 
@@ -312,13 +365,107 @@ public struct ConversationView: View {
                     .font(.system(size: 13))
                 Text(title)
                     .font(HearthTypography.control)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(palette.ink)
             .frame(maxWidth: .infinity)
+            .padding(.horizontal, metrics.isNarrowCover ? 6 : 10)
             .padding(.vertical, 11)
             .background(palette.chip, in: Capsule())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Calm split-pane empty state shown in the Duo reader pane when Inbox Zero is reached
+/// or no conversation is currently selected.
+public struct ConversationEmptyPaneView: View {
+    @EnvironmentObject private var store: HearthAppStore
+    @Environment(\.hearthPalette) private var palette
+
+    public init() {}
+
+    private var isInboxZero: Bool {
+        store.inboxThreads.isEmpty
+    }
+
+    private var subtitleText: String {
+        if isInboxZero {
+            let snoozedCount = store.threads(in: .snoozed, accountId: store.selectedAccountId).count
+            if snoozedCount > 0 {
+                return "Inbox Zero · \(snoozedCount) snoozed \(snoozedCount == 1 ? "message" : "messages") waiting."
+            }
+            return "Inbox Zero · Nothing left to triage."
+        }
+        if store.filteredInboxThreads.isEmpty {
+            return "No messages in \(store.selectedInboxFilter.displayName). Switch filters or pick another folder."
+        }
+        return "Choose a conversation from the list to read and reply."
+    }
+
+    public var body: some View {
+        VStack(spacing: 14) {
+            if isInboxZero {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 46, weight: .light))
+                    .foregroundStyle(palette.archiveGreen)
+            } else {
+                HearthFlameIcon(size: 34, palette: palette)
+                    .opacity(0.65)
+            }
+
+            Text(isInboxZero ? "You’re all caught up." : "Select a conversation")
+                .font(HearthTypography.sheetTitle)
+                .foregroundStyle(palette.ink)
+
+            Text(subtitleText)
+                .font(HearthTypography.body)
+                .foregroundStyle(palette.muted)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+
+            if isInboxZero {
+                HStack(spacing: 10) {
+                    Button {
+                        store.presentedSheet = .history
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "clock.arrow.circlepath")
+                            Text("History & undo")
+                        }
+                        .font(HearthTypography.control)
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .hearthCard(cornerRadius: 12)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.24)) {
+                            store.selectPrimaryTab(.calendar)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "calendar")
+                            Text("See your day")
+                        }
+                        .font(HearthTypography.control)
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .hearthCard(cornerRadius: 12)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 6)
+            }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.paper.ignoresSafeArea())
+        .accessibilityIdentifier("conversationEmptyPaneView")
     }
 }
 

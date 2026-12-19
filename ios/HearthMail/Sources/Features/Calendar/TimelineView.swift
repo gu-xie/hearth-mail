@@ -3,15 +3,36 @@ import SwiftUI
 /// Single-day proportional hourly timeline for `store.selectedDate`
 /// with consistent per-event tone colors, generous bottom scroll padding, and scroll activity reporting.
 public struct TimelineView: View {
+    public let isSplitPartner: Bool
+
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.hearthLayoutMode) private var layoutMode
+    @Environment(\.hearthLayoutMetrics) private var metrics
 
     private let scrollSpace = "calendarTimelineScroll"
     private let hourHeight: CGFloat = 68
-    private let gutterWidth: CGFloat = 42
     private let topPadding: CGFloat = 12
 
-    public init() {}
+    public init(isSplitPartner: Bool = false) {
+        self.isSplitPartner = isSplitPartner
+    }
+
+    private var usesInlineInspector: Bool {
+        layoutMode == .duo && !isSplitPartner
+    }
+
+    private var gutterWidth: CGFloat {
+        (isSplitPartner || metrics.isNarrowCover) ? 38 : 42
+    }
+
+    private var headingInset: CGFloat {
+        (isSplitPartner || metrics.isNarrowCover) ? 12 : 17
+    }
+
+    private var horizontalPadding: CGFloat {
+        (isSplitPartner || metrics.isNarrowCover) ? 10 : 14
+    }
 
     private var dayEvents: [CalendarEvent] {
         store.events(on: store.selectedDate)
@@ -24,9 +45,11 @@ public struct TimelineView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             Text(CalendarDateFormatters.fullDayHeading.string(from: store.selectedDate))
-                .font(HearthTypography.sectionHeading)
+                .font(isSplitPartner ? Font.system(size: 19, weight: .regular, design: .serif) : HearthTypography.sectionHeading)
                 .foregroundStyle(palette.ink)
-                .padding(.horizontal, 17)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, headingInset)
                 .padding(.top, 8)
                 .padding(.bottom, 6)
 
@@ -63,12 +86,20 @@ public struct TimelineView: View {
                                 let offsetMinutes = CGFloat(startMin - bounds.startHour * 60)
                                 let y = topPadding + (offsetMinutes / 60.0) * hourHeight
                                 let height = max(26, (CGFloat(event.durationMinutes) / 60.0) * hourHeight - 2)
+                                let isSelected = usesInlineInspector && store.selectedEventId == event.id
 
                                 TimelineEventBlock(
                                     event: event,
-                                    showTimePrefix: true
+                                    showTimePrefix: true,
+                                    isSelected: isSelected
                                 ) {
-                                    store.presentedSheet = .eventDetail(eventId: event.id)
+                                    if usesInlineInspector {
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            store.selectedEventId = event.id
+                                        }
+                                    } else {
+                                        store.presentedSheet = .eventDetail(eventId: event.id)
+                                    }
                                 }
                                 .frame(width: max(0, columnWidth - 4), height: height)
                                 .offset(x: gutterWidth + 2, y: y)
@@ -78,7 +109,7 @@ public struct TimelineView: View {
                     .frame(height: totalHeight)
                 }
                 .frame(height: totalHeight)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, horizontalPadding)
                 .padding(.bottom, 112)
             }
             .coordinateSpace(name: scrollSpace)
@@ -90,6 +121,8 @@ public struct TimelineView: View {
 struct TimelineEventBlock: View {
     let event: CalendarEvent
     let showTimePrefix: Bool
+    var isSelected: Bool = false
+    var compactPadding: Bool = false
     let onTap: () -> Void
 
     @Environment(\.hearthPalette) private var palette
@@ -105,7 +138,7 @@ struct TimelineEventBlock: View {
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(blockTitle)
-                        .font(HearthTypography.eventBlock)
+                        .font(compactPadding ? Font.system(size: 11, weight: .medium) : HearthTypography.eventBlock)
                         .foregroundStyle(colors.text)
                         .lineLimit(showTimePrefix ? 2 : 3)
                         .multilineTextAlignment(.leading)
@@ -117,7 +150,7 @@ struct TimelineEventBlock: View {
                             .lineLimit(1)
                     }
                 }
-                .padding(.horizontal, 6)
+                .padding(.horizontal, compactPadding ? 4 : 6)
                 .padding(.vertical, 3)
 
                 Spacer(minLength: 0)
@@ -126,7 +159,10 @@ struct TimelineEventBlock: View {
             .background(colors.fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .overlay {
-                if palette.isHighContrast {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.isHighContrast ? palette.ink : colors.edge, lineWidth: 1.5)
+                } else if palette.isHighContrast {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(palette.ink, lineWidth: 1)
                 }
@@ -134,6 +170,7 @@ struct TimelineEventBlock: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("calendarBlock_\(event.id)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var blockTitle: String {

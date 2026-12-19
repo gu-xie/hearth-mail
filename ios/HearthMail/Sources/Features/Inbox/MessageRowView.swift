@@ -2,16 +2,19 @@ import SwiftUI
 import UIKit
 
 /// High-density Hybrid message row with native spring swipe mechanics
-/// (Archive with smooth row collapse, Snooze time-picker sheet, short-swipe cancel).
+/// (Archive with smooth row collapse, Snooze time-picker sheet, short-swipe cancel)
+/// and clean desktop-parity selection highlight in Duo split mode.
 public struct MessageRowView: View {
     public let thread: MailThread
     public let swipeDirection: SwipeDirectionSetting
+    public let isSelected: Bool
     public let onTap: () -> Void
     public let onInspectClassification: () -> Void
     public let onArchive: () -> Void
     public let onSnooze: () -> Void
 
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.hearthLayoutMetrics) private var metrics
     @State private var dragOffset: CGFloat = 0
     @State private var isDraggingHorizontally: Bool = false
     @State private var didTriggerThresholdHaptic: Bool = false
@@ -23,6 +26,7 @@ public struct MessageRowView: View {
     public init(
         thread: MailThread,
         swipeDirection: SwipeDirectionSetting,
+        isSelected: Bool = false,
         onTap: @escaping () -> Void,
         onInspectClassification: @escaping () -> Void,
         onArchive: @escaping () -> Void,
@@ -30,6 +34,7 @@ public struct MessageRowView: View {
     ) {
         self.thread = thread
         self.swipeDirection = swipeDirection
+        self.isSelected = isSelected
         self.onTap = onTap
         self.onInspectClassification = onInspectClassification
         self.onArchive = onArchive
@@ -61,6 +66,31 @@ public struct MessageRowView: View {
         abs(dragOffset) >= swipeThreshold
     }
 
+    private var rowHorizontalPadding: CGFloat {
+        metrics.isNarrowCover ? 12 : 16
+    }
+
+    private var accentBarColor: Color {
+        if palette.isHighContrast {
+            return palette.ink
+        }
+        return palette.isDark ? palette.ink.opacity(0.78) : palette.ink.opacity(0.82)
+    }
+
+    @ViewBuilder
+    private var rowBackground: some View {
+        if isSelected {
+            ZStack {
+                palette.selected
+                if !palette.isDark {
+                    palette.chip.opacity(palette.isHighContrast ? 0.75 : 0.45)
+                }
+            }
+        } else {
+            palette.paper
+        }
+    }
+
     public var body: some View {
         ZStack(alignment: dragOffset >= 0 ? .leading : .trailing) {
             if dragOffset != 0 || isCollapsing {
@@ -81,7 +111,16 @@ public struct MessageRowView: View {
             rowContent
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: rowHeight)
-                .background(palette.paper)
+                .background(rowBackground)
+                .overlay(alignment: .leading) {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(accentBarColor)
+                            .frame(width: 3)
+                            .padding(.vertical, 8)
+                            .transition(.opacity.combined(with: .scale(scale: 0.75, anchor: .leading)))
+                    }
+                }
                 .offset(x: dragOffset)
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -93,6 +132,8 @@ public struct MessageRowView: View {
         .frame(height: isCollapsing ? 0 : rowHeight)
         .clipped()
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isCollapsing)
+        .animation(.spring(response: 0.20, dampingFraction: 0.88), value: isSelected)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var rowContent: some View {
@@ -124,12 +165,14 @@ public struct MessageRowView: View {
                         NeedsReplyBadgeView()
                     }
                     .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
 
                 Text(thread.timestampLabel)
                     .font(HearthTypography.timestamp)
                     .foregroundStyle(palette.muted)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
 
             // Line 2: Serif Subject sharing the line with right-aligned subtle category label
@@ -145,6 +188,7 @@ public struct MessageRowView: View {
                     HearthTagView(thread.category.displayName)
                 }
                 .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
                 .accessibilityLabel("Category \(thread.category.displayName). Tap to inspect or reclassify.")
             }
 
@@ -154,13 +198,13 @@ public struct MessageRowView: View {
                 .foregroundStyle(palette.muted)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, rowHorizontalPadding)
         .padding(.vertical, 8)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(palette.line)
                 .frame(height: 1 / UIScreen.main.scale)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, rowHorizontalPadding)
         }
     }
 

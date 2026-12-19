@@ -1,14 +1,57 @@
 import SwiftUI
 
 /// Hybrid Calendar container: month/week navigation, interactive 7-day strip,
-/// compact segmented switcher for Agenda / Timeline / 3 Days preserving `selectedDate`.
+/// compact segmented switcher for Agenda / Timeline / 3 Days (or 5 Days in Duo) preserving `selectedDate`.
+/// - Compact / Closed posture: single-column schedule + sheet-based event detail.
+/// - Duo Split partner (`isSplitPartner == true` or `activeTab == .split`): compact header,
+///   Agenda/Timeline toggle, clean single-column schedule pairing gracefully beside Inbox.
+/// - Duo full Calendar tab: two-column workspace (~65% schedule canvas + ~35% inline Event Inspector / Day Summary).
 public struct CalendarView: View {
+    public let isSplitPartner: Bool
+
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.hearthLayoutMode) private var layoutMode
+    @Environment(\.hearthLayoutMetrics) private var metrics
 
     @State private var modeTransitionDirection: CGFloat = 1
 
-    public init() {}
+    public init(isSplitPartner: Bool = false) {
+        self.isSplitPartner = isSplitPartner
+    }
+
+    private var effectiveIsSplitPartner: Bool {
+        isSplitPartner || (layoutMode == .duo && store.activeTab == .split)
+    }
+
+    private var usesDuoTwoColumn: Bool {
+        layoutMode == .duo && !effectiveIsSplitPartner
+    }
+
+    private var visibleModes: [CalendarViewMode] {
+        effectiveIsSplitPartner ? [.agenda, .timeline] : CalendarViewMode.allCases
+    }
+
+    private var displayedMode: CalendarViewMode {
+        if effectiveIsSplitPartner && store.calendarMode == .threeDays {
+            return .agenda
+        }
+        return store.calendarMode
+    }
+
+    private var horizontalInset: CGFloat {
+        if effectiveIsSplitPartner || metrics.isNarrowCover {
+            return 12
+        }
+        return 17
+    }
+
+    private var weekStripHorizontalInset: CGFloat {
+        if effectiveIsSplitPartner || metrics.isNarrowCover {
+            return 10
+        }
+        return 14
+    }
 
     private var calendar: Calendar {
         var cal = SampleData.referenceCalendar
@@ -28,30 +71,54 @@ public struct CalendarView: View {
     }
 
     public var body: some View {
+        Group {
+            if usesDuoTwoColumn {
+                HStack(spacing: 0) {
+                    scheduleColumn
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    Rectangle()
+                        .fill(palette.line)
+                        .frame(width: metrics.paneDividerWidth)
+                        .ignoresSafeArea(edges: .bottom)
+
+                    EventInspectorPane()
+                        .frame(width: metrics.calendarInspectorPaneWidth)
+                        .frame(maxHeight: .infinity)
+                }
+                .accessibilityIdentifier("duoCalendarWorkspace")
+            } else {
+                scheduleColumn
+            }
+        }
+        .background(palette.paper)
+    }
+
+    private var scheduleColumn: some View {
         VStack(spacing: 0) {
             monthHeader
-                .padding(.horizontal, 17)
+                .padding(.horizontal, horizontalInset)
                 .padding(.top, 2)
 
             weekStrip
-                .padding(.horizontal, 14)
-                .padding(.top, 6)
-                .padding(.bottom, 10)
+                .padding(.horizontal, weekStripHorizontalInset)
+                .padding(.top, effectiveIsSplitPartner ? 4 : 6)
+                .padding(.bottom, effectiveIsSplitPartner ? 8 : 10)
 
             modeSwitcher
-                .padding(.horizontal, 17)
+                .padding(.horizontal, horizontalInset)
                 .padding(.bottom, 8)
 
             ZStack {
-                switch store.calendarMode {
+                switch displayedMode {
                 case .agenda:
-                    AgendaView()
+                    AgendaView(isSplitPartner: effectiveIsSplitPartner)
                         .transition(directionalTransition)
                 case .timeline:
-                    TimelineView()
+                    TimelineView(isSplitPartner: effectiveIsSplitPartner)
                         .transition(directionalTransition)
                 case .threeDays:
-                    ThreeDayView()
+                    ThreeDayView(isSplitPartner: effectiveIsSplitPartner)
                         .transition(directionalTransition)
                 }
             }
@@ -73,23 +140,25 @@ public struct CalendarView: View {
     // MARK: - Month Header
 
     private var monthHeader: some View {
-        HStack {
+        HStack(spacing: 6) {
             Text(CalendarDateFormatters.monthYear.string(from: store.selectedDate))
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: effectiveIsSplitPartner ? 14 : 15, weight: .semibold))
                 .foregroundStyle(palette.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            HStack(spacing: 4) {
+            HStack(spacing: effectiveIsSplitPartner ? 2 : 4) {
                 Button {
                     withAnimation(.easeOut(duration: 0.2)) {
                         store.goToPreviousWeek()
                     }
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: effectiveIsSplitPartner ? 14 : 15, weight: .medium))
                         .foregroundStyle(palette.ink)
-                        .frame(width: 36, height: 34)
+                        .frame(width: effectiveIsSplitPartner ? 32 : 36, height: effectiveIsSplitPartner ? 30 : 34)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Previous week")
@@ -100,9 +169,9 @@ public struct CalendarView: View {
                     }
                 } label: {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: effectiveIsSplitPartner ? 14 : 15, weight: .medium))
                         .foregroundStyle(palette.ink)
-                        .frame(width: 36, height: 34)
+                        .frame(width: effectiveIsSplitPartner ? 32 : 36, height: effectiveIsSplitPartner ? 30 : 34)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Next week")
@@ -113,7 +182,7 @@ public struct CalendarView: View {
     // MARK: - Interactive Week Strip
 
     private var weekStrip: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: effectiveIsSplitPartner || metrics.isNarrowCover ? 2 : 4) {
             ForEach(weekDates, id: \.self) { day in
                 let isSelected = calendar.isDate(day, inSameDayAs: store.selectedDate)
                 let isToday = calendar.isDate(day, inSameDayAs: SampleData.referenceToday)
@@ -124,14 +193,17 @@ public struct CalendarView: View {
                         store.selectedDate = day
                     }
                 } label: {
-                    VStack(spacing: 4) {
+                    VStack(spacing: effectiveIsSplitPartner ? 3 : 4) {
                         Text(CalendarDateFormatters.shortWeekday.string(from: day))
-                            .font(.system(size: 11, weight: .regular))
+                            .font(.system(size: effectiveIsSplitPartner ? 10 : 11, weight: .regular))
                             .foregroundStyle(isSelected ? palette.paper.opacity(0.9) : palette.muted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
 
                         Text("\(calendar.component(.day, from: day))")
-                            .font(.system(size: 15, weight: isSelected || isToday ? .semibold : .medium))
+                            .font(.system(size: effectiveIsSplitPartner ? 14 : 15, weight: isSelected || isToday ? .semibold : .medium))
                             .foregroundStyle(isSelected ? palette.paper : palette.ink)
+                            .lineLimit(1)
 
                         Circle()
                             .fill(
@@ -142,17 +214,17 @@ public struct CalendarView: View {
                             .frame(width: 4, height: 4)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, effectiveIsSplitPartner ? 5 : 7)
                     .background(
                         isSelected ? palette.ink : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: effectiveIsSplitPartner ? 14 : 18, style: .continuous)
                     )
                     .overlay {
                         if !isSelected && isToday {
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            RoundedRectangle(cornerRadius: effectiveIsSplitPartner ? 14 : 18, style: .continuous)
                                 .strokeBorder(palette.line, lineWidth: 1)
                         } else if isSelected && palette.isHighContrast {
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            RoundedRectangle(cornerRadius: effectiveIsSplitPartner ? 14 : 18, style: .continuous)
                                 .strokeBorder(palette.ink, lineWidth: 1.5)
                         }
                     }
@@ -166,23 +238,31 @@ public struct CalendarView: View {
 
     // MARK: - Compact View Mode Switcher
 
+    private func label(for mode: CalendarViewMode) -> String {
+        if mode == .threeDays && usesDuoTwoColumn {
+            return "5 Days"
+        }
+        return mode.displayName
+    }
+
     private var modeSwitcher: some View {
         HStack(spacing: 3) {
-            ForEach(CalendarViewMode.allCases) { mode in
-                let isSelected = store.calendarMode == mode
+            ForEach(visibleModes) { mode in
+                let isSelected = displayedMode == mode
                 Button {
-                    guard mode != store.calendarMode else { return }
-                    let all = CalendarViewMode.allCases
-                    let oldIdx = all.firstIndex(of: store.calendarMode) ?? 0
-                    let newIdx = all.firstIndex(of: mode) ?? 0
+                    guard mode != displayedMode else { return }
+                    let oldIdx = visibleModes.firstIndex(of: displayedMode) ?? 0
+                    let newIdx = visibleModes.firstIndex(of: mode) ?? 0
                     modeTransitionDirection = newIdx >= oldIdx ? 1 : -1
                     withAnimation(.easeOut(duration: 0.22)) {
                         store.calendarMode = mode
                     }
                 } label: {
-                    Text(mode.displayName)
+                    Text(label(for: mode))
                         .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                         .frame(height: 32)
                         .background(

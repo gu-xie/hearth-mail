@@ -12,11 +12,14 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
 
     // MARK: - Navigation & Presentation State
     @Published public var activeTab: RootTab = .inbox
+    @Published public var layoutPreference: HearthLayoutPreference = .auto
+    @Published public var activeLayoutMode: HearthLayoutMode = .compact
     @Published public var calendarMode: CalendarViewMode = .threeDays
     @Published public var selectedDate: Date = SampleData.referenceToday
     @Published public var selectedInboxFilter: InboxFilter = .all
     @Published public var selectedAccountId: String? = nil // nil = All accounts
     @Published public var selectedThreadId: String? = nil
+    @Published public var selectedEventId: String? = nil
     @Published public var presentedSheet: ActiveSheet? = nil
     @Published public var isActionMenuOpen: Bool = false
     @Published public var isScrolling: Bool = false
@@ -39,6 +42,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     private var nextEventToneIndex: Int = 0
     private var scrollFadeTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
+    private var lastDuoTabBeforeFold: RootTab? = nil
 
     public init(
         sweepEngine: SweepEngineProtocol = SweepEngine(),
@@ -63,6 +67,33 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
             }
         }
 
+        if let layoutIdx = args.firstIndex(of: "--layout"), layoutIdx + 1 < args.count {
+            switch args[layoutIdx + 1].lowercased() {
+            case "auto": layoutPreference = .auto
+            case "duo":
+                layoutPreference = .duo
+                activeLayoutMode = .duo
+            case "compact":
+                layoutPreference = .compact
+                activeLayoutMode = .compact
+            default: break
+            }
+        }
+
+        if let postureIdx = args.firstIndex(of: "--posture"), postureIdx + 1 < args.count {
+            switch args[postureIdx + 1].lowercased() {
+            case "open", "unfolded":
+                layoutPreference = .duo
+                activeLayoutMode = .duo
+            case "closed", "folded", "cover":
+                layoutPreference = .compact
+                activeLayoutMode = .compact
+            case "auto":
+                layoutPreference = .auto
+            default: break
+            }
+        }
+
         if let screenIdx = args.firstIndex(of: "--demo-screen"),
            screenIdx + 1 < args.count,
            let demo = DemoScreen(rawValue: args[screenIdx + 1].lowercased()) {
@@ -74,6 +105,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         isActionMenuOpen = false
         presentedSheet = nil
         selectedThreadId = nil
+        selectedEventId = nil
 
         switch demo {
         case .inbox:
@@ -112,7 +144,130 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         case .sweep:
             activeTab = .inbox
             presentedSheet = .reviewSweep
+        case .duoMail:
+            layoutPreference = .duo
+            activeLayoutMode = .duo
+            activeTab = .inbox
+            selectedThreadId = filteredInboxThreads.first?.id ?? "thread-maya"
+        case .duoSplit:
+            layoutPreference = .duo
+            activeLayoutMode = .duo
+            activeTab = .split
+            calendarMode = .agenda
+        case .duoCalendar:
+            layoutPreference = .duo
+            activeLayoutMode = .duo
+            activeTab = .calendar
+            calendarMode = .threeDays
+            selectedEventId = events(on: selectedDate).first?.id ?? calendarEvents.first?.id
+        case .duoCompose:
+            layoutPreference = .duo
+            activeLayoutMode = .duo
+            activeTab = .inbox
+            selectedThreadId = "thread-maya"
+            let draft = DraftMessage(
+                accountId: settings.defaultAccountId,
+                to: "maya@example.com",
+                subject: "Re: Saturday at the lake",
+                plainBody: "Saturday works for me. I really just wanted to ask if you could meet at the north trail at ten.",
+                replyToThreadId: "thread-maya"
+            )
+            presentedSheet = .compose(draft)
+        case .duoPills:
+            layoutPreference = .duo
+            activeLayoutMode = .duo
+            activeTab = .split
+            isActionMenuOpen = true
         }
+    }
+
+    // MARK: - Adaptive Duo Layout & Fold/Unfold Continuity
+
+    /// Synchronizes navigation state when transitioning between Compact (Closed/cover)
+    /// and Duo (Open/unfolded) postures while preserving active thread, date, draft, and event state.
+    public func handleLayoutModeChange(to newMode: HearthLayoutMode) {
+        let previousMode = activeLayoutMode
+        activeLayoutMode = newMode
+
+        guard previousMode != newMode else {
+            if newMode == .duo && activeTab == .inbox && selectedThreadId == nil {
+                selectNextAvailableThread(after: nil)
+            }
+            return
+        }
+
+        // Dismiss transient floating pill menu across posture transitions so no overlay is stranded.
+        if isActionMenuOpen {
+            isActionMenuOpen = false
+        }
+
+        switch newMode {
+        case .compact:
+            if activeTab == .split {
+                lastDuoTabBeforeFold = .split
+                activeTab = .inbox
+            }
+        case .duo:
+            if let priorDuoTab = lastDuoTabBeforeFold, activeTab == .inbox {
+                activeTab = priorDuoTab
+                lastDuoTabBeforeFold = nil
+            }
+            if activeTab == .inbox && selectedThreadId == nil {
+                selectNextAvailableThread(after: nil)
+            }
+        }
+    }
+
+    /// Selects a primary tab, guarding `.split` to `.duo` mode and clearing fold memory on manual navigation.
+    public func selectPrimaryTab(_ tab: RootTab) {
+        lastDuoTabBeforeFold = nil
+        if tab == .split && activeLayoutMode == .compact {
+            activeTab = .inbox
+            return
+        }
+        activeTab = tab
+        if tab == .inbox && activeLayoutMode == .duo && selectedThreadId == nil {
+            selectNextAvailableThread(after: nil)
+        }
+    }
+
+    /// Advances `selectedThreadId` to the next available inbox thread after `threadId`
+    /// (or previous if `threadId` was last, or first available if `threadId` is nil/not found).
+    /// Keeps the Duo reader pane populated without leaving a stale archived/snoozed thread open.
+    @discardableResult
+    public func selectNextAvailableThread(after threadId: String? = nil) -> String? {
+        let candidates = filteredInboxThreads.isEmpty ? inboxThreads : filteredInboxThreads
+        let nextId = nextAvailableThreadId(in: candidates, excluding: threadId.map { [$0] } ?? [], relativeTo: threadId)
+        selectedThreadId = nextId
+        return nextId
+    }
+
+    private func nextAvailableThreadId(
+        in list: [MailThread],
+        excluding removedIds: Set<String>,
+        relativeTo currentId: String?
+    ) -> String? {
+        let remaining = list.filter { !removedIds.contains($0.id) }
+        guard !remaining.isEmpty else { return nil }
+
+        guard let currentId,
+              let currentIdx = list.firstIndex(where: { $0.id == currentId }) else {
+            return remaining.first?.id
+        }
+
+        // Prefer the first surviving thread after the removed item.
+        if currentIdx + 1 < list.count {
+            for candidate in list[(currentIdx + 1)...] where !removedIds.contains(candidate.id) {
+                return candidate.id
+            }
+        }
+        // Otherwise fall back to the nearest surviving thread before it.
+        if currentIdx > 0 {
+            for candidate in list[..<currentIdx].reversed() where !removedIds.contains(candidate.id) {
+                return candidate.id
+            }
+        }
+        return remaining.first?.id
     }
 
     // MARK: - Inbox Queries
@@ -181,15 +336,24 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         }
         guard !validIds.isEmpty else { return }
 
+        let removedSet = Set(validIds)
+        let nextDuoSelection: String?
+        if activeLayoutMode == .duo, let openId = selectedThreadId, removedSet.contains(openId) {
+            let list = filteredInboxThreads.isEmpty ? inboxThreads : filteredInboxThreads
+            nextDuoSelection = nextAvailableThreadId(in: list, excluding: removedSet, relativeTo: openId)
+        } else {
+            nextDuoSelection = nil
+        }
+
         var senders: [String] = []
-        for idx in threads.indices where validIds.contains(threads[idx].id) {
+        for idx in threads.indices where removedSet.contains(threads[idx].id) {
             threads[idx].isArchived = true
             threads[idx].snoozedUntil = nil
             senders.append(threads[idx].senderName)
         }
 
-        if let openId = selectedThreadId, validIds.contains(openId) {
-            selectedThreadId = nil
+        if let openId = selectedThreadId, removedSet.contains(openId) {
+            selectedThreadId = activeLayoutMode == .duo ? nextDuoSelection : nil
         }
 
         let record = HistoryRecord(
@@ -204,11 +368,20 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
 
     public func snooze(threadId: String, until label: String) {
         guard let idx = threads.firstIndex(where: { $0.id == threadId }) else { return }
+
+        let nextDuoSelection: String?
+        if activeLayoutMode == .duo && selectedThreadId == threadId {
+            let list = filteredInboxThreads.isEmpty ? inboxThreads : filteredInboxThreads
+            nextDuoSelection = nextAvailableThreadId(in: list, excluding: [threadId], relativeTo: threadId)
+        } else {
+            nextDuoSelection = nil
+        }
+
         threads[idx].snoozedUntil = label
         threads[idx].isArchived = false
 
         if selectedThreadId == threadId {
-            selectedThreadId = nil
+            selectedThreadId = activeLayoutMode == .duo ? nextDuoSelection : nil
         }
 
         let record = HistoryRecord(
@@ -302,11 +475,24 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         }
         guard !safeIds.isEmpty else { return nil }
 
+        let removedSet = Set(safeIds)
+        let nextDuoSelection: String?
+        if activeLayoutMode == .duo, let openId = selectedThreadId, removedSet.contains(openId) {
+            let list = filteredInboxThreads.isEmpty ? inboxThreads : filteredInboxThreads
+            nextDuoSelection = nextAvailableThreadId(in: list, excluding: removedSet, relativeTo: openId)
+        } else {
+            nextDuoSelection = nil
+        }
+
         var senders: [String] = []
-        for idx in threads.indices where safeIds.contains(threads[idx].id) {
+        for idx in threads.indices where removedSet.contains(threads[idx].id) {
             threads[idx].isArchived = true
             threads[idx].snoozedUntil = nil
             senders.append(threads[idx].senderName)
+        }
+
+        if let openId = selectedThreadId, removedSet.contains(openId) {
+            selectedThreadId = activeLayoutMode == .duo ? nextDuoSelection : nil
         }
 
         let title = isAutomatic ? "Auto-Sweep" : "Swept"
@@ -641,6 +827,11 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         selectedInboxFilter = .all
         selectedAccountId = nil
         selectedThreadId = nil
+        selectedEventId = nil
+        lastDuoTabBeforeFold = nil
+        if activeLayoutMode == .compact && activeTab == .split {
+            activeTab = .inbox
+        }
         presentedSheet = nil
         isActionMenuOpen = false
         undoToast = nil
