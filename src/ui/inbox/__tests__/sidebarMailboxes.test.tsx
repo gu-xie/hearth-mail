@@ -878,7 +878,9 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
 
       // Categories sit directly under Inbox and stay indented via .nav-category-item
       expect(inboxBtn.nextElementSibling).toBe(catList);
-      const catButtons = Array.from(catList.querySelectorAll<HTMLButtonElement>("button"));
+      const catButtons = Array.from(
+        catList.querySelectorAll<HTMLButtonElement>("button.nav-category-item"),
+      );
       expect(catButtons.map((b) => b.getAttribute("data-testid"))).toEqual([
         "sidebar-cat-primary",
         "sidebar-cat-social",
@@ -976,5 +978,72 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     expect(switcher.querySelector('[data-testid="mode-switch-calendar"]')?.textContent?.trim()).toBe(
       "Calendar",
     );
+  });
+
+  it("expands Updates sub-labels in the left sidebar and switches directly to a sub-label on click", async () => {
+    const threads = makeFixtureThreads();
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="primary"
+        />,
+      );
+    });
+
+    // Collapsed by default while outside Updates
+    const toggleBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-cat-updates-toggle"]',
+    )!;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-testid="sidebar-updates-sublabels"]')).toBeNull();
+
+    // Expanding via the chevron reveals Receipts, Shipping, Security, Notifications without leaving Primary
+    await act(async () => {
+      toggleBtn.click();
+    });
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      container.querySelector('[data-testid="sidebar-cat-primary"]')?.getAttribute("aria-current"),
+    ).toBe("page");
+    expect(container.querySelector('[data-testid="sidebar-updates-sub-receipts"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-updates-sub-shipping"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-updates-sub-security"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="sidebar-updates-sub-notifications"]'),
+    ).not.toBeNull();
+
+    // Clicking a sub-label jumps straight to Updates filtered by that sub-label
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="sidebar-updates-sub-receipts"]')!
+        .click();
+    });
+    expect(
+      container
+        .querySelector('[data-testid="sidebar-updates-sub-receipts"]')
+        ?.getAttribute("aria-current"),
+    ).toBe("page");
+    expect(
+      container.querySelector('[data-testid="sidebar-cat-updates"]')?.getAttribute("aria-current"),
+    ).toBeNull();
+
+    // Clicking Updates switches back to All Updates
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sidebar-cat-updates"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="sidebar-cat-updates"]')?.getAttribute("aria-current"),
+    ).toBe("page");
+
+    // Clicking chevron collapses the sub-label list
+    await act(async () => {
+      toggleBtn.click();
+    });
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-testid="sidebar-updates-sublabels"]')).toBeNull();
   });
 });

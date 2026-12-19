@@ -3556,3 +3556,93 @@ details[open] > .hearth-disclosure-body {
   margin-top: var(--space-2);
   max-width: 320px;
 }
+
+.hearth-cal-rows {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: var(--hairline) solid var(--border-hairline);
+}
+
+.hearth-cal-select {
+  width: auto;
+  min-width: 210px;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
+.hearth-cal-tz-select {
+  width: auto;
+  min-width: 180px;
+  max-width: 240px;
+  flex-shrink: 0;
+}
+
+.hearth-cal-range {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.hearth-cal-range .hearth-select {
+  width: auto;
+  min-width: 112px;
+}
+
+.hearth-cal-range-sep {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.hearth-cal-local-tz {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: var(--bg-input);
+  border: var(--hairline) solid var(--border-hairline);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  margin-left: var(--space-1);
+}
+
+.hearth-cal-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.hearth-caldav-inline-details {
+  margin-top: var(--space-2-5);
+  padding-top: var(--space-2-5);
+  border-top: var(--hairline) solid var(--border-hairline);
+}
+
+.hearth-caldav-inline-details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  cursor: pointer;
+  list-style: none;
+}
+
+.hearth-caldav-inline-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.hearth-caldav-inline-details .hearth-disclosure-body {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: var(--hairline) solid var(--border-hairline);
+}
+
+.hearth-caldav-inline-details + .hearth-toggle-row {
+  margin-top: var(--space-2-5);
+  padding-top: var(--space-2-5);
+  border-top: var(--hairline) solid var(--border-hairline);
+}
