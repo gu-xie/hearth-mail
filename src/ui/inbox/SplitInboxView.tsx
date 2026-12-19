@@ -710,6 +710,7 @@ export function SplitInboxView({
     [allCategories],
   );
   const updatesSubTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [updatesSidebarExpanded, setUpdatesSidebarExpanded] = useState(false);
 
   const [internalSpaceId, setInternalSpaceId] = useState<string>(
     () => controlledActiveSpaceId ?? ALL_SPACE_ID,
@@ -1075,6 +1076,12 @@ export function SplitInboxView({
 
   const isUpdatesView =
     state.folder === "inbox" && isUpdatesCategory(state.categoryId);
+
+  useEffect(() => {
+    if (isUpdatesView) {
+      setUpdatesSidebarExpanded(true);
+    }
+  }, [isUpdatesView]);
 
   const updatesSubCounts = useMemo(
     () =>
@@ -3983,34 +3990,158 @@ export function SplitInboxView({
                       normalizeCategorySlug(state.categoryId) ===
                         normalizeCategorySlug(cat.slug || cat.id)));
                 const dotColor = cat.color ?? "var(--text-muted)";
+                const isUpdatesItem =
+                  isUpdatesCategory(cat) && updatesSubCategories.length > 0;
+                const hasActiveSub =
+                  isUpdatesItem &&
+                  active &&
+                  Boolean(state.subCategoryId) &&
+                  state.subCategoryId !== ALL_CATEGORY_ID;
+
+                if (!isUpdatesItem) {
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      className={`nav-item nav-category-item ${active ? "active" : ""}`}
+                      onClick={() => handleSwitchCategory(cat.id)}
+                      aria-current={active ? "page" : undefined}
+                      data-testid={`sidebar-cat-${cat.slug}`}
+                      title={`${cat.name}${shortcut ? ` (${shortcut})` : ""}${count > 0 ? ` · ${count} unread` : ""}`}
+                    >
+                      <span className="nav-item-left">
+                        <span
+                          className="cat-nav-dot"
+                          style={{ background: dotColor }}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{cat.name}</span>
+                      </span>
+                      <span className="nav-item-right">
+                        {ctrlHeld && shortcut ? (
+                          <KeyboardHint subtle>{shortcut}</KeyboardHint>
+                        ) : (
+                          <span className="count-pill tabular">
+                            {count > 0 ? count : ""}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                }
+
                 return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    className={`nav-item nav-category-item ${active ? "active" : ""}`}
-                    onClick={() => handleSwitchCategory(cat.id)}
-                    aria-current={active ? "page" : undefined}
-                    data-testid={`sidebar-cat-${cat.slug}`}
-                    title={`${cat.name}${shortcut ? ` (${shortcut})` : ""}${count > 0 ? ` · ${count} unread` : ""}`}
-                  >
-                    <span className="nav-item-left">
-                      <span
-                        className="cat-nav-dot"
-                        style={{ background: dotColor }}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{cat.name}</span>
-                    </span>
-                    <span className="nav-item-right">
-                      {ctrlHeld && shortcut ? (
-                        <KeyboardHint subtle>{shortcut}</KeyboardHint>
-                      ) : (
-                        <span className="count-pill tabular">
-                          {count > 0 ? count : ""}
+                  <div key={cat.id} className="nav-category-group">
+                    <div className="nav-category-row-wrap">
+                      <button
+                        type="button"
+                        className={`nav-cat-disclosure ${updatesSidebarExpanded ? "is-expanded" : ""}`}
+                        data-testid="sidebar-cat-updates-toggle"
+                        aria-expanded={updatesSidebarExpanded}
+                        aria-controls="sidebar-updates-sublabels"
+                        aria-label={
+                          updatesSidebarExpanded
+                            ? "Collapse Updates sub-labels"
+                            : "Expand Updates sub-labels"
+                        }
+                        title={
+                          updatesSidebarExpanded
+                            ? "Collapse sub-labels"
+                            : "Expand sub-labels"
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setUpdatesSidebarExpanded((prev) => !prev);
+                        }}
+                      >
+                        <Icon
+                          name={updatesSidebarExpanded ? "chevronDown" : "chevronRight"}
+                          size={12}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        className={`nav-item nav-category-item nav-category-has-disclosure ${active && !hasActiveSub ? "active" : ""} ${hasActiveSub ? "has-active-child" : ""}`}
+                        onClick={() => {
+                          handleSwitchCategory(cat.id);
+                          setUpdatesSidebarExpanded(true);
+                        }}
+                        aria-current={active && !hasActiveSub ? "page" : undefined}
+                        data-testid={`sidebar-cat-${cat.slug}`}
+                        title={`${cat.name}${shortcut ? ` (${shortcut})` : ""}${count > 0 ? ` · ${count} unread` : ""}`}
+                      >
+                        <span className="nav-item-left">
+                          <span
+                            className="cat-nav-dot"
+                            style={{ background: dotColor }}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{cat.name}</span>
                         </span>
-                      )}
-                    </span>
-                  </button>
+                        <span className="nav-item-right">
+                          {ctrlHeld && shortcut ? (
+                            <KeyboardHint subtle>{shortcut}</KeyboardHint>
+                          ) : (
+                            <span className="count-pill tabular">
+                              {count > 0 ? count : ""}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    </div>
+                    {updatesSidebarExpanded && (
+                      <div
+                        id="sidebar-updates-sublabels"
+                        className="nav-sublabel-list"
+                        role="group"
+                        aria-label="Updates sub-labels"
+                        data-testid="sidebar-updates-sublabels"
+                      >
+                        {updatesSubCategories.map((sub, subIdx) => {
+                          const subActive =
+                            isUpdatesView &&
+                            Boolean(state.subCategoryId) &&
+                            normalizeCategorySlug(state.subCategoryId) ===
+                              normalizeCategorySlug(sub.slug || sub.id);
+                          const subCount =
+                            updatesSubCounts.bySlug[
+                              normalizeCategorySlug(sub.slug || sub.id) as keyof typeof updatesSubCounts.bySlug
+                            ] ?? 0;
+                          return (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              className={`nav-item nav-sublabel-item ${subActive ? "active" : ""}`}
+                              data-testid={`sidebar-updates-sub-${sub.slug}`}
+                              aria-current={subActive ? "page" : undefined}
+                              title={`${sub.name} (${formatUpdatesSubShortcut(subIdx + 1)})`}
+                              onClick={() => handleSwitchUpdatesSubCategory(sub.id)}
+                            >
+                              <span className="nav-item-left">
+                                <span
+                                  className="cat-nav-dot"
+                                  style={{ background: sub.color ?? "var(--text-muted)" }}
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate">{sub.name}</span>
+                              </span>
+                              <span className="nav-item-right">
+                                {ctrlHeld ? (
+                                  <KeyboardHint subtle>
+                                    {formatUpdatesSubShortcut(subIdx + 1)}
+                                  </KeyboardHint>
+                                ) : (
+                                  <span className="count-pill tabular">
+                                    {subCount > 0 ? subCount : ""}
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>

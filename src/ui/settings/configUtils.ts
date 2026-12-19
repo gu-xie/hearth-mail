@@ -145,6 +145,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     work_day_start_hour: 9,
     work_day_end_hour: 18,
     secondary_timezones: ["pt"],
+    default_calendar_id: null,
     caldav_accounts: [],
   },
 };
@@ -590,6 +591,11 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
       secondary_timezones: Array.isArray(config.calendar?.secondary_timezones)
         ? [...config.calendar.secondary_timezones]
         : ["pt"],
+      default_calendar_id:
+        typeof config.calendar?.default_calendar_id === "string" &&
+        config.calendar.default_calendar_id.trim().length > 0
+          ? config.calendar.default_calendar_id
+          : null,
       caldav_accounts: Array.isArray(config.calendar?.caldav_accounts)
         ? config.calendar.caldav_accounts.map((acc) => ({
             id: acc.id,
