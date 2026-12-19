@@ -711,6 +711,15 @@ export function AiClassifierSettings({
                 );
               })}
             </select>
+            {activeProfile?.kind === "gemini_decision" && (
+              <div
+                className="hearth-toggle-desc"
+                data-testid="gemini-decision-2-capabilities-hint"
+              >
+                Unlocks 30-email single-pass batching, Urgency &amp; Phishing
+                alerts, Natural-Language Smart Rules, and AI Search.
+              </div>
+            )}
           </div>
 
           <div className="hearth-config-field">

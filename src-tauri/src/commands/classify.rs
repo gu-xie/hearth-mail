@@ -1186,6 +1186,11 @@ pub async fn rerank_search_with_sink(
         .map_err(|e| e.to_string())?;
     emit_new_network_logs(state, sink, started_at);
 
+    let threads_by_id: std::collections::HashMap<String, hearth_core::Thread> = threads
+        .into_iter()
+        .map(|t| (t.id.clone(), t))
+        .collect();
+
     Ok(SemanticSearchRerankResult {
         provider_id: report.provider_id,
         model: report.model,
@@ -1195,10 +1200,14 @@ pub async fn rerank_search_with_sink(
         ranked: report
             .ranked
             .into_iter()
-            .map(|r| SemanticSearchRerankItem {
-                thread_id: r.thread_id,
-                score: r.score,
-                confidence: r.confidence,
+            .map(|r| {
+                let thread = threads_by_id.get(&r.thread_id).cloned();
+                SemanticSearchRerankItem {
+                    thread_id: r.thread_id,
+                    score: r.score,
+                    confidence: r.confidence,
+                    thread,
+                }
             })
             .collect(),
     })

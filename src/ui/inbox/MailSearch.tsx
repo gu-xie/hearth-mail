@@ -82,6 +82,7 @@ export function MailSearch({
   const [error, setError] = useState(false);
   const [reranking, setReranking] = useState(false);
   const [rerankScores, setRerankScores] = useState<Map<string, number> | null>(null);
+  const [rerankedThreads, setRerankedThreads] = useState<Thread[] | null>(null);
   const [rerankMeta, setRerankMeta] = useState<string | null>(null);
   const [rerankError, setRerankError] = useState<string | null>(null);
   const request = useRef(0);
@@ -147,6 +148,7 @@ export function MailSearch({
 
   useEffect(() => {
     setRerankScores(null);
+    setRerankedThreads(null);
     setRerankMeta(null);
     setRerankError(null);
   }, [rawQuery, account, spaceScopeId, effectiveFolder]);
@@ -162,8 +164,18 @@ export function MailSearch({
         folder: effectiveFolder ?? null,
       });
       const scoreMap = new Map<string, number>();
+      const hydrated: Thread[] = [];
       for (const item of res.ranked) {
         scoreMap.set(item.thread_id, item.score);
+        if (item.thread) {
+          hydrated.push(item.thread);
+        }
+      }
+      if (hydrated.length > 0) {
+        const strong = hydrated.filter((t) => (scoreMap.get(t.id) ?? 0) >= 1.0);
+        setRerankedThreads(strong.length > 0 ? strong : hydrated.slice(0, 5));
+      } else {
+        setRerankedThreads(null);
       }
       setRerankScores(scoreMap);
       setRerankMeta(`AI ranked (${res.latency_ms}ms)`);
@@ -176,7 +188,8 @@ export function MailSearch({
   };
 
   const results = useMemo(() => {
-    const filtered = rawResults.filter(
+    const base = rerankedThreads ?? rawResults;
+    const filtered = base.filter(
       (thread) =>
         (!effectiveArchived || thread.is_archived) &&
         (effectiveIsUnread === null || thread.is_unread === effectiveIsUnread) &&
@@ -188,7 +201,7 @@ export function MailSearch({
       const sb = rerankScores.get(b.id) ?? -1;
       return sb - sa;
     });
-  }, [rawResults, effectiveArchived, effectiveIsUnread, effectiveStarred, rerankScores]);
+  }, [rawResults, rerankedThreads, effectiveArchived, effectiveIsUnread, effectiveStarred, rerankScores]);
 
   const renderHighlighted = (value: string) => {
     const segments = splitHighlightSegments(value, parsed.highlightTerms);
@@ -440,6 +453,15 @@ export function MailSearch({
       if (active) {
         event.preventDefault();
         onSelect(active);
+      } else if (
+        onRerankSearch &&
+        !loading &&
+        !reranking &&
+        !rerankedThreads &&
+        rawQuery.trim().length >= 2
+      ) {
+        event.preventDefault();
+        void handleRerank();
       }
     }
   };
@@ -497,7 +519,11 @@ export function MailSearch({
               ref={input}
               type="search"
               className="mail-search-main-input"
-              placeholder="Search mail… try from:, to:, subject:, after:, &quot;phrase&quot;, -exclude"
+              placeholder={
+                onRerankSearch
+                  ? 'Search mail… or ask in plain English (from:, subject:, after:, "phrase")'
+                  : 'Search mail… try from:, to:, subject:, after:, "phrase", -exclude'
+              }
               value={rawQuery}
               onChange={(e) => setRawQuery(e.target.value)}
             />
@@ -617,9 +643,9 @@ export function MailSearch({
               aria-pressed={Boolean(rerankScores)}
               disabled={reranking}
               onClick={() => void handleRerank()}
-              title="Rerank results semantically in a single Decision 2 pass"
+              title="Search and rerank by meaning in a single Decision 2 pass"
             >
-              <span>{reranking ? "AI Ranking…" : rerankMeta ?? "AI Rerank"}</span>
+              <span>{reranking ? "AI Searching…" : rerankMeta ?? "AI Search"}</span>
             </button>
           )}
         </div>
@@ -668,7 +694,21 @@ export function MailSearch({
             </div>
           )}
           {!loading && !error && results.length === 0 && (
-            <p className="mail-search-empty">No matching local mail.</p>
+            <div className="mail-search-empty">
+              <p>No exact local keyword matches.</p>
+              {onRerankSearch && rawQuery.trim().length >= 2 && !rerankScores && (
+                <button
+                  type="button"
+                  className="mail-search-pill"
+                  data-testid="mail-search-empty-ai-btn"
+                  disabled={reranking}
+                  onClick={() => void handleRerank()}
+                >
+                  <span>{reranking ? "AI Searching…" : "Search by meaning with AI"}</span>
+                  {!reranking && <KeyboardHint subtle>Enter</KeyboardHint>}
+                </button>
+              )}
+            </div>
           )}
           {indicator && results.length > 0 && (
             <span

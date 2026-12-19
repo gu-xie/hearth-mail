@@ -322,7 +322,7 @@ Computed strictly from the provider URL (never user-chosen):
 | `create_smart_rule` | `(req: CreateSmartRuleRequest) -> SmartRule` | `hearthApi.createSmartRule(req)` |
 | `update_smart_rule` | `(req: UpdateSmartRuleRequest) -> SmartRule` | `hearthApi.updateSmartRule(req)` |
 | `delete_smart_rule` | `(rule_id: String) -> ()` | `hearthApi.deleteSmartRule(ruleId)` |
-| `rerank_search` | `(req: SemanticSearchRerankRequest) -> SemanticSearchRerankResult` (single-pass Decision 2 `score` reranking over local FTS5 candidates; `local_only_mode`-gated and logged to `network_log`) | `hearthApi.rerankSearch(req)` |
+| `rerank_search` | `(req: SemanticSearchRerankRequest) -> SemanticSearchRerankResult` (single-pass Decision 2 `score` reranking over local FTS5 candidates or recent inbox threads, returning full `Thread` summaries for natural-language search; `local_only_mode`-gated and logged to `network_log`) | `hearthApi.rerankSearch(req)` |
 | `generate_draft` | `(req: DraftRequest) -> DraftResponse` | `hearthApi.generateDraft(req)` |
 | `summarize_thread` | `(thread_id: String, force_refresh?: bool) -> ThreadSummaryResponse` (`src-tauri/src/thread_summary.rs`; local-first TL;DR, key points, action items, and review-only quick replies routed through `DraftRouter` with session cache and `network_log` audit) | `hearthApi.summarizeThread(threadId, forceRefresh?)` |
 | `get_config` | `() -> AppConfig` | `hearthApi.getConfig()` |

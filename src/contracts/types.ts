@@ -301,6 +301,7 @@ export interface SemanticSearchRerankItem {
   thread_id: string;
   score: number;
   confidence: number;
+  thread?: Thread | null;
 }
 
 export interface SemanticSearchRerankResult {

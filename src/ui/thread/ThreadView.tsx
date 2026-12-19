@@ -1433,10 +1433,20 @@ export const ThreadView = memo(function ThreadView({
                   data-testid="thread-phishing-banner"
                 >
                   <Icon name="warning" size={16} />
-                  <span>
+                  <span className="thread-phishing-copy">
                     Possible phishing or impersonation detected — verify links and sender before
                     replying, paying, or signing in.
                   </span>
+                  {onMarkSpam && !isSpamThread && (
+                    <button
+                      type="button"
+                      className="btn-triage thread-phishing-action"
+                      data-testid="thread-phishing-mark-spam-btn"
+                      onClick={() => onMarkSpam(activeThread)}
+                    >
+                      Move to Spam
+                    </button>
+                  )}
                 </div>
               )}
 

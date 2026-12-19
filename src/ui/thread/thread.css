@@ -1023,6 +1023,15 @@
   line-height: var(--leading-normal);
 }
 
+.thread-phishing-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.thread-phishing-action {
+  flex-shrink: 0;
+}
+
 .thread-signal-chip {
   display: inline-flex;
   align-items: center;

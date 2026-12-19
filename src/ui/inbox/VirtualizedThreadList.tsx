@@ -96,6 +96,8 @@ export interface VirtualizedThreadListProps {
   keyboardContextMenuEnabled?: boolean;
   /** Optional user-defined Smart Rules for resolving matched rule badges on rows. */
   smartRules?: readonly SmartRule[];
+  /** Optional click handler when a user clicks a Smart Rule pill on a row to filter by it. */
+  onClickSmartRule?: (ruleId: string) => void;
 }
 
 /**
@@ -325,6 +327,7 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
   onVisibleThreadsChange,
   keyboardContextMenuEnabled = true,
   smartRules,
+  onClickSmartRule,
 }: VirtualizedThreadListProps) {
   const smartRuleById = useMemo(() => {
     const map = new Map<string, SmartRule>();
@@ -1979,20 +1982,40 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
                             Needs Reply
                           </span>
                         )}
-                        {matchedSmartRules.map((rule) => (
-                          <span
-                            key={rule.id}
-                            className="cat-pill smart-rule-pill"
-                            data-testid={`smart-rule-pill-${rule.id}`}
-                            title={`Smart Rule: ${rule.name}`}
-                          >
+                        {matchedSmartRules.map((rule) =>
+                          onClickSmartRule ? (
+                            <button
+                              key={rule.id}
+                              type="button"
+                              className="cat-pill smart-rule-pill clickable"
+                              data-testid={`smart-rule-pill-${rule.id}`}
+                              title={`Filter by Smart Rule: ${rule.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClickSmartRule(rule.id);
+                              }}
+                            >
+                              <span
+                                className="cat-pill-dot"
+                                style={{ background: rule.color }}
+                              />
+                              <span>{rule.name}</span>
+                            </button>
+                          ) : (
                             <span
-                              className="cat-pill-dot"
-                              style={{ background: rule.color }}
-                            />
-                            <span>{rule.name}</span>
-                          </span>
-                        ))}
+                              key={rule.id}
+                              className="cat-pill smart-rule-pill"
+                              data-testid={`smart-rule-pill-${rule.id}`}
+                              title={`Smart Rule: ${rule.name}`}
+                            >
+                              <span
+                                className="cat-pill-dot"
+                                style={{ background: rule.color }}
+                              />
+                              <span>{rule.name}</span>
+                            </span>
+                          ),
+                        )}
                         {showSubCategoryPills && subCat && (
                           <span
                             className="cat-pill sub-cat-pill"

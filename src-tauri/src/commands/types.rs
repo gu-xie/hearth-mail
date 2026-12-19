@@ -528,6 +528,8 @@ pub struct SemanticSearchRerankItem {
     pub thread_id: String,
     pub score: f64,
     pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<hearth_core::Thread>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
