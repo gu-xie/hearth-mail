@@ -67,7 +67,7 @@ public struct AgendaView: View {
                     }
                 }
                 .padding(.horizontal, horizontalInset)
-                .padding(.bottom, 112)
+                .padding(.bottom, metrics.hasTrailingCoverCutout ? 24 : 112)
             }
             .coordinateSpace(name: scrollSpace)
         }

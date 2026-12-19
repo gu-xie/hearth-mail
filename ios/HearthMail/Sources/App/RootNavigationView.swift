@@ -103,38 +103,73 @@ public struct RootNavigationView: View {
         ZStack(alignment: .bottom) {
             palette.paper.ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                headerBar(layoutMode: layoutMode, metrics: metrics)
+            if metrics.hasTrailingCoverCutout {
+                // iPhone Duo Closed cover display: uninterrupted left main canvas + dedicated Right-Edge Thumb Rail
+                HStack(spacing: 0) {
+                    ZStack(alignment: .bottom) {
+                        compactWorkspace
 
-                if layoutMode == .duo {
-                    duoWorkspace(metrics: metrics)
-                } else {
-                    compactWorkspace
+                        if let threadId = store.selectedThreadId {
+                            ConversationView(threadId: threadId)
+                                .environment(\.hearthIsEmbeddedInSplit, false)
+                                .transition(.move(edge: .trailing))
+                                .zIndex(2)
+                        }
+
+                        if let toast = store.undoToast {
+                            undoToastBanner(toast)
+                                .frame(maxWidth: .infinity)
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 20)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                                .zIndex(3)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+
+                    CoverThumbRailView { tab in
+                        switchCoverRailTab(to: tab)
+                    }
                 }
-            }
 
-            // Undo toast (sits cleanly above the floating Hearth button)
-            if let toast = store.undoToast {
-                undoToastBanner(toast)
-                    .frame(maxWidth: layoutMode == .duo ? 440 : .infinity)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, (layoutMode == .duo || store.selectedThreadId == nil) ? 88 : 24)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .zIndex(2)
-            }
-
-            // Single persistent floating Hearth Action Button anchored at bottom-right
-            if layoutMode == .duo || store.selectedThreadId == nil {
+                // Persistent Hearth Action Button docked cleanly in the bottom foot of the right rail
                 HearthActionButton()
-                    .zIndex(3)
-            }
-
-            // Full-screen Conversation reader overlay in Compact mode only
-            if layoutMode == .compact, let threadId = store.selectedThreadId {
-                ConversationView(threadId: threadId)
-                    .environment(\.hearthIsEmbeddedInSplit, false)
-                    .transition(.move(edge: .trailing))
                     .zIndex(4)
+            } else {
+                VStack(spacing: 0) {
+                    headerBar(layoutMode: layoutMode, metrics: metrics)
+
+                    if layoutMode == .duo {
+                        duoWorkspace(metrics: metrics)
+                    } else {
+                        compactWorkspace
+                    }
+                }
+
+                // Undo toast (sits cleanly above the floating Hearth button)
+                if let toast = store.undoToast {
+                    undoToastBanner(toast)
+                        .frame(maxWidth: layoutMode == .duo ? 440 : .infinity)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, (layoutMode == .duo || store.selectedThreadId == nil) ? 88 : 24)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .zIndex(2)
+                }
+
+                // Single persistent floating Hearth Action Button anchored at bottom-right
+                if layoutMode == .duo || store.selectedThreadId == nil {
+                    HearthActionButton()
+                        .zIndex(3)
+                }
+
+                // Full-screen Conversation reader overlay in Compact mode only
+                if layoutMode == .compact, let threadId = store.selectedThreadId {
+                    ConversationView(threadId: threadId)
+                        .environment(\.hearthIsEmbeddedInSplit, false)
+                        .transition(.move(edge: .trailing))
+                        .zIndex(4)
+                }
             }
         }
         .animation(.easeOut(duration: 0.22), value: store.selectedThreadId)
@@ -379,14 +414,19 @@ public struct RootNavigationView: View {
                 d[VerticalAlignment.center] + 6
             }
         }
-        .padding(.leading, metrics.horizontalPadding)
-        .padding(
-            .trailing,
-            metrics.hasTrailingCoverCutout ? metrics.topBandTrailingClearance : metrics.horizontalPadding
-        )
+        .padding(.horizontal, metrics.horizontalPadding)
         .padding(.top, 6)
         .padding(.bottom, 6)
         .animation(.easeOut(duration: 0.2), value: store.activeTab)
+    }
+
+    private func switchCoverRailTab(to tab: RootTab) {
+        if store.selectedThreadId != nil {
+            withAnimation(.easeOut(duration: 0.2)) {
+                store.selectedThreadId = nil
+            }
+        }
+        switchTab(to: tab)
     }
 
     private func switchTab(to tab: RootTab) {

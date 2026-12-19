@@ -150,7 +150,7 @@ public struct ThreeDayView: View {
                 }
                 .frame(height: totalHeight)
                 .padding(.horizontal, horizontalPadding)
-                .padding(.bottom, 112)
+                .padding(.bottom, metrics.hasTrailingCoverCutout ? 24 : 112)
             }
             .coordinateSpace(name: scrollSpace)
         }

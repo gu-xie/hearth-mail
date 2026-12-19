@@ -95,26 +95,18 @@ public struct CalendarView: View {
     }
 
     private var scheduleColumn: some View {
-        let topBandTrailing = metrics.hasTrailingCoverCutout ? metrics.topBandTrailingClearance : horizontalInset
-        let weekStripTrailing = metrics.hasTrailingCoverCutout
-            ? max(metrics.topBandTrailingClearance - 4, weekStripHorizontalInset)
-            : weekStripHorizontalInset
-
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             monthHeader
-                .padding(.leading, horizontalInset)
-                .padding(.trailing, topBandTrailing)
-                .padding(.top, 2)
+                .padding(.horizontal, horizontalInset)
+                .padding(.top, metrics.hasTrailingCoverCutout ? 8 : 2)
 
             weekStrip
-                .padding(.leading, weekStripHorizontalInset)
-                .padding(.trailing, weekStripTrailing)
+                .padding(.horizontal, weekStripHorizontalInset)
                 .padding(.top, effectiveIsSplitPartner ? 4 : 6)
                 .padding(.bottom, effectiveIsSplitPartner ? 8 : 10)
 
             modeSwitcher
-                .padding(.leading, horizontalInset)
-                .padding(.trailing, topBandTrailing)
+                .padding(.horizontal, horizontalInset)
                 .padding(.bottom, 8)
 
             ZStack {
