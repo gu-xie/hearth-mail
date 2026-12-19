@@ -18,6 +18,7 @@
 		17DD4B077B2A326E42E3CD27 /* SampleData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93B73C1DCB075067F4048521 /* SampleData.swift */; };
 		D406E06CDF464ED881C8DF62 /* SweepEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD66981692AA2A8677405707 /* SweepEngine.swift */; };
 		8BF113D5CC8AECD6D1337746 /* HearthFlameIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB82DBB9A0C40D5AC02E0204 /* HearthFlameIcon.swift */; };
+		E417E383ABD209B815DEAB70 /* LayoutMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26E12668CB185F68C3C6D4E8 /* LayoutMetrics.swift */; };
 		37CD60BA31D623DEFF2E0A7B /* SurfaceStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0EE24007FD76A42F206392 /* SurfaceStyles.swift */; };
 		362E74E1DD6AC064699B134A /* ThemeTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD098C24628E3568CC85A616 /* ThemeTokens.swift */; };
 		999806F80761D8F80D410980 /* Typography.swift in Sources */ = {isa = PBXBuildFile; fileRef = D21631B9C329373023EFFD39 /* Typography.swift */; };
@@ -66,6 +67,7 @@
 		93B73C1DCB075067F4048521 /* SampleData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/SampleData.swift; sourceTree = SOURCE_ROOT; };
 		BD66981692AA2A8677405707 /* SweepEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/SweepEngine.swift; sourceTree = SOURCE_ROOT; };
 		BB82DBB9A0C40D5AC02E0204 /* HearthFlameIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DesignSystem/HearthFlameIcon.swift; sourceTree = SOURCE_ROOT; };
+		26E12668CB185F68C3C6D4E8 /* LayoutMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DesignSystem/LayoutMetrics.swift; sourceTree = SOURCE_ROOT; };
 		7F0EE24007FD76A42F206392 /* SurfaceStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DesignSystem/SurfaceStyles.swift; sourceTree = SOURCE_ROOT; };
 		FD098C24628E3568CC85A616 /* ThemeTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DesignSystem/ThemeTokens.swift; sourceTree = SOURCE_ROOT; };
 		D21631B9C329373023EFFD39 /* Typography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DesignSystem/Typography.swift; sourceTree = SOURCE_ROOT; };
@@ -161,6 +163,7 @@
 			isa = PBXGroup;
 			children = (
 				BB82DBB9A0C40D5AC02E0204 /* HearthFlameIcon.swift */,
+				26E12668CB185F68C3C6D4E8 /* LayoutMetrics.swift */,
 				7F0EE24007FD76A42F206392 /* SurfaceStyles.swift */,
 				FD098C24628E3568CC85A616 /* ThemeTokens.swift */,
 				D21631B9C329373023EFFD39 /* Typography.swift */,
@@ -378,6 +381,7 @@
 				17DD4B077B2A326E42E3CD27 /* SampleData.swift in Sources */,
 				D406E06CDF464ED881C8DF62 /* SweepEngine.swift in Sources */,
 				8BF113D5CC8AECD6D1337746 /* HearthFlameIcon.swift in Sources */,
+				E417E383ABD209B815DEAB70 /* LayoutMetrics.swift in Sources */,
 				37CD60BA31D623DEFF2E0A7B /* SurfaceStyles.swift in Sources */,
 				362E74E1DD6AC064699B134A /* ThemeTokens.swift in Sources */,
 				999806F80761D8F80D410980 /* Typography.swift in Sources */,

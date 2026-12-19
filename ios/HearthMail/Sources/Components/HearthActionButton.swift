@@ -139,6 +139,46 @@ public struct HearthActionButton: View {
                     )
                 }
             ]
+
+        case .split:
+            // Duo Split contextual shortcuts: ordered top-to-bottom so Compose & New Event sit closest to thumb
+            return [
+                HearthShortcutItem(
+                    id: "history",
+                    title: "History & Undo",
+                    systemImage: "clock.arrow.circlepath",
+                    trailingDetail: store.history.isEmpty ? nil : "\(store.history.filter { !$0.isUndone }.count)"
+                ) {
+                    store.presentedSheet = .history
+                },
+                HearthShortcutItem(
+                    id: "review-sweep",
+                    title: "Review Sweep",
+                    systemImage: "archivebox",
+                    trailingDetail: "\(store.suggestedSweepThreads.count)"
+                ) {
+                    store.presentedSheet = .reviewSweep
+                },
+                HearthShortcutItem(
+                    id: "new-event",
+                    title: "New Event",
+                    systemImage: "calendar.badge.plus",
+                    trailingDetail: nil
+                ) {
+                    store.presentedSheet = .newEvent(
+                        prefillTitle: nil,
+                        prefillDate: store.selectedDate
+                    )
+                },
+                HearthShortcutItem(
+                    id: "compose",
+                    title: "Compose",
+                    systemImage: "plus",
+                    trailingDetail: nil
+                ) {
+                    store.startNewDraft()
+                }
+            ]
         }
     }
 
