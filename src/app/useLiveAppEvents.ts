@@ -8,7 +8,6 @@ import {
   type AccountTabSource,
   type AppConfig,
   type Category,
-  type NetworkLogEntry,
   type OpQueueItem,
   type SendQueueChangedEvent,
   type SenderBundlePref,
@@ -31,7 +30,7 @@ import {
 } from "../ui/inbox";
 import type { AccountFolder } from "../ui/inbox/inboxState";
 import { shouldShowFirstRun } from "../ui/onboarding";
-import { mergeNetworkLogEntry } from "../ui/privacy";
+import { pushNetworkLogEntry, setNetworkLogEntries } from "./networkLogStore";
 import type { ZoomAction, ZoomEventSource } from "../ui/shared/zoom";
 import type { AppView } from "./appHelpers";
 
@@ -69,7 +68,6 @@ export interface UseLiveAppEventsOptions {
   setUnresolvedOps: React.Dispatch<React.SetStateAction<OpQueueItem[]>>;
   setReconnectingAccountId: React.Dispatch<React.SetStateAction<string | null>>;
   setHearthOAuthAvailable: React.Dispatch<React.SetStateAction<boolean>>;
-  setNetworkEntries: React.Dispatch<React.SetStateAction<NetworkLogEntry[]>>;
   setSenderRules: React.Dispatch<React.SetStateAction<SenderRule[]>>;
   setSenderBundlePrefs: React.Dispatch<React.SetStateAction<SenderBundlePref[]>>;
   setClassifyError: React.Dispatch<React.SetStateAction<string | null>>;
@@ -141,7 +139,6 @@ export function useLiveAppEvents({
   setUnresolvedOps,
   setReconnectingAccountId,
   setHearthOAuthAvailable,
-  setNetworkEntries,
   setSenderRules,
   setSenderBundlePrefs,
   setClassifyError,
@@ -328,7 +325,7 @@ export function useLiveAppEvents({
       void hearthApi
         .listNetworkLog(200)
         .then((logs) => {
-          if (active) setNetworkEntries(logs);
+          if (active) setNetworkLogEntries(logs);
         })
         .catch(() => {});
       void hearthApi
@@ -403,21 +400,38 @@ export function useLiveAppEvents({
     // Progressive sync announces threads in bursts (one event per thread per batch); coalesce
     // them into one inbox reload per burst instead of one per thread.
     let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+    let burstTouchedSpam = false;
     unlisteners.push(() => {
       if (reloadTimer) clearTimeout(reloadTimer);
     });
     register(
-      listenHearthEvent(HEARTH_EVENTS.THREAD_UPDATED, () => {
-        if (!active || reloadTimer) return;
+      listenHearthEvent(HEARTH_EVENTS.THREAD_UPDATED, (payload) => {
+        if (!active) return;
+        const catId = payload?.category_id;
+        const reason = typeof payload?.reason === "string" ? payload.reason.toLowerCase() : "";
+        if (
+          catId === "cat-spam" ||
+          catId === "spam" ||
+          reason.includes("spam") ||
+          activeFolderRef.current.folder === "spam"
+        ) {
+          burstTouchedSpam = true;
+        }
+        if (reloadTimer) return;
         reloadTimer = setTimeout(() => {
           reloadTimer = null;
+          const shouldReloadSpam =
+            burstTouchedSpam || activeFolderRef.current.folder === "spam";
+          burstTouchedSpam = false;
           if (active) {
             void loadInboxPages().catch(() => {});
-            const spamScope =
-              activeFolderRef.current.folder === "spam"
-                ? activeFolderRef.current.accountId
-                : ALL_ACCOUNT_ID;
-            void loadSpamThreads(spamScope).catch(() => {});
+            if (shouldReloadSpam) {
+              const spamScope =
+                activeFolderRef.current.folder === "spam"
+                  ? activeFolderRef.current.accountId
+                  : ALL_ACCOUNT_ID;
+              void loadSpamThreads(spamScope).catch(() => {});
+            }
             if (activeFolderRef.current.folder === "sent") {
               void loadSentThreads(activeFolderRef.current.accountId).catch(() => {});
             }
@@ -626,7 +640,7 @@ export function useLiveAppEvents({
     register(
       listenHearthEvent(HEARTH_EVENTS.NETWORK_LOGGED, (payload) => {
         if (!active) return;
-        setNetworkEntries((prev) => mergeNetworkLogEntry(prev, payload.entry));
+        pushNetworkLogEntry(payload.entry);
       }),
     );
 
@@ -827,7 +841,6 @@ export function useLiveAppEvents({
     setUnresolvedOps,
     setReconnectingAccountId,
     setHearthOAuthAvailable,
-    setNetworkEntries,
     setSenderRules,
     setSenderBundlePrefs,
     setClassifyError,

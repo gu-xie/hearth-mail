@@ -9,6 +9,7 @@ import { normalizeDarkEmailSenderKey } from "../settings/configUtils";
 import type { DarkEmailResult } from "./darkEmail";
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -255,7 +256,7 @@ function defaultExpandedIds(messages: Message[]): Set<string> {
   return expanded;
 }
 
-export function ThreadView({
+export const ThreadView = memo(function ThreadView({
   thread,
   account,
   category,
@@ -1699,4 +1700,4 @@ export function ThreadView({
       </div>
     </section>
   );
-}
+});

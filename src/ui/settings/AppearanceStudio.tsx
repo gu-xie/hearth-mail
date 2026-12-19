@@ -12,8 +12,10 @@ import type {
 import { Icon } from "../shared/Icon";
 import {
   ACCENT_SWATCHES,
+  APPEARANCE_PREVIEW_EVENT,
   ATMOSPHERE_CATEGORIES,
   ATMOSPHERE_PRESETS,
+  CUSTOM_BACKDROP_EVENT,
   CUSTOM_PRESET_ID,
   EMAIL_PAPER_OPTIONS,
   clearCustomBackdropDataUrl,
@@ -31,8 +33,7 @@ import {
 import { DEFAULT_APPEARANCE_CONFIG } from "./configUtils";
 import "./appearanceStudio.css";
 
-export const APPEARANCE_PREVIEW_EVENT = "hearth:appearance-preview";
-export const CUSTOM_BACKDROP_EVENT = "hearth:custom-backdrop-changed";
+export { APPEARANCE_PREVIEW_EVENT, CUSTOM_BACKDROP_EVENT };
 
 function dispatchAppearancePreview(preview: Required<AppearanceConfig> | null): void {
   if (typeof window === "undefined") return;

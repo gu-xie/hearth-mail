@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   hearthApi,
   type Account,
@@ -11,7 +11,6 @@ import {
   type DraftResponse,
   type ListThreadsRequest,
   type Message,
-  type NetworkLogEntry,
   type OpQueueItem,
   type PrivacyBadge,
   type QuickReplySuggestion,
@@ -40,7 +39,7 @@ import {
   browserFallbackPreflightApi,
   browserFallbackSendMessage,
 } from "./demoFallback";
-import { ComposeModal, DraftSyncDisclosureModal, ReplyDraftCard } from "./ui/compose";
+import { DraftSyncDisclosureModal } from "./ui/compose/DraftSyncDisclosureModal";
 import { draftSyncManager } from "./ui/compose/draftSyncManager";
 import { buildQuotedReplyPayload, mergeSelfEmails, messageHeader, replyEnvelope, type ReplyMode } from "./ui/compose/helpers";
 import {
@@ -73,8 +72,7 @@ import {
   type AccountFolder,
 } from "./ui/inbox/inboxState";
 import { mergeThreadPages } from "./ui/inbox/virtualization";
-import { DemoInboxBanner, FirstRunWizard } from "./ui/onboarding";
-import { PopoutHost } from "./ui/popout/PopoutHost";
+import { DemoInboxBanner } from "./ui/onboarding/DemoInboxBanner";
 import { openPopout, parsePopoutRoute } from "./ui/popout/popout";
 import {
   StorageMigrationOverlay,
@@ -83,26 +81,21 @@ import {
   getDraftProfilePrivacyBadge,
   offlinePrivacyBadge,
 } from "./ui/privacy";
-import {
-  SettingsPanel,
-  resolveSendingDelaySeconds,
-  type SettingsTabId,
-  type SpacesSettingsApi,
-} from "./ui/settings";
+import type { SettingsTabId } from "./ui/settings/SettingsPanel";
+import type { SpacesSettingsApi } from "./ui/settings/SpacesSettings";
 import {
   resolveAppearanceConfig,
   resolveDarkEmailDimImages,
   resolveDarkEmailMode,
   resolveDarkEmailSenderPrefs,
+  resolveSendingDelaySeconds,
   setDarkEmailSenderPref,
 } from "./ui/settings/configUtils";
-import {
-  APPEARANCE_PREVIEW_EVENT,
-  CUSTOM_BACKDROP_EVENT,
-} from "./ui/settings/AppearanceStudio";
 import { AtmosphereBackdrop } from "./ui/shared/AtmosphereBackdrop";
 import {
+  APPEARANCE_PREVIEW_EVENT,
   ATMOSPHERE_PRESETS,
+  CUSTOM_BACKDROP_EVENT,
   EMAIL_PAPER_OPTIONS,
   applyAppearanceToDocument,
   getNextPresetId,
@@ -133,20 +126,39 @@ import {
   type ReplyTarget,
 } from "./app/appHelpers";
 import { AppToasts } from "./app/AppToasts";
+import { setNetworkLogEntries } from "./app/networkLogStore";
 import { useAppUpdater } from "./app/useAppUpdater";
 import { useCalendarState } from "./app/useCalendarState";
 import { useDraftSync } from "./app/useDraftSync";
 import {
-  CalendarWorkspace,
   resolveDefaultCalendar,
   getLocalTimezoneIana,
-  type ExtractedThreadInvite,
-  type MeetingPrepBrief,
-} from "./ui/calendar";
+} from "./ui/calendar/calendarState";
+import type { ExtractedThreadInvite } from "./ui/calendar/icsPreview";
+import type { MeetingPrepBrief } from "./ui/calendar/CalendarWorkspace";
 import { useLiveAppEvents } from "./app/useLiveAppEvents";
 import { useScheduledAndOutbox } from "./app/useScheduledAndOutbox";
 import { useSenderRulesAndClassify } from "./app/useSenderRulesAndClassify";
 import { useWindowMenusAndZoom } from "./app/useWindowMenusAndZoom";
+
+const ComposeModal = lazy(() =>
+  import("./ui/compose/ComposeModal").then((m) => ({ default: m.ComposeModal })),
+);
+const ReplyDraftCard = lazy(() =>
+  import("./ui/compose/ReplyDraftCard").then((m) => ({ default: m.ReplyDraftCard })),
+);
+const FirstRunWizard = lazy(() =>
+  import("./ui/onboarding/FirstRunWizard").then((m) => ({ default: m.FirstRunWizard })),
+);
+const PopoutHost = lazy(() =>
+  import("./ui/popout/PopoutHost").then((m) => ({ default: m.PopoutHost })),
+);
+const SettingsPanel = lazy(() =>
+  import("./ui/settings/SettingsPanel").then((m) => ({ default: m.SettingsPanel })),
+);
+const CalendarWorkspace = lazy(() =>
+  import("./ui/calendar/CalendarWorkspace").then((m) => ({ default: m.CalendarWorkspace })),
+);
 
 function ResumeStoredReply({
   draftId,
@@ -193,7 +205,13 @@ export function App() {
   }, [tauri]);
   const route =
     typeof window !== "undefined" ? parsePopoutRoute(window.location.search) : null;
-  return route ? <PopoutHost route={route} browserDemo={!tauri} /> : <MainApp />;
+  return route ? (
+    <Suspense fallback={null}>
+      <PopoutHost route={route} browserDemo={!tauri} />
+    </Suspense>
+  ) : (
+    <MainApp />
+  );
 }
 
 function MainApp() {
@@ -309,9 +327,6 @@ function MainApp() {
   const configRef = useRef(config);
   configRef.current = config;
 
-  const [networkEntries, setNetworkEntries] = useState<NetworkLogEntry[]>(() =>
-    tauri ? [] : BROWSER_DEMO_NETWORK_LOG,
-  );
   const [isLoadingList, setIsLoadingList] = useState<boolean>(tauri);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
@@ -636,7 +651,6 @@ function MainApp() {
     sendUndoneToast,
     renderedSendUndoneToast,
     setRenderedSendUndoneToast,
-    sendDelayNowMs,
     scheduleToast,
     setScheduleToast,
     refreshOutbox,
@@ -966,7 +980,7 @@ function MainApp() {
       .catch(() => {});
     void Promise.resolve(hearthApi.listNetworkLog?.(200))
       .then((logs) => {
-        if (Array.isArray(logs)) setNetworkEntries(logs);
+        if (Array.isArray(logs)) setNetworkLogEntries(logs);
       })
       .catch(() => {});
     void Promise.resolve(hearthApi.listSenderRules?.())
@@ -1157,7 +1171,6 @@ function MainApp() {
     setUnresolvedOps,
     setReconnectingAccountId,
     setHearthOAuthAvailable,
-    setNetworkEntries,
     setSenderRules,
     setSenderBundlePrefs,
     setClassifyError,
@@ -2004,7 +2017,7 @@ function MainApp() {
         accounts={shownAccounts}
         accountTabSources={shownAccountTabSources}
         categories={shownCategories}
-        networkEntries={networkEntries}
+        networkEntries={tauri ? undefined : BROWSER_DEMO_NETWORK_LOG}
         onConfigChange={setConfig}
         onSave={handleSaveConfig}
         onTestClassifierConnection={handleTestClassifierConnection}
@@ -2091,12 +2104,16 @@ function MainApp() {
   return (
     <>
       <AtmosphereBackdrop render={backdropRender} />
-      {view === "onboarding" || view === "settings" ? secondaryView : null}
+      {view === "onboarding" || view === "settings" ? (
+        <Suspense fallback={null}>{secondaryView}</Suspense>
+      ) : null}
       <div
         className="app-frame"
         hidden={view === "onboarding" || view === "settings"}
       >
-        {view === "calendar" ? secondaryView : null}
+        {view === "calendar" ? (
+          <Suspense fallback={null}>{secondaryView}</Suspense>
+        ) : null}
         {/* Keep the live inbox's operation queue available to native pop-outs. */}
         <div
           hidden={view !== "inbox"}
@@ -2352,7 +2369,8 @@ function MainApp() {
                   targetMode === "forward" ? null : buildQuotedReplyPayload(targetMsg);
 
                 return (
-                  <ReplyDraftCard
+                  <Suspense fallback={null}>
+                    <ReplyDraftCard
                     key={draftKey}
                     draftId={localDraftId(
                       showDemoData,
@@ -2473,6 +2491,7 @@ function MainApp() {
                       void refreshLocalDrafts();
                     }}
                   />
+                  </Suspense>
                 );
               }}
             />
@@ -2487,6 +2506,7 @@ function MainApp() {
         style={{ display: view === "inbox" ? "contents" : "none" }}
       >
         {composeDraftId && (
+          <Suspense fallback={null}>
           <ComposeModal
             key={`${composeDraftId}:${composeMountSeq}`}
             draftId={composeDraftId}
@@ -2568,12 +2588,12 @@ function MainApp() {
               void refreshLocalDrafts();
             }}
           />
+          </Suspense>
         )}
 
         <AppToasts
           sendDelayToast={sendDelayToast}
           renderedSendDelayToast={renderedSendDelayToast}
-          sendDelayNowMs={sendDelayNowMs}
           onClearRenderedSendDelayToast={() => setRenderedSendDelayToast(null)}
           onUndoSendDelay={(queueId) =>
             void handleUndoQueuedById(queueId, undefined, { reopenComposer: true })

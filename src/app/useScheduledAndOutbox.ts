@@ -140,7 +140,6 @@ export function useScheduledAndOutbox({
   const [renderedSendUndoneToast, setRenderedSendUndoneToast] =
     useState<SendUndoneToastState | null>(null);
   const sendUndoneSeqRef = useRef(0);
-  const [sendDelayNowMs, setSendDelayNowMs] = useState<number>(() => Date.now());
   const [scheduleToast, setScheduleToast] = useState<ScheduleToastState | null>(null);
   const scheduleToastSeqRef = useRef(0);
   const lastScheduledToastQueueIdRef = useRef<string | null>(null);
@@ -207,7 +206,6 @@ export function useScheduledAndOutbox({
       setSentNotice(null);
       setSendUndoneToast(null);
       setRenderedSendUndoneToast(null);
-      setSendDelayNowMs(now);
       setSendDelayToast({ queueId, delaySeconds, sendAtMs, startedAtMs: now });
     },
     [setSentNotice],
@@ -233,10 +231,6 @@ export function useScheduledAndOutbox({
 
   useEffect(() => {
     if (!sendDelayToast) return;
-    setSendDelayNowMs(Date.now());
-    const tick = window.setInterval(() => {
-      setSendDelayNowMs(Date.now());
-    }, 250);
     const remainingMs = Math.max(0, sendDelayToast.sendAtMs - Date.now());
     const timer = window.setTimeout(() => {
       setSendDelayToast((curr) =>
@@ -244,7 +238,6 @@ export function useScheduledAndOutbox({
       );
     }, remainingMs);
     return () => {
-      window.clearInterval(tick);
       window.clearTimeout(timer);
     };
   }, [sendDelayToast]);
@@ -1300,7 +1293,6 @@ export function useScheduledAndOutbox({
     setSendUndoneToast,
     renderedSendUndoneToast,
     setRenderedSendUndoneToast,
-    sendDelayNowMs,
     scheduleToast,
     setScheduleToast,
     refreshOutbox,

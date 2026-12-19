@@ -132,7 +132,7 @@ pub use search::{
 };
 pub use secrets::{
     caldav_password_secret_key, imap_password_secret_key, normalize_app_password, redact_secret,
-    InMemorySecretStore, KeychainSecretStore,
+    CachingSecretStore, InMemorySecretStore, KeychainSecretStore,
 };
 pub use send_queue::{
     cancel_scheduled_send, claim_due_send, claim_due_send_ex, claim_send_by_id,

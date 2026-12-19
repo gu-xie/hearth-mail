@@ -22,6 +22,9 @@ import type {
 } from "../../contracts";
 import type { DarkEmailTargets } from "../thread/darkEmail";
 
+export const APPEARANCE_PREVIEW_EVENT = "hearth:appearance-preview";
+export const CUSTOM_BACKDROP_EVENT = "hearth:custom-backdrop-changed";
+
 export type ResolvedTheme = "dark" | "light";
 
 export type AtmosphereCategory =

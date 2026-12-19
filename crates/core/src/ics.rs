@@ -330,7 +330,10 @@ fn parse_ics_duration(raw: &str) -> Option<Duration> {
 
 fn strip_mailto(val: &str) -> String {
     let trimmed = val.trim();
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("mailto:") {
+    if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("mailto:"))
+    {
         trimmed[7..].trim().to_string()
     } else {
         trimmed.to_string()

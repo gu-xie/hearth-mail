@@ -451,7 +451,7 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
             let created_at = t.created_at.to_rfc3339();
             let updated_at = t.updated_at.to_rfc3339();
 
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO threads (
                     id, account_id, provider_thread_id, subject, snippet, participants_json,
                     category_id, sub_category_id, sub_classification_source,
@@ -527,6 +527,8 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
                         ELSE COALESCE(threads.classification_source, excluded.classification_source)
                     END,
                     updated_at = excluded.updated_at",
+            )?
+            .execute(
                 params![
                     t.id,
                     t.account_id,
@@ -749,7 +751,7 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
                         ],
                     )?;
                 } else {
-                    tx.execute(
+                    tx.prepare_cached(
                         "INSERT INTO messages (
                             id, thread_id, account_id, provider_message_id,
                             from_json, to_json, cc_json, bcc_json,
@@ -773,6 +775,8 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
                                 ELSE excluded.has_attachments
                             END,
                             headers_json = COALESCE(excluded.headers_json, messages.headers_json)",
+                    )?
+                    .execute(
                         params![
                             target_msg_id,
                             msg.thread_id,
@@ -990,19 +994,19 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
 }
 
 pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThread> {
-    db.with_connection(|conn| {
-        let mut thread: Thread = conn
-            .query_row(
-                "SELECT id, account_id, provider_thread_id, subject, snippet, participants_json,
-                        category_id, sub_category_id, sub_classification_source,
-                        needs_reply, needs_reply_source,
-                        is_unread, is_starred, is_archived, is_trashed, snoozed_until,
-                        last_message_at, message_count, ai_confidence, ai_provider_id,
-                        classification_source, created_at, updated_at
-                 FROM threads
-                 WHERE id = ?1",
-                params![thread_id],
-                |row| {
+    db.with_read_connection(|conn| {
+        let mut thread_stmt = conn.prepare_cached(
+            "SELECT id, account_id, provider_thread_id, subject, snippet, participants_json,
+                    category_id, sub_category_id, sub_classification_source,
+                    needs_reply, needs_reply_source,
+                    is_unread, is_starred, is_archived, is_trashed, snoozed_until,
+                    last_message_at, message_count, ai_confidence, ai_provider_id,
+                    classification_source, created_at, updated_at
+             FROM threads
+             WHERE id = ?1",
+        )?;
+        let mut thread: Thread = thread_stmt
+            .query_row(params![thread_id], |row| {
                     let participants_raw: String = row.get(5)?;
                     let participants: Vec<EmailAddress> = serde_json::from_str(&participants_raw)
                         .map_err(|e| {
@@ -1047,7 +1051,7 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
             .optional()?
             .ok_or_else(|| HearthError::NotFound(format!("thread '{thread_id}' not found")))?;
 
-        let mut label_stmt = conn.prepare(
+        let mut label_stmt = conn.prepare_cached(
             "SELECT l.provider_label_id
              FROM thread_labels tl
              JOIN labels l ON l.id = tl.label_id
@@ -1060,7 +1064,7 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
         }
         thread.label_ids = label_ids.clone();
 
-        let mut msg_stmt = conn.prepare(
+        let mut msg_stmt = conn.prepare_cached(
             "SELECT id, thread_id, account_id, provider_message_id,
                     from_json, to_json, cc_json, bcc_json,
                     subject, snippet, body_text, body_html,
@@ -1130,7 +1134,7 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
             messages.push(mr?);
         }
 
-        let mut msg_lbl_stmt = conn.prepare(
+        let mut msg_lbl_stmt = conn.prepare_cached(
             "SELECT l.provider_label_id
              FROM message_labels ml
              JOIN labels l ON l.id = ml.label_id

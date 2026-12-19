@@ -25,6 +25,7 @@ export const HEARTH_EVENTS = {
   CONFIG_UPDATED: "hearth://config-updated",
   ZOOM: "hearth://zoom",
   MENU: "hearth://menu",
+  PANE: "hearth://pane",
   UPDATE_STATUS: "hearth://update-status",
   OAUTH_COMPLETE: "hearth://oauth-complete",
   ACCOUNT_AUTH_CHANGED: "hearth://account-auth-changed",

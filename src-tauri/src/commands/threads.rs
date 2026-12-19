@@ -20,7 +20,12 @@ pub async fn get_thread_with_state(
     state: &AppState,
     thread_id: String,
 ) -> Result<FetchedThread, String> {
-    let local = storage::get_fetched_thread(&state.db, &thread_id).map_err(err_str)?;
+    let db = state.db.clone();
+    let tid = thread_id.clone();
+    let local = tokio::task::spawn_blocking(move || storage::get_fetched_thread(&db, &tid))
+        .await
+        .map_err(|e| format!("thread lookup task failed: {e}"))?
+        .map_err(err_str)?;
     let needs_hydration = local.messages.is_empty()
         || local
             .messages
@@ -32,30 +37,42 @@ pub async fn get_thread_with_state(
         return Ok(local);
     }
 
-    let account = storage::get_account(&state.db, &local.thread.account_id).map_err(err_str)?;
+    let db_acct = state.db.clone();
+    let acct_id = local.thread.account_id.clone();
+    let account = tokio::task::spawn_blocking(move || storage::get_account(&db_acct, &acct_id))
+        .await
+        .map_err(|e| format!("account lookup task failed: {e}"))?
+        .map_err(err_str)?;
     let provider = state.mail_provider_for(account.provider);
     match provider
         .fetch_thread(&account, &local.thread.provider_thread_id)
         .await
     {
         Ok(fetched) => {
-            let inserted = storage::upsert_fetched_threads_with_new_messages(
-                &state.db,
-                std::slice::from_ref(&fetched),
-                &[],
-            )
-            .map_err(err_str)?;
-            if !inserted.is_empty() {
-                let ids: Vec<String> = inserted.into_iter().map(|m| m.message_id).collect();
-                let _ = storage::mark_messages_notification_seen(
-                    &state.db,
-                    &account.id,
-                    &ids,
-                    &std::collections::HashSet::new(),
-                    Utc::now(),
-                );
-            }
-            storage::get_fetched_thread(&state.db, &thread_id).map_err(err_str)
+            let db_write = state.db.clone();
+            let account_id_write = account.id.clone();
+            let tid_reload = thread_id.clone();
+            tokio::task::spawn_blocking(move || {
+                let inserted = storage::upsert_fetched_threads_with_new_messages(
+                    &db_write,
+                    std::slice::from_ref(&fetched),
+                    &[],
+                )?;
+                if !inserted.is_empty() {
+                    let ids: Vec<String> = inserted.into_iter().map(|m| m.message_id).collect();
+                    let _ = storage::mark_messages_notification_seen(
+                        &db_write,
+                        &account_id_write,
+                        &ids,
+                        &std::collections::HashSet::new(),
+                        Utc::now(),
+                    );
+                }
+                storage::get_fetched_thread(&db_write, &tid_reload)
+            })
+            .await
+            .map_err(|e| format!("thread hydrate task failed: {e}"))?
+            .map_err(err_str)
         }
         Err(_) => Ok(local),
     }
@@ -112,7 +129,11 @@ pub fn revert_move_category_sender_rule_with_sink(
 #[tauri::command]
 pub async fn list_categories(state: State<'_, AppState>) -> Result<Vec<Category>, String> {
     state.ensure_storage_ready()?;
-    state.db.list_categories().map_err(err_str)
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.list_categories())
+        .await
+        .map_err(|e| format!("list_categories task failed: {e}"))?
+        .map_err(err_str)
 }
 
 pub fn list_threads_with_state(
@@ -149,7 +170,10 @@ pub async fn list_threads(
     query: ListThreadsRequest,
 ) -> Result<Vec<Thread>, String> {
     state.ensure_storage_ready()?;
-    list_threads_with_state(&state, query)
+    let state_cloned = state.inner().clone();
+    tokio::task::spawn_blocking(move || list_threads_with_state(&state_cloned, query))
+        .await
+        .map_err(|e| format!("list_threads task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -169,7 +193,11 @@ pub async fn enqueue_op(
 ) -> Result<Operation, String> {
     state.ensure_storage_ready()?;
     let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
-    let op = enqueue_op_with_sink(&state, Arc::clone(&sink), req)?;
+    let state_cloned = state.inner().clone();
+    let sink_cloned = Arc::clone(&sink);
+    let op = tokio::task::spawn_blocking(move || enqueue_op_with_sink(&state_cloned, sink_cloned, req))
+        .await
+        .map_err(|e| format!("enqueue_op task failed: {e}"))??;
 
     // Schedule delayed background remote execution so quick Undo stays purely local.
     let bg_state = state.inner().clone();
@@ -190,7 +218,11 @@ pub async fn undo_op(
 ) -> Result<Operation, String> {
     state.ensure_storage_ready()?;
     let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
-    let op = undo_op_with_sink(&state, Arc::clone(&sink), op_id)?;
+    let state_cloned = state.inner().clone();
+    let sink_cloned = Arc::clone(&sink);
+    let op = tokio::task::spawn_blocking(move || undo_op_with_sink(&state_cloned, sink_cloned, op_id))
+        .await
+        .map_err(|e| format!("undo_op task failed: {e}"))??;
 
     if op.undo_of_op_id.is_some() {
         let bg_state = state.inner().clone();
@@ -219,7 +251,10 @@ pub async fn list_unresolved_ops(
     account_id: Option<String>,
 ) -> Result<Vec<OpQueueItem>, String> {
     state.ensure_storage_ready()?;
-    list_unresolved_ops_with_state(&state, account_id)
+    let state_cloned = state.inner().clone();
+    tokio::task::spawn_blocking(move || list_unresolved_ops_with_state(&state_cloned, account_id))
+        .await
+        .map_err(|e| format!("list_unresolved_ops task failed: {e}"))?
 }
 
 pub fn retry_failed_ops_with_sink(

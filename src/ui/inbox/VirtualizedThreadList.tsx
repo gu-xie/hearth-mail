@@ -1,7 +1,7 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { isWindows } from "../shared/platform";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account, Category, Thread } from "../../contracts";
 import { cleanPreviewText, formatSenderShort, formatTimestamp } from "../thread/sanitize";
 import { formatSnoozeIso } from "./snoozeTime";
@@ -140,11 +140,15 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
 };
 
 const HTML_ENTITY_RE = /&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g;
+const DECODED_ENTITY_CACHE = new Map<string, string>();
+const MAX_DECODED_ENTITY_CACHE = 512;
 
 /** Decodes common HTML named and numeric character entities into plain text. */
 export function decodeHtmlEntities(text: string): string {
   if (!text || !text.includes("&")) return text;
-  return text.replace(HTML_ENTITY_RE, (match, entity: string) => {
+  const cached = DECODED_ENTITY_CACHE.get(text);
+  if (cached !== undefined) return cached;
+  const decoded = text.replace(HTML_ENTITY_RE, (match, entity: string) => {
     if (entity.startsWith("#x") || entity.startsWith("#X")) {
       const code = Number.parseInt(entity.slice(2), 16);
       if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
@@ -161,6 +165,11 @@ export function decodeHtmlEntities(text: string): string {
     }
     return NAMED_HTML_ENTITIES[entity.toLowerCase()] ?? match;
   });
+  if (DECODED_ENTITY_CACHE.size >= MAX_DECODED_ENTITY_CACHE) {
+    DECODED_ENTITY_CACHE.clear();
+  }
+  DECODED_ENTITY_CACHE.set(text, decoded);
+  return decoded;
 }
 
 function hashAccountKey(key: string): number {
@@ -264,7 +273,7 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-export function VirtualizedThreadList({
+export const VirtualizedThreadList = memo(function VirtualizedThreadList({
   threads,
   items,
   focusedItemId,
@@ -366,6 +375,11 @@ export function VirtualizedThreadList({
   }, [onContextMenuOpenChange]);
 
   const [scrollTop, setScrollTop] = useState(0);
+  const scrollTopRef = useRef(0);
+  const lastVirtualRangeRef = useRef<{ startIndex: number; endIndex: number }>({
+    startIndex: 0,
+    endIndex: 0,
+  });
   const [viewportHeight, setViewportHeight] = useState(600);
   const resolvedViewKey = listViewKey ?? activeCategoryName;
   const rowHeight = dense ? COMPACT_ROW_HEIGHT : DEFAULT_ROW_HEIGHT;
@@ -939,6 +953,10 @@ export function VirtualizedThreadList({
       }),
     [listItems.length, effectiveScrollTop, viewportHeight, rowHeight],
   );
+  lastVirtualRangeRef.current = {
+    startIndex: virtualWindow.startIndex,
+    endIndex: virtualWindow.endIndex,
+  };
 
   useLayoutEffect(() => {
     const list = containerRef.current;
@@ -1533,12 +1551,31 @@ export function VirtualizedThreadList({
       onScroll={(e) => {
         const el = e.currentTarget;
         const nextScrollTop = el.scrollTop;
+        scrollTopRef.current = nextScrollTop;
         const scrollViewport = el.clientHeight || viewportHeight;
         selectionBarRef.current?.updateViewport(
           nextScrollTop,
           nextScrollTop + scrollViewport,
         );
-        setScrollTop(nextScrollTop);
+        // Only trigger a React render when the visible virtualized row range actually shifts;
+        // sub-row pixel scrolling stays purely on the compositor with zero React reconciliation.
+        const clampedNext = Math.min(
+          Math.max(0, nextScrollTop),
+          Math.max(0, listItems.length * rowHeight - scrollViewport),
+        );
+        const nextRange = computeVirtualWindow({
+          totalCount: listItems.length,
+          scrollTop: clampedNext,
+          viewportHeight: scrollViewport,
+          itemHeight: rowHeight,
+          overscan: DEFAULT_OVERSCAN,
+        });
+        if (
+          nextRange.startIndex !== lastVirtualRangeRef.current.startIndex ||
+          nextRange.endIndex !== lastVirtualRangeRef.current.endIndex
+        ) {
+          setScrollTop(nextScrollTop);
+        }
         if (nextScrollTop <= 1 && pendingIds.current.size > 0) {
           pendingIds.current.clear();
           setPendingCount(0);
@@ -1967,4 +2004,4 @@ export function VirtualizedThreadList({
     </div>
     </div>
   );
-}
+});

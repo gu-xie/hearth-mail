@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use uuid::Uuid;
 
 use crate::error::{HearthError, Result};
@@ -47,7 +48,7 @@ pub fn sent_backfill_metadata_key(account_id: &str) -> String {
 }
 
 /// Highest SQLite migration version supported by this build of `hearth-core`.
-pub const LATEST_MIGRATION_VERSION: i64 = 21;
+pub const LATEST_MIGRATION_VERSION: i64 = 22;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -452,6 +453,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0021_remove_orphaned_account_data",
         sql: include_str!("../migrations/0021_remove_orphaned_account_data.sql"),
     },
+    Migration {
+        version: 22,
+        name: "0022_perf_indexes",
+        sql: include_str!("../migrations/0022_perf_indexes.sql"),
+    },
 ];
 
 /// Returns the highest applied migration version recorded in `schema_migrations`,
@@ -478,9 +484,71 @@ pub fn inspect_schema_version_in_conn(conn: &Connection) -> Result<i64> {
     Ok(max_version)
 }
 
+const WAL_READ_POOL_SIZE: usize = 4;
+
+struct ReadPool {
+    conns: RwLock<Vec<Arc<Mutex<Connection>>>>,
+    next: AtomicUsize,
+}
+
+impl ReadPool {
+    fn empty() -> Self {
+        Self {
+            conns: RwLock::new(Vec::new()),
+            next: AtomicUsize::new(0),
+        }
+    }
+
+    fn open_for_file(path: &Path, key: Option<&crate::db_crypto::DbKey>) -> Self {
+        let mut conns = Vec::with_capacity(WAL_READ_POOL_SIZE);
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        for _ in 0..WAL_READ_POOL_SIZE {
+            let Ok(ro) = Connection::open_with_flags(path, flags) else {
+                break;
+            };
+            if let Some(k) = key {
+                if crate::db_crypto::apply_sqlcipher_key(&ro, k).is_err() {
+                    break;
+                }
+            } else if ro.pragma_update(None, "temp_store", "MEMORY").is_err() {
+                break;
+            }
+            if ro.pragma_update(None, "query_only", "ON").is_err()
+                || ro.pragma_update(None, "cache_size", -16_000i64).is_err()
+                || ro.pragma_update(None, "busy_timeout", 5_000i64).is_err()
+            {
+                break;
+            }
+            conns.push(Arc::new(Mutex::new(ro)));
+        }
+        Self {
+            conns: RwLock::new(conns),
+            next: AtomicUsize::new(0),
+        }
+    }
+
+    fn replace_from(&self, other: &Self) {
+        let replacement = other
+            .conns
+            .write()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default();
+        if let Ok(mut guard) = self.conns.write() {
+            *guard = replacement;
+        }
+    }
+}
+
 /// Thread-safe SQLite database handle for Hearth Mail.
+///
+/// File-backed databases in WAL mode maintain a small pool of read-only connections
+/// alongside the single writer connection so concurrent UI reads never stall behind
+/// background sync/classification/contact-index write transactions.
 #[derive(Clone)]
 pub struct Database {
+    // Field order matters: drop read-only pool connections BEFORE the single writer
+    // connection so SQLite cleanly checkpoints and removes `-wal`/`-shm` on close.
+    read_pool: Arc<ReadPool>,
     conn: Arc<Mutex<Connection>>,
 }
 
@@ -508,7 +576,7 @@ pub struct ThreadQuery<'a> {
 impl Database {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        Self::init(conn, false)
+        Self::init(conn, false, None, None)
     }
 
     /// Opens an unencrypted SQLite file database (used by tests and plaintext fallback).
@@ -518,7 +586,7 @@ impl Database {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        Self::init(conn, true)
+        Self::init(conn, true, Some(path), None)
     }
 
     /// Opens an unencrypted SQLite file database (used by tests), refusing without modifying
@@ -547,7 +615,7 @@ impl Database {
                 supported: max_supported_version,
             });
         }
-        Self::init(conn, true)
+        Self::init(conn, true, Some(path), None)
             .map_err(|e| crate::db_crypto::DbUnlockError::OpenFailed(e.to_string()))
     }
 
@@ -576,7 +644,8 @@ impl Database {
         crate::db_crypto::apply_sqlcipher_key(&conn, key)
             .map_err(crate::db_crypto::DbUnlockError::OpenFailed)?;
         crate::db_crypto::verify_key_unlocks(&conn)?;
-        Self::init(conn, true).map_err(|e| crate::db_crypto::DbUnlockError::OpenFailed(e.to_string()))
+        Self::init(conn, true, Some(path), Some(key))
+            .map_err(|e| crate::db_crypto::DbUnlockError::OpenFailed(e.to_string()))
     }
 
     /// Opens a SQLCipher-encrypted SQLite database keyed with `key`, verifying that the
@@ -613,15 +682,15 @@ impl Database {
                 supported: max_supported_version,
             });
         }
-        Self::init(conn, true)
+        Self::init(conn, true, Some(path), Some(key))
             .map_err(|e| crate::db_crypto::DbUnlockError::OpenFailed(e.to_string()))
     }
 
-    /// Atomically swaps the inner SQLite connection of `self` with `next`'s connection.
+    /// Atomically swaps the inner SQLite connection (and WAL read pool) of `self` with `next`'s.
     ///
-    /// Because [`Database`] is an `Arc<Mutex<Connection>>` shared across cloned handles
-    /// (`AppState`, mail providers, sync scheduler, send dispatcher), replacing the connection
-    /// in place lets all holders switch seamlessly after deferred migration or recovery reset.
+    /// Because [`Database`] is shared across cloned handles (`AppState`, mail providers, sync
+    /// scheduler, send dispatcher), replacing the connections in place lets all holders switch
+    /// seamlessly after deferred migration or recovery reset.
     pub fn replace_connection(&self, next: Database) -> Result<()> {
         if Arc::ptr_eq(&self.conn, &next.conn) {
             return Ok(());
@@ -639,12 +708,19 @@ impl Database {
             .lock()
             .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
         *self_guard = replacement;
+        self.read_pool.replace_from(&next.read_pool);
         Ok(())
     }
 
-    fn init(conn: Connection, enable_wal: bool) -> Result<Self> {
+    fn init(
+        conn: Connection,
+        enable_wal: bool,
+        file_path: Option<&Path>,
+        key: Option<&crate::db_crypto::DbKey>,
+    ) -> Result<Self> {
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "busy_timeout", 5_000i64)?;
         if enable_wal {
             conn.pragma_update(None, "journal_mode", "WAL")?;
             conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -653,8 +729,15 @@ impl Database {
         }
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            read_pool: Arc::new(ReadPool::empty()),
         };
         db.run_migrations()?;
+        if enable_wal {
+            if let Some(path) = file_path {
+                let pool = ReadPool::open_for_file(path, key);
+                db.read_pool.replace_from(&pool);
+            }
+        }
         Ok(db)
     }
 
@@ -785,41 +868,37 @@ impl Database {
 
     /// Lists visible split-inbox categories (`is_hidden = 0`) in display bar order.
     pub fn list_categories(&self) -> Result<Vec<Category>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, slug, name, description, sort_order, is_system, is_hidden, color, icon, parent_slug, kind
-             FROM categories
-             WHERE is_hidden = 0
-             ORDER BY sort_order ASC, name ASC",
-        )?;
-        let rows = stmt.query_map([], map_category_row)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        self.with_read_connection(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, slug, name, description, sort_order, is_system, is_hidden, color, icon, parent_slug, kind
+                 FROM categories
+                 WHERE is_hidden = 0
+                 ORDER BY sort_order ASC, name ASC",
+            )?;
+            let rows = stmt.query_map([], map_category_row)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
     }
 
     /// Lists all categories including hidden legacy rows (such as `cat-important`, `cat-newsletters`).
     pub fn list_all_categories(&self) -> Result<Vec<Category>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, slug, name, description, sort_order, is_system, is_hidden, color, icon, parent_slug, kind
-             FROM categories
-             ORDER BY is_hidden ASC, sort_order ASC, name ASC",
-        )?;
-        let rows = stmt.query_map([], map_category_row)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        self.with_read_connection(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, slug, name, description, sort_order, is_system, is_hidden, color, icon, parent_slug, kind
+                 FROM categories
+                 ORDER BY is_hidden ASC, sort_order ASC, name ASC",
+            )?;
+            let rows = stmt.query_map([], map_category_row)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
     }
 
     /// Reads the persisted per-account tab source (`gmail` -> "Tabs from Gmail" vs `hearth` -> "Tabs by Hearth").
@@ -838,8 +917,8 @@ impl Database {
 
     /// Lists `account_id -> AccountTabSource` for all configured accounts.
     pub fn list_account_tab_sources(&self) -> Result<HashMap<String, AccountTabSource>> {
-        self.with_connection(|conn| {
-            let mut stmt = conn.prepare("SELECT id, tab_source FROM accounts")?;
+        self.with_read_connection(|conn| {
+            let mut stmt = conn.prepare_cached("SELECT id, tab_source FROM accounts")?;
             let rows = stmt.query_map([], |row| {
                 let id: String = row.get(0)?;
                 let raw: String = row.get(1)?;
@@ -879,21 +958,19 @@ impl Database {
     }
 
     pub fn list_accounts(&self) -> Result<Vec<Account>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, created_at, updated_at
-             FROM accounts
-             ORDER BY created_at ASC",
-        )?;
-        let rows = stmt.query_map([], map_account_row)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        self.with_read_connection(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, created_at, updated_at
+                 FROM accounts
+                 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map([], map_account_row)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn get_account(&self, account_id: &str) -> Result<Option<Account>> {
@@ -1223,6 +1300,7 @@ impl Database {
         };
 
         let spam_expr = "(COALESCE(t.category_id, '') = 'cat-spam' OR EXISTS (SELECT 1 FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.thread_id = t.id AND l.provider_label_id = 'SPAM'))";
+        let spam_in_expr = "t.id IN (SELECT id FROM threads WHERE is_trashed = 0 AND category_id = 'cat-spam' UNION SELECT tl.thread_id FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE l.provider_label_id = 'SPAM')";
         let has_sent_expr = "(EXISTS (SELECT 1 FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.thread_id = t.id AND upper(l.provider_label_id) = 'SENT') OR EXISTS (SELECT 1 FROM message_labels ml JOIN messages m ON m.id = ml.message_id JOIN labels l ON l.id = ml.label_id WHERE m.thread_id = t.id AND upper(l.provider_label_id) = 'SENT'))";
         let has_non_sent_label_expr = "EXISTS (SELECT 1 FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.thread_id = t.id AND upper(l.provider_label_id) NOT IN ('SENT', 'UNREAD', 'STARRED', 'IMPORTANT'))";
         let has_received_msg_expr = "EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_draft = 0 AND NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = m.id AND upper(l.provider_label_id) = 'SENT'))";
@@ -1230,7 +1308,7 @@ impl Database {
         let (folder_clause, category_param): (String, Option<String>) = match folder_norm.as_deref()
         {
             Some("spam") => (
-                format!("AND {spam_expr}"),
+                format!("AND {spam_in_expr}"),
                 if category_is_spam {
                     None
                 } else {
@@ -1266,7 +1344,7 @@ impl Database {
             }
             None => {
                 if category_is_spam {
-                    (format!("AND {spam_expr}"), None)
+                    (format!("AND {spam_in_expr}"), None)
                 } else {
                     (format!("AND NOT {spam_expr}"), effective_category_param)
                 }
@@ -1291,12 +1369,12 @@ impl Database {
             .map(crate::search::parse_search_date_bound)
             .transpose()?;
 
-        let draft_only_expr = "(EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id) AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_draft = 0))";
+        let draft_only_expr = "(t.msg_count > 0 AND t.non_draft_msg_count = 0)";
         let mut sql = format!(
             "SELECT t.id, t.account_id, t.provider_thread_id, t.subject, t.snippet, t.participants_json,
                     t.category_id, t.is_unread, t.is_starred, t.is_archived, t.is_trashed, t.snoozed_until,
                     t.last_message_at,
-                    COALESCE(NULLIF((SELECT COUNT(*) FROM messages m WHERE m.thread_id = t.id), 0), t.message_count) AS message_count,
+                    CASE WHEN t.msg_count > 0 THEN t.msg_count ELSE t.message_count END AS message_count,
                     t.ai_confidence, t.ai_provider_id,
                     t.classification_source, t.created_at, t.updated_at,
                     t.sub_category_id, t.sub_classification_source, t.needs_reply, t.needs_reply_source
@@ -1354,7 +1432,8 @@ impl Database {
             if let Some(include_fts) = compiled.include_fts {
                 let fts_idx = push_param(rusqlite::types::Value::Text(include_fts));
                 // Primary fast path: FTS5 index across subject, snippet, cleaned body, sender,
-                // and recipients. Fallback covers header-only threads with no messages yet.
+                // and recipients. Header-only fallback (`msg_count = 0`) uses partial index
+                // `idx_threads_no_msgs` inside a single UNION so SQLite drives from FTS5.
                 if compiled.fallback_terms.is_empty() {
                     sql.push_str(&format!(
                         " AND t.id IN (SELECT thread_id FROM messages_fts WHERE messages_fts MATCH ?{fts_idx})"
@@ -1364,13 +1443,13 @@ impl Database {
                     for term in &compiled.fallback_terms {
                         let t_idx = push_param(rusqlite::types::Value::Text(term.clone()));
                         fallback_checks.push(format!(
-                            "instr(lower(t.subject || ' ' || t.snippet), ?{t_idx}) > 0"
+                            "instr(lower(t2.subject || ' ' || t2.snippet), ?{t_idx}) > 0"
                         ));
                     }
                     let fallback_expr = fallback_checks.join(" AND ");
                     sql.push_str(&format!(
-                        " AND (t.id IN (SELECT thread_id FROM messages_fts WHERE messages_fts MATCH ?{fts_idx}) \
-                         OR (NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id) AND {fallback_expr}))"
+                        " AND t.id IN (SELECT thread_id FROM messages_fts WHERE messages_fts MATCH ?{fts_idx} \
+                         UNION SELECT t2.id FROM threads t2 WHERE t2.msg_count = 0 AND {fallback_expr})"
                     ));
                 }
             } else if !compiled.fallback_terms.is_empty() {
@@ -1391,7 +1470,7 @@ impl Database {
             for excl_term in &compiled.exclude_terms {
                 let ex_idx = push_param(rusqlite::types::Value::Text(excl_term.clone()));
                 sql.push_str(&format!(
-                    " AND (EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id) OR instr(lower(t.subject || ' ' || t.snippet), ?{ex_idx}) = 0)"
+                    " AND (t.msg_count > 0 OR instr(lower(t.subject || ' ' || t.snippet), ?{ex_idx}) = 0)"
                 ));
             }
         }
@@ -1459,132 +1538,128 @@ impl Database {
             " ORDER BY t.sort_seconds DESC, t.sort_fraction DESC, t.id DESC LIMIT ?{limit_idx}"
         ));
 
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(
-            rusqlite::params_from_iter(bound.iter()),
-            |row| {
-                let participants_raw: String = row.get(5)?;
-                let participants: Vec<EmailAddress> =
-                    serde_json::from_str(&participants_raw).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            5,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
-                        )
-                    })?;
-                let snoozed_until: Option<String> = row.get(11)?;
-                let last_message_at: String = row.get(12)?;
-                let created_at: String = row.get(17)?;
-                let updated_at: String = row.get(18)?;
-                Ok(Thread {
-                    id: row.get(0)?,
-                    account_id: row.get(1)?,
-                    provider_thread_id: row.get(2)?,
-                    subject: row.get(3)?,
-                    snippet: row.get(4)?,
-                    participants,
-                    category_id: row.get(6)?,
-                    sub_category_id: row.get(19)?,
-                    needs_reply: row.get::<_, i64>(21)? != 0,
-                    needs_reply_source: row.get(22)?,
-                    is_unread: row.get::<_, i64>(7)? != 0,
-                    is_starred: row.get::<_, i64>(8)? != 0,
-                    is_archived: row.get::<_, i64>(9)? != 0,
-                    is_trashed: row.get::<_, i64>(10)? != 0,
-                    snoozed_until: snoozed_until.as_deref().map(parse_rfc3339).transpose()?,
-                    last_message_at: parse_rfc3339(&last_message_at)?,
-                    message_count: row.get::<_, i64>(13)? as u32,
-                    label_ids: Vec::new(),
-                    ai_confidence: row.get(14)?,
-                    ai_provider_id: row.get(15)?,
-                    classification_source: row.get(16)?,
-                    sub_classification_source: row.get(20)?,
-                    created_at: parse_rfc3339(&created_at)?,
-                    updated_at: parse_rfc3339(&updated_at)?,
-                })
-            },
-        )?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        drop(stmt);
-
-        if !out.is_empty() {
-            let placeholders = (1..=out.len())
-                .map(|i| format!("?{i}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let label_sql = format!(
-                "SELECT DISTINCT thread_id, provider_label_id FROM (
-                    SELECT tl.thread_id AS thread_id, l.provider_label_id AS provider_label_id
-                    FROM thread_labels tl
-                    JOIN labels l ON l.id = tl.label_id
-                    WHERE tl.thread_id IN ({placeholders})
-                    UNION ALL
-                    SELECT m.thread_id AS thread_id, l.provider_label_id AS provider_label_id
-                    FROM message_labels ml
-                    JOIN messages m ON m.id = ml.message_id
-                    JOIN labels l ON l.id = ml.label_id
-                    WHERE m.thread_id IN ({placeholders}) AND upper(l.provider_label_id) = 'SENT'
-                 )
-                 ORDER BY provider_label_id ASC"
-            );
-            let mut label_stmt = conn.prepare(&label_sql)?;
-            let id_params: Vec<&str> = out.iter().map(|t| t.id.as_str()).collect();
-            let mut labels_by_thread: HashMap<String, Vec<String>> = HashMap::with_capacity(out.len());
-            let label_rows = label_stmt.query_map(
-                rusqlite::params_from_iter(id_params.iter()),
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        self.with_read_connection(|conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(bound.iter()),
+                |row| {
+                    let participants_raw: String = row.get(5)?;
+                    let participants: Vec<EmailAddress> =
+                        serde_json::from_str(&participants_raw).map_err(|e| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                5,
+                                rusqlite::types::Type::Text,
+                                Box::new(e),
+                            )
+                        })?;
+                    let snoozed_until: Option<String> = row.get(11)?;
+                    let last_message_at: String = row.get(12)?;
+                    let created_at: String = row.get(17)?;
+                    let updated_at: String = row.get(18)?;
+                    Ok(Thread {
+                        id: row.get(0)?,
+                        account_id: row.get(1)?,
+                        provider_thread_id: row.get(2)?,
+                        subject: row.get(3)?,
+                        snippet: row.get(4)?,
+                        participants,
+                        category_id: row.get(6)?,
+                        sub_category_id: row.get(19)?,
+                        needs_reply: row.get::<_, i64>(21)? != 0,
+                        needs_reply_source: row.get(22)?,
+                        is_unread: row.get::<_, i64>(7)? != 0,
+                        is_starred: row.get::<_, i64>(8)? != 0,
+                        is_archived: row.get::<_, i64>(9)? != 0,
+                        is_trashed: row.get::<_, i64>(10)? != 0,
+                        snoozed_until: snoozed_until.as_deref().map(parse_rfc3339).transpose()?,
+                        last_message_at: parse_rfc3339(&last_message_at)?,
+                        message_count: row.get::<_, i64>(13)? as u32,
+                        label_ids: Vec::new(),
+                        ai_confidence: row.get(14)?,
+                        ai_provider_id: row.get(15)?,
+                        classification_source: row.get(16)?,
+                        sub_classification_source: row.get(20)?,
+                        created_at: parse_rfc3339(&created_at)?,
+                        updated_at: parse_rfc3339(&updated_at)?,
+                    })
+                },
             )?;
-            for lr in label_rows {
-                let (tid, lid) = lr?;
-                labels_by_thread.entry(tid).or_default().push(lid);
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
             }
-            for thread in &mut out {
-                if let Some(labels) = labels_by_thread.remove(&thread.id) {
-                    thread.label_ids = labels;
+            drop(stmt);
+
+            if !out.is_empty() {
+                let placeholders = (1..=out.len())
+                    .map(|i| format!("?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let label_sql = format!(
+                    "SELECT DISTINCT thread_id, provider_label_id FROM (
+                        SELECT tl.thread_id AS thread_id, l.provider_label_id AS provider_label_id
+                        FROM thread_labels tl
+                        JOIN labels l ON l.id = tl.label_id
+                        WHERE tl.thread_id IN ({placeholders})
+                        UNION ALL
+                        SELECT m.thread_id AS thread_id, l.provider_label_id AS provider_label_id
+                        FROM message_labels ml
+                        JOIN messages m ON m.id = ml.message_id
+                        JOIN labels l ON l.id = ml.label_id
+                        WHERE m.thread_id IN ({placeholders}) AND upper(l.provider_label_id) = 'SENT'
+                     )
+                     ORDER BY provider_label_id ASC"
+                );
+                let mut label_stmt = conn.prepare(&label_sql)?;
+                let id_params: Vec<&str> = out.iter().map(|t| t.id.as_str()).collect();
+                let mut labels_by_thread: HashMap<String, Vec<String>> = HashMap::with_capacity(out.len());
+                let label_rows = label_stmt.query_map(
+                    rusqlite::params_from_iter(id_params.iter()),
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )?;
+                for lr in label_rows {
+                    let (tid, lid) = lr?;
+                    labels_by_thread.entry(tid).or_default().push(lid);
+                }
+                for thread in &mut out {
+                    if let Some(labels) = labels_by_thread.remove(&thread.id) {
+                        thread.label_ids = labels;
+                    }
                 }
             }
-        }
 
-        Ok(out)
+            Ok(out)
+        })
     }
 
     /// Lists `(thread_id, account_id)` pairs for non-trashed threads whose `snoozed_until`
     /// timestamp is at or before `now`.
     pub fn list_due_snoozed_threads(&self, now: DateTime<Utc>) -> Result<Vec<(String, String)>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, account_id, snoozed_until
-             FROM threads
-             WHERE snoozed_until IS NOT NULL
-               AND is_trashed = 0",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut due = Vec::new();
-        for row in rows {
-            let (id, account_id, snoozed_until_raw) = row?;
-            if let Ok(dt) = parse_rfc3339(&snoozed_until_raw) {
-                if dt <= now {
-                    due.push((id, account_id));
+        self.with_read_connection(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, account_id, snoozed_until
+                 FROM threads
+                 WHERE snoozed_until IS NOT NULL
+                   AND is_trashed = 0",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut due = Vec::new();
+            for row in rows {
+                let (id, account_id, snoozed_until_raw) = row?;
+                if let Ok(dt) = parse_rfc3339(&snoozed_until_raw) {
+                    if dt <= now {
+                        due.push((id, account_id));
+                    }
                 }
             }
-        }
-        Ok(due)
+            Ok(due)
+        })
     }
 
     pub fn insert_network_log(&self, entry: &NetworkLogEntry) -> Result<()> {
@@ -1627,56 +1702,54 @@ impl Database {
     }
 
     pub fn list_network_log(&self, limit: u32) -> Result<Vec<NetworkLogEntry>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, purpose, provider_id, method, host, path, status_code,
-                    bytes_sent, bytes_received, duration_ms, user_approved, error,
-                    throttled, retry_attempt, repair_count, created_at
-             FROM network_log
-             ORDER BY created_at DESC
-             LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
-            let purpose_str: String = row.get(1)?;
-            let purpose: NetworkLogPurpose =
-                serde_json::from_value(serde_json::Value::String(purpose_str)).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        1,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?;
-            let status_code: Option<i64> = row.get(6)?;
-            let retry_attempt: Option<i64> = row.get(13)?;
-            let repair_count: Option<i64> = row.get(14)?;
-            let created_at: String = row.get(15)?;
-            Ok(NetworkLogEntry {
-                id: row.get(0)?,
-                purpose,
-                provider_id: row.get(2)?,
-                method: row.get(3)?,
-                host: row.get(4)?,
-                path: row.get(5)?,
-                status_code: status_code.map(|v| v as u16),
-                bytes_sent: row.get::<_, i64>(7)? as u64,
-                bytes_received: row.get::<_, i64>(8)? as u64,
-                duration_ms: row.get::<_, i64>(9)? as u64,
-                user_approved: row.get::<_, i64>(10)? != 0,
-                error: row.get(11)?,
-                throttled: row.get::<_, i64>(12)? != 0,
-                retry_attempt: retry_attempt.and_then(|v| u32::try_from(v).ok()),
-                repair_count: repair_count.and_then(|v| u32::try_from(v).ok()),
-                created_at: parse_rfc3339(&created_at)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        self.with_read_connection(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, purpose, provider_id, method, host, path, status_code,
+                        bytes_sent, bytes_received, duration_ms, user_approved, error,
+                        throttled, retry_attempt, repair_count, created_at
+                 FROM network_log
+                 ORDER BY created_at DESC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![limit as i64], |row| {
+                let purpose_str: String = row.get(1)?;
+                let purpose: NetworkLogPurpose =
+                    serde_json::from_value(serde_json::Value::String(purpose_str)).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            1,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?;
+                let status_code: Option<i64> = row.get(6)?;
+                let retry_attempt: Option<i64> = row.get(13)?;
+                let repair_count: Option<i64> = row.get(14)?;
+                let created_at: String = row.get(15)?;
+                Ok(NetworkLogEntry {
+                    id: row.get(0)?,
+                    purpose,
+                    provider_id: row.get(2)?,
+                    method: row.get(3)?,
+                    host: row.get(4)?,
+                    path: row.get(5)?,
+                    status_code: status_code.map(|v| v as u16),
+                    bytes_sent: row.get::<_, i64>(7)? as u64,
+                    bytes_received: row.get::<_, i64>(8)? as u64,
+                    duration_ms: row.get::<_, i64>(9)? as u64,
+                    user_approved: row.get::<_, i64>(10)? != 0,
+                    error: row.get(11)?,
+                    throttled: row.get::<_, i64>(12)? != 0,
+                    retry_attempt: retry_attempt.and_then(|v| u32::try_from(v).ok()),
+                    repair_count: repair_count.and_then(|v| u32::try_from(v).ok()),
+                    created_at: parse_rfc3339(&created_at)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn with_connection<F, T>(&self, f: F) -> Result<T>
@@ -1688,6 +1761,47 @@ impl Database {
             .lock()
             .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
         f(&conn)
+    }
+
+    /// Executes a read-only closure on a pooled WAL read connection when available
+    /// (allowing concurrent UI reads while background writes hold the writer connection),
+    /// falling back to the primary connection for in-memory databases.
+    pub fn with_read_connection<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&Connection) -> Result<T>,
+    {
+        let picked: Option<Arc<Mutex<Connection>>> = {
+            let pool = self
+                .read_pool
+                .conns
+                .read()
+                .map_err(|_| HearthError::Config("read pool lock poisoned".to_string()))?;
+            if pool.is_empty() {
+                None
+            } else {
+                let start = self.read_pool.next.fetch_add(1, Ordering::Relaxed) % pool.len();
+                // Prefer an immediately unlocked connection before waiting on one.
+                let mut free_slot = None;
+                for offset in 0..pool.len() {
+                    let idx = (start + offset) % pool.len();
+                    if let Ok(guard) = pool[idx].try_lock() {
+                        drop(guard);
+                        free_slot = Some(Arc::clone(&pool[idx]));
+                        break;
+                    }
+                }
+                Some(free_slot.unwrap_or_else(|| Arc::clone(&pool[start])))
+            }
+        };
+
+        if let Some(ro_arc) = picked {
+            let conn = ro_arc
+                .lock()
+                .map_err(|_| HearthError::Config("read connection lock poisoned".to_string()))?;
+            f(&conn)
+        } else {
+            self.with_connection(f)
+        }
     }
 
     /// Extracts the normalized lowercased primary/latest sender address for a thread
@@ -4167,7 +4281,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open in-memory db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
         assert!(!db.needs_v4_reclassify().unwrap());
         assert!(!db.needs_v6_reclassify().unwrap());
@@ -4213,7 +4327,7 @@ mod tests {
         db.run_migrations().expect("re-run migrations idempotently");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
 
         let categories = db.list_categories().unwrap();
@@ -4665,10 +4779,10 @@ mod tests {
         .unwrap();
 
         // Upgrade v3 -> latest (v8) via Database::init (account has no CATEGORY_* labels -> fallback mode).
-        let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
+        let db = Database::init(conn, false, None, None).expect("upgrade v3 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
         assert!(db.needs_v4_reclassify().unwrap());
         assert!(db.needs_v6_reclassify().unwrap());
@@ -4973,10 +5087,10 @@ mod tests {
         .unwrap();
 
         // Upgrade v4 -> latest (v8).
-        let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
+        let db = Database::init(conn, false, None, None).expect("upgrade v4 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
 
         // Existing Gmail OAuth account and child rows survive intact.
@@ -5243,10 +5357,10 @@ mod tests {
         }
 
         // Run v5 -> latest upgrade.
-        let db = Database::init(conn, false).expect("upgrade v5 -> latest cleanly");
+        let db = Database::init(conn, false, None, None).expect("upgrade v5 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
         assert!(db.needs_v6_reclassify().unwrap());
 
@@ -5671,7 +5785,7 @@ mod tests {
         .unwrap();
 
         // First run: Database::init executes run_migrations() and regenerates stored snippets.
-        let db = Database::init(conn, false).expect("init upgrades and cleans snippets");
+        let db = Database::init(conn, false, None, None).expect("init upgrades and cleans snippets");
         assert_eq!(
             db.get_metadata(METADATA_SNIPPET_CLEANUP_V1)
                 .unwrap()
@@ -5738,7 +5852,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open fresh db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
 
         let allowlist_count: i64 = db
@@ -5877,7 +5991,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v7 -> v8 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
 
         // 1. Zero allowlist rows remain (seeded + user-added all deleted).
@@ -5947,7 +6061,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent run_migrations on reopen");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
         assert_eq!(reopened.list_sender_rules(None, None).unwrap(), rules);
         assert_eq!(read_nr(&reopened, "thr-allow-1"), (false, None));
@@ -6126,7 +6240,7 @@ mod tests {
         .unwrap();
 
         // First launch with v2: rebuilds stored snippets and records snippet_cleanup_v2_done = '1'.
-        let db = Database::init(conn, false).expect("init runs v2 snippet cleanup");
+        let db = Database::init(conn, false, None, None).expect("init runs v2 snippet cleanup");
         assert_eq!(
             db.get_metadata(METADATA_SNIPPET_CLEANUP_V2)
                 .unwrap()
@@ -6302,7 +6416,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v9 -> v10 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
         assert!(db.table_names().unwrap().contains(&"send_queue".to_string()));
 
@@ -6367,7 +6481,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent migrations");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -6637,7 +6751,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v11 -> v12 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
 
         let row = crate::send_queue::get_queued_send(&db, "sq-v11")
@@ -6775,7 +6889,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v12 -> v13 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
         assert!(!crate::draft_sync::is_draft_sync_disclosure_shown(&db).unwrap());
 
@@ -7058,7 +7172,7 @@ mod tests {
         let db = Database::open_file(&db_path).unwrap();
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
 
         // Backfilled sort_seconds matches 2026-06-01T10:00:00Z (1780308000).
@@ -7145,7 +7259,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v14 -> v15 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
         );
         assert!(db.list_spaces().unwrap().is_empty());
         assert_eq!(db.get_active_space_id().unwrap(), None);
@@ -7492,5 +7606,101 @@ mod tests {
             inbox.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             vec!["thr-real-with-draft"]
         );
+    }
+
+    #[test]
+    fn migration_22_maintains_msg_counts_and_wal_read_pool_serves_concurrent_reads() {
+        let db_path = std::env::temp_dir().join(format!(
+            "hearth_wal_concurrent_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open_file(&db_path).unwrap();
+        let now = Utc::now().to_rfc3339();
+        db.with_connection(|c| {
+            c.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-wal', 'gmail', 'wal@example.com', ?1, ?1)",
+                params![now],
+            )?;
+            c.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, last_message_at, created_at, updated_at)
+                 VALUES ('thr-wal', 'acc-wal', 'pt-wal', 'WAL Subject', ?1, ?1, ?1)",
+                params![now],
+            )?;
+            c.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, snippet, sent_at, is_draft, created_at)
+                 VALUES ('m-wal-1', 'thr-wal', 'acc-wal', 'pm-1', '{\"email\":\"a@example.com\"}', 'WAL Subject', 'hi', ?1, 1, ?1)",
+                params![now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Draft-only: msg_count=1, non_draft_msg_count=0 -> hidden from inbox.
+        let (mc, ndmc): (i64, i64) = db
+            .with_read_connection(|c| {
+                Ok(c.query_row(
+                    "SELECT msg_count, non_draft_msg_count FROM threads WHERE id = 'thr-wal'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!((mc, ndmc), (1, 0));
+        assert!(db
+            .query_threads(ThreadQuery {
+                account_id: Some("acc-wal"),
+                folder: Some("inbox"),
+                limit: 10,
+                ..ThreadQuery::default()
+            })
+            .unwrap()
+            .is_empty());
+
+        // Promote draft to non-draft -> trigger updates non_draft_msg_count to 1.
+        db.with_connection(|c| {
+            c.execute("UPDATE messages SET is_draft = 0 WHERE id = 'm-wal-1'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let (mc2, ndmc2): (i64, i64) = db
+            .with_read_connection(|c| {
+                Ok(c.query_row(
+                    "SELECT msg_count, non_draft_msg_count FROM threads WHERE id = 'thr-wal'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!((mc2, ndmc2), (1, 1));
+
+        // Prove read pool does NOT block while the writer holds the single write connection mutex.
+        let db_writer = db.clone();
+        let (tx_locked, rx_locked) = std::sync::mpsc::channel();
+        let (tx_release, rx_release) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            db_writer
+                .with_connection(|c| {
+                    let tx = c.unchecked_transaction()?;
+                    tx_locked.send(()).unwrap();
+                    rx_release.recv().unwrap();
+                    tx.commit()?;
+                    Ok(())
+                })
+                .unwrap();
+        });
+        rx_locked.recv().unwrap();
+        let threads = db
+            .query_threads(ThreadQuery {
+                account_id: Some("acc-wal"),
+                folder: Some("inbox"),
+                limit: 10,
+                ..ThreadQuery::default()
+            })
+            .unwrap();
+        tx_release.send(()).unwrap();
+        writer.join().unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].id, "thr-wal");
     }
 }

@@ -35,6 +35,43 @@ export interface PreparedEmailHtml {
   darkSupport: DarkSupportDetection;
 }
 
+const MAX_PREPARED_HTML_CACHE = 64;
+const preparedHtmlCache = new Map<string, PreparedEmailHtml>();
+const cidReferencesCache = new Map<string, string[]>();
+
+function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
+  const hit = cache.get(key);
+  if (hit !== undefined) {
+    cache.delete(key);
+    cache.set(key, hit);
+  }
+  return hit;
+}
+
+function lruSet<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= MAX_PREPARED_HTML_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
+function inlineImagesCacheFingerprint(inlineImages?: Record<string, string>): string {
+  if (!inlineImages) return "";
+  const keys = Object.keys(inlineImages);
+  if (keys.length === 0) return "";
+  keys.sort();
+  let fp = "";
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    const v = inlineImages[k];
+    fp += `${k}=${typeof v === "string" ? `${v.length}:${v.slice(0, 32)}:${v.slice(-16)}` : ""}\0`;
+  }
+  return fp;
+}
+
 export interface PrepareEmailHtmlOptions {
   allowRemoteImages: boolean;
   /** Map from MIME `Content-ID` (with or without `<...>`) to safe `data:image/...;base64,...` URL. */
@@ -107,6 +144,8 @@ function hideBlockedImg(node: Element): void {
 /** Extracts deduplicated, normalized `cid:` Content-IDs referenced by an HTML email. */
 export function extractCidReferences(rawHtml: string): string[] {
   if (!rawHtml || !/cid:/i.test(rawHtml)) return [];
+  const cached = lruGet(cidReferencesCache, rawHtml);
+  if (cached) return [...cached];
   const found: string[] = [];
   const seen = new Set<string>();
   const record = (value: string | null) => {
@@ -141,7 +180,8 @@ export function extractCidReferences(rawHtml: string): string[] {
   } finally {
     DOMPurify.removeHook("afterSanitizeAttributes");
   }
-  return found;
+  lruSet(cidReferencesCache, rawHtml, found);
+  return [...found];
 }
 
 const FORBID_TAGS = [
@@ -212,9 +252,15 @@ export function prepareEmailHtml(
   rawHtml: string,
   options: PrepareEmailHtmlOptions,
 ): PreparedEmailHtml {
+  const { allowRemoteImages } = options;
+  const cacheKey = `${allowRemoteImages ? "1" : "0"}\u0001${inlineImagesCacheFingerprint(options.inlineImages)}\u0001${rawHtml}`;
+  const cached = lruGet(preparedHtmlCache, cacheKey);
+  if (cached) {
+    return cached;
+  }
+
   // Detect dark-mode declarations on the raw HTML BEFORE DOMPurify strips `<meta>`.
   const darkSupport = detectDarkSupport(rawHtml);
-  const { allowRemoteImages } = options;
   const inlineImageMap = buildNormalizedInlineImageMap(options.inlineImages);
   let blockedRemoteImages = 0;
   const unresolvedCids: string[] = [];
@@ -359,7 +405,14 @@ export function prepareEmailHtml(
     '<meta http-equiv="x-dns-prefetch-control" content="off">' +
     `<style ${HEARTH_BASE_STYLE_ATTR}="1">${BASE_STYLE}</style>${styles}</head><body>${bodyHtml}</body></html>`;
 
-  return { document, blockedRemoteImages, unresolvedCids, darkSupport };
+  const result: PreparedEmailHtml = {
+    document,
+    blockedRemoteImages,
+    unresolvedCids,
+    darkSupport,
+  };
+  lruSet(preparedHtmlCache, cacheKey, result);
+  return result;
 }
 
 /** True when the message has HTML worth rendering instead of plain text. */

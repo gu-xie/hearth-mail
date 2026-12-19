@@ -1192,6 +1192,73 @@ export function SplitInboxView({
     }
   }, [selectedThread, readerBurstSettling, loadThreadDetails]);
 
+  // Gently prefetch adjacent threads (+1, -1) into `loadedFetchedMap` once the active thread
+  // settles in the Tauri desktop runtime, so next/previous triage (`j`/`k` or Archive) renders
+  // with zero IPC wait.
+  const prefetchingIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      !("__TAURI_INTERNALS__" in window) ||
+      !api.getThread ||
+      !selectedThread ||
+      readerSettling ||
+      !isSelectedThreadResolved
+    ) {
+      return;
+    }
+    const idx = visibleThreads.findIndex((t) => t.id === selectedThread.id);
+    if (idx < 0) return;
+    const candidates = [visibleThreads[idx + 1], visibleThreads[idx - 1]].filter(
+      (t): t is Thread => Boolean(t),
+    );
+    if (candidates.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || !api.getThread) return;
+      for (const candidate of candidates) {
+        const sig = `${candidate.message_count}:${candidate.last_message_at}`;
+        if (
+          fetchingIds.current.has(candidate.id) ||
+          prefetchingIdsRef.current.has(candidate.id) ||
+          failedThreadIds[candidate.id] ||
+          fetchedThreadsById?.[candidate.id] ||
+          (loadedFetchedMap[candidate.id] && lastFetchedSigRef.current[candidate.id] === sig)
+        ) {
+          continue;
+        }
+        prefetchingIdsRef.current.add(candidate.id);
+        void api
+          .getThread(candidate.id)
+          .then((fetched) => {
+            lastFetchedSigRef.current[candidate.id] = sig;
+            setLoadedFetchedMap((prev) =>
+              prev[candidate.id] ? prev : { ...prev, [candidate.id]: fetched },
+            );
+          })
+          .catch(() => {
+            // Silent best-effort prefetch; foreground click retries normally.
+          })
+          .finally(() => {
+            prefetchingIdsRef.current.delete(candidate.id);
+          });
+      }
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    api,
+    selectedThread,
+    readerSettling,
+    isSelectedThreadResolved,
+    visibleThreads,
+    loadedFetchedMap,
+    fetchedThreadsById,
+    failedThreadIds,
+  ]);
+
   const resolveLiveSelectedThread = useCallback((fallback: Thread | null): Thread | null => {
     const liveVisible = visibleThreadsRef.current.filter(
       (t) => !inTurnRemovedIdsRef.current.has(t.id),

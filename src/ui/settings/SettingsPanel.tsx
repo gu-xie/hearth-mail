@@ -43,7 +43,11 @@ import {
   AccountsConnectionsSettings,
   type DraftSyncSettingsApi,
 } from "./AccountsConnectionsSettings";
-import { mergeNetworkLogEntry } from "../privacy/networkLogUtils";
+import {
+  pushNetworkLogEntry,
+  setNetworkLogEntries,
+  useNetworkLogEntries,
+} from "../../app/networkLogStore";
 import {
   ClassifierBackfillContext,
   type ClassifierConnectionTestResult,
@@ -300,9 +304,8 @@ export function SettingsPanel({
   const [categories, setCategories] = useState<Category[]>(
     () => (providedCategories ? [...providedCategories] : []),
   );
-  const [networkEntries, setNetworkEntries] = useState<NetworkLogEntry[]>(
-    () => providedNetworkEntries ?? [],
-  );
+  const storeNetworkEntries = useNetworkLogEntries();
+  const networkEntries = providedNetworkEntries ?? storeNetworkEntries;
   const [saveState, setSaveState] = useState<
     "idle" | "saving" | "saved" | "error"
   >("idle");
@@ -350,12 +353,6 @@ export function SettingsPanel({
       setCategories([...providedCategories]);
     }
   }, [providedCategories]);
-
-  useEffect(() => {
-    if (providedNetworkEntries !== undefined) {
-      setNetworkEntries(providedNetworkEntries);
-    }
-  }, [providedNetworkEntries]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
@@ -410,7 +407,7 @@ export function SettingsPanel({
       hearthApi
         .listNetworkLog(200)
         .then((list) => {
-          if (active) setNetworkEntries(list);
+          if (active) setNetworkLogEntries(list);
         })
         .catch(() => {});
     }
@@ -430,7 +427,7 @@ export function SettingsPanel({
 
     listenHearthEvent(HEARTH_EVENTS.NETWORK_LOGGED, (payload) => {
       if (active && providedNetworkEntries === undefined) {
-        setNetworkEntries((prev) => mergeNetworkLogEntry(prev, payload.entry));
+        pushNetworkLogEntry(payload.entry);
       }
     })
       .then((fn) => {
