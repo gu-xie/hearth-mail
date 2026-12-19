@@ -596,4 +596,91 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertEqual(ThreeDayView.dayCount(for: .compact, isSplitPartner: false), 3)
         XCTAssertEqual(ThreeDayView.dayCount(for: .compact, isSplitPartner: true), 3)
     }
+
+    func testTrailingCoverCutoutDetectionAndClearanceMetrics() {
+        // iPhone Duo Closed (--display=1, 466x678pt) with asymmetric top-right cutout
+        let duoClosed = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 466, height: 678),
+            safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 80)
+        )
+        XCTAssertTrue(duoClosed.hasTrailingCoverCutout)
+        XCTAssertEqual(duoClosed.topBandTrailingClearance, 92)
+        XCTAssertEqual(duoClosed.coverCutoutClearHeight, 166)
+        XCTAssertFalse(duoClosed.isNarrowCover)
+        XCTAssertEqual(duoClosed.horizontalPadding, 17)
+        // Full-width content spans 100% of cover width
+        XCTAssertEqual(duoClosed.inboxListPaneWidth, 466)
+        XCTAssertEqual(duoClosed.splitLeftPaneWidth, 466)
+        XCTAssertEqual(duoClosed.calendarInspectorPaneWidth, 466)
+
+        // Fractional trailing inset rounds up + 12pt breathing room; top inset clamps clear height >= 148
+        let duoClosedFractional = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 466, height: 678),
+            safeAreaInsets: EdgeInsets(top: 10, leading: 0, bottom: 20, trailing: 84.3)
+        )
+        XCTAssertTrue(duoClosedFractional.hasTrailingCoverCutout)
+        XCTAssertEqual(duoClosedFractional.topBandTrailingClearance, 97)
+        XCTAssertEqual(duoClosedFractional.coverCutoutClearHeight, 156)
+
+        let duoClosedLargeTop = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 466, height: 678),
+            safeAreaInsets: EdgeInsets(top: 30, leading: 0, bottom: 20, trailing: 80)
+        )
+        XCTAssertTrue(duoClosedLargeTop.hasTrailingCoverCutout)
+        XCTAssertEqual(duoClosedLargeTop.coverCutoutClearHeight, 148)
+
+        // Exact threshold boundary (trailing == 40) must NOT trigger; > 40 must trigger
+        let atThreshold = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 466, height: 678),
+            safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 40)
+        )
+        XCTAssertFalse(atThreshold.hasTrailingCoverCutout)
+        XCTAssertEqual(atThreshold.topBandTrailingClearance, 0)
+        XCTAssertEqual(atThreshold.coverCutoutClearHeight, 0)
+
+        let aboveThreshold = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 466, height: 678),
+            safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 40.5)
+        )
+        XCTAssertTrue(aboveThreshold.hasTrailingCoverCutout)
+        XCTAssertEqual(aboveThreshold.topBandTrailingClearance, 53)
+
+        // Symmetric landscape safe areas (e.g. standard iPhone landscape) must NOT trigger cutout
+        let symmetricLandscape = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 568, height: 320),
+            safeAreaInsets: EdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59)
+        )
+        XCTAssertFalse(symmetricLandscape.hasTrailingCoverCutout)
+        XCTAssertEqual(symmetricLandscape.topBandTrailingClearance, 0)
+        XCTAssertEqual(symmetricLandscape.coverCutoutClearHeight, 0)
+
+        // Standard Compact iPhone 18 Pro (portrait): unaffected
+        let compactPhone = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 393, height: 852),
+            safeAreaInsets: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
+        )
+        XCTAssertFalse(compactPhone.hasTrailingCoverCutout)
+        XCTAssertEqual(compactPhone.topBandTrailingClearance, 0)
+        XCTAssertEqual(compactPhone.coverCutoutClearHeight, 0)
+        XCTAssertEqual(compactPhone.horizontalPadding, 17)
+
+        // iPhone Duo Open (.duo): never treated as cover cutout even with large trailing inset
+        let duoOpen = HearthLayoutMetrics(
+            mode: .duo,
+            containerSize: CGSize(width: 669, height: 951),
+            safeAreaInsets: EdgeInsets(top: 24, leading: 0, bottom: 20, trailing: 80)
+        )
+        XCTAssertFalse(duoOpen.hasTrailingCoverCutout)
+        XCTAssertEqual(duoOpen.topBandTrailingClearance, 0)
+        XCTAssertEqual(duoOpen.coverCutoutClearHeight, 0)
+        XCTAssertEqual(duoOpen.inboxListPaneWidth, 256)
+        XCTAssertEqual(duoOpen.splitLeftPaneWidth, 334)
+    }
 }
