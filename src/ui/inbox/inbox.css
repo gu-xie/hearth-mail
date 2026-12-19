@@ -33,7 +33,7 @@
   padding-right: calc(var(--win-caption-width) + var(--space-3));
 }
 
-.app-shell[data-windows-chrome="true"][data-narrow]:not([data-reading]) .list-topbar {
+.app-shell[data-windows-chrome="true"][data-single-stage]:not([data-reading]) .list-topbar {
   padding-right: calc(var(--win-caption-width) + var(--space-2));
 }
 

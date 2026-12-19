@@ -9,11 +9,13 @@ import type {
   EmailPaper,
   GlassFrost,
   LayoutDensity,
+  PaneLayoutMode,
   PaneStyle,
   ReadingFont,
   ReadingMeasure,
   ReadingSpacing,
   ThemeMode,
+  TwoPaneAfterTriage,
 } from "../../contracts";
 import {
   getClassifierProfilePrivacyBadge,
@@ -99,6 +101,9 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     dark_email_mode: "needed",
     dark_email_dim_images: false,
     dark_email_sender_prefs: {},
+    pane_layout: "three_pane",
+    two_pane_email_zoom: 115,
+    two_pane_after_triage: "next_thread",
     appearance: {
       preset: "default",
       frost: "frosted",
@@ -312,6 +317,52 @@ export function resolveAppearanceConfig(
 }
 
 export const DEFAULT_DARK_EMAIL_MODE: DarkEmailMode = "needed";
+
+export const DEFAULT_PANE_LAYOUT: PaneLayoutMode = "three_pane";
+export const PANE_LAYOUT_MODES: readonly PaneLayoutMode[] = [
+  "three_pane",
+  "two_pane",
+];
+
+export const DEFAULT_TWO_PANE_EMAIL_ZOOM = 115;
+export const MIN_TWO_PANE_EMAIL_ZOOM = 100;
+export const MAX_TWO_PANE_EMAIL_ZOOM = 150;
+export const TWO_PANE_EMAIL_ZOOM_STEP = 5;
+export const TWO_PANE_EMAIL_ZOOM_PRESETS = [100, 110, 115, 125, 140] as const;
+
+export const DEFAULT_TWO_PANE_AFTER_TRIAGE: TwoPaneAfterTriage = "next_thread";
+
+export function clampTwoPaneEmailZoom(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_TWO_PANE_EMAIL_ZOOM;
+  }
+  return Math.max(
+    MIN_TWO_PANE_EMAIL_ZOOM,
+    Math.min(MAX_TWO_PANE_EMAIL_ZOOM, Math.round(value)),
+  );
+}
+
+export function resolvePaneLayout(
+  config?: Pick<AppConfig, "layout"> | null,
+): PaneLayoutMode {
+  const raw = config?.layout?.pane_layout;
+  return raw === "two_pane" ? "two_pane" : DEFAULT_PANE_LAYOUT;
+}
+
+export function resolveTwoPaneEmailZoom(
+  config?: Pick<AppConfig, "layout"> | null,
+): number {
+  return clampTwoPaneEmailZoom(config?.layout?.two_pane_email_zoom);
+}
+
+export function resolveTwoPaneAfterTriage(
+  config?: Pick<AppConfig, "layout"> | null,
+): TwoPaneAfterTriage {
+  const raw = config?.layout?.two_pane_after_triage;
+  return raw === "return_to_list"
+    ? "return_to_list"
+    : DEFAULT_TWO_PANE_AFTER_TRIAGE;
+}
 
 export const DARK_EMAIL_MODES: readonly DarkEmailMode[] = [
   "always",
@@ -549,6 +600,9 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
       dark_email_mode: resolveDarkEmailMode(config),
       dark_email_dim_images: resolveDarkEmailDimImages(config),
       dark_email_sender_prefs: resolveDarkEmailSenderPrefs(config),
+      pane_layout: resolvePaneLayout(config),
+      two_pane_email_zoom: resolveTwoPaneEmailZoom(config),
+      two_pane_after_triage: resolveTwoPaneAfterTriage(config),
       appearance: resolveAppearanceConfig(config),
     },
     privacy: {

@@ -621,6 +621,31 @@ describe("first-run wizard: interactive 5-step flow", () => {
       cloudKeyInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
 
+    const toLayout = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Continue to Layout",
+    )!;
+    await act(async () => {
+      toLayout.click();
+    });
+
+    expect(setProviderSecret).toHaveBeenCalledWith("hearth.draft.cloud", "sk-test-secret-999");
+    expect(savedConfigs[1].drafting.active).toBe("cloud");
+    expect(JSON.stringify(savedConfigs[1])).not.toContain("sk-test-secret-999");
+
+    // Step 4: Layout step -> select 2-Panel Focus with 125% email zoom
+    const twoPaneBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="onboarding-layout-two_pane"]',
+    )!;
+    await act(async () => {
+      twoPaneBtn.click();
+    });
+    const zoom125Btn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="onboarding-email-zoom-125"]',
+    )!;
+    await act(async () => {
+      zoom125Btn.click();
+    });
+
     const toCheck = [...document.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === "Continue to Health Check",
     )!;
@@ -628,9 +653,11 @@ describe("first-run wizard: interactive 5-step flow", () => {
       toCheck.click();
     });
 
-    expect(setProviderSecret).toHaveBeenCalledWith("hearth.draft.cloud", "sk-test-secret-999");
-    expect(savedConfigs[1].drafting.active).toBe("cloud");
-    expect(JSON.stringify(savedConfigs[1])).not.toContain("sk-test-secret-999");
+    expect(savedConfigs[2].layout.pane_layout).toBe("two_pane");
+    expect(savedConfigs[2].layout.two_pane_email_zoom).toBe(125);
+    expect(document.querySelector('[data-testid="onboarding-summary-layout"]')?.textContent).toContain(
+      "2-Panel Focus",
+    );
 
     // Step 5: Health Check passes -> Open Hearth Mail completes onboarding
     const openBtn = [...document.querySelectorAll("button")].find(
@@ -641,7 +668,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
       openBtn.click();
     });
 
-    expect(savedConfigs[2].onboarding.completed).toBe(true);
+    expect(savedConfigs[3].onboarding.completed).toBe(true);
     expect(onFinish).toHaveBeenCalledTimes(1);
   });
 

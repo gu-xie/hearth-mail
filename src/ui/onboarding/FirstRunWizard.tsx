@@ -4,7 +4,13 @@ import type {
   AppConfig,
   GmailOAuthClientStatus,
   ImapPreset,
+  PaneLayoutMode,
 } from "../../contracts";
+import {
+  TWO_PANE_EMAIL_ZOOM_PRESETS,
+  resolvePaneLayout,
+  resolveTwoPaneEmailZoom,
+} from "../settings/configUtils";
 import { badgeClassForScope } from "../privacy/PrivacyBadge.tsx";
 import {
   PRIVACY_POLICY_URL,
@@ -42,11 +48,13 @@ import {
 import {
   applyClassifierChoice,
   applyDraftingChoice,
+  applyLayoutChoice,
   defaultClassifierChoice,
   defaultDraftingChoice,
   defaultSecretApi,
   describeConfiguredClassifier,
   describeConfiguredDrafting,
+  describeConfiguredLayout,
   initialClassifierLocalInputs,
   initialDraftingInputs,
   initialPreflightChecks,
@@ -67,7 +75,7 @@ import "../settings/settings.css";
 import "./onboarding.css";
 import "./stepMotion.css";
 
-export type FirstRunStep = "mail" | "classifier" | "general" | "check";
+export type FirstRunStep = "mail" | "classifier" | "general" | "layout" | "check";
 export type InitialFirstRunStep = FirstRunStep | "ai";
 
 export function normalizeFirstRunStep(
@@ -84,6 +92,7 @@ const DEFAULT_STEPS: ReadonlyArray<{ id: FirstRunStep; label: string }> = [
   { id: "mail", label: "Mail account" },
   { id: "classifier", label: "Sorter" },
   { id: "general", label: "Drafting" },
+  { id: "layout", label: "Layout" },
   { id: "check", label: "Ready" },
 ];
 
@@ -384,9 +393,20 @@ export function FirstRunWizard({
                     setWorkingConfig(saved ?? next);
                   }}
                   onSaveAndContinue={async (next) => {
-                    await save(next, () => moveTo("check"));
+                    await save(next, () => moveTo("layout"));
                   }}
                   onError={setError}
+                />
+              )}
+
+              {step === "layout" && (
+                <LayoutStep
+                  config={workingConfig}
+                  busy={busy}
+                  onBack={() => moveTo("general")}
+                  onSaveAndContinue={async (next) => {
+                    await save(next, () => moveTo("check"));
+                  }}
                 />
               )}
 
@@ -398,7 +418,7 @@ export function FirstRunWizard({
                   gmailApi={gmailSetupApi}
                   hearthOAuthAvailable={hearthOAuthAvailable}
                   busy={busy}
-                  onBack={() => moveTo("general")}
+                  onBack={() => moveTo("layout")}
                   onFinish={finish}
                 />
               )}
@@ -1595,6 +1615,207 @@ function GeneralStep({
           disabled={busy || savingSecret || cloudDraftMissingKey}
           onClick={() => void handleContinue()}
         >
+          {busy ? "Saving…" : "Continue to Layout"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function LayoutStep({
+  config,
+  busy,
+  onBack,
+  onSaveAndContinue,
+}: {
+  config: AppConfig;
+  busy: boolean;
+  onBack: () => void;
+  onSaveAndContinue: (next: AppConfig) => Promise<void>;
+}) {
+  const [paneLayout, setPaneLayout] = useState<PaneLayoutMode>(() =>
+    resolvePaneLayout(config),
+  );
+  const [emailZoom, setEmailZoom] = useState<number>(() =>
+    resolveTwoPaneEmailZoom(config),
+  );
+
+  const handleContinue = async () => {
+    const next = applyLayoutChoice(config, {
+      paneLayout,
+      twoPaneEmailZoom: emailZoom,
+    });
+    await onSaveAndContinue(next);
+  };
+
+  return (
+    <section aria-labelledby="first-run-layout">
+      <div className="hearth-wizard-step-head hearth-hero-animate">
+        <h1 id="first-run-layout" className="hearth-page-h1">
+          Choose your inbox layout
+        </h1>
+        <p className="hearth-page-sub">
+          Pick how you want to scan and read mail. You can switch anytime in Settings or the
+          Command Palette.
+        </p>
+      </div>
+
+      <div
+        role="radiogroup"
+        aria-label="Inbox layout mode"
+        className="hearth-layout-step-grid"
+      >
+        <div
+          className={`hearth-wizard-option-card hearth-layout-step-card hearth-stagger-item${
+            paneLayout === "three_pane" ? " selected" : ""
+          }`}
+          style={staggerStyle(0)}
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={paneLayout === "three_pane"}
+            data-testid="onboarding-layout-three_pane"
+            className="hearth-wizard-option-trigger hearth-layout-card-trigger"
+            onClick={() => setPaneLayout("three_pane")}
+          >
+            <span className="hearth-pane-layout-wireframe is-three_pane" aria-hidden="true">
+              <span className="hearth-wf-sidebar">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="hearth-wf-list">
+                <i className="is-active" />
+                <i />
+                <i />
+              </span>
+              <span className="hearth-wf-reader is-condensed">
+                <span className="hearth-wf-doc-head" />
+                <span className="hearth-wf-doc-line" />
+                <span className="hearth-wf-doc-line is-short" />
+              </span>
+            </span>
+            <span className="hearth-first-run-option-head">
+              <span className="hearth-first-run-option-title">3-Panel Split</span>
+              <span className="hearth-badge hearth-badge-neutral">Condensed reader</span>
+            </span>
+            <span className="hearth-first-run-option-detail">
+              Keep your sidebar, thread list, and email open side by side for rapid triage.
+            </span>
+          </button>
+        </div>
+
+        <div
+          className={`hearth-wizard-option-card hearth-layout-step-card hearth-stagger-item${
+            paneLayout === "two_pane" ? " selected" : ""
+          }`}
+          style={staggerStyle(1)}
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={paneLayout === "two_pane"}
+            data-testid="onboarding-layout-two_pane"
+            className="hearth-wizard-option-trigger hearth-layout-card-trigger"
+            onClick={() => setPaneLayout("two_pane")}
+          >
+            <span className="hearth-pane-layout-wireframe is-two_pane" aria-hidden="true">
+              <span className="hearth-wf-sidebar">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="hearth-wf-reader is-focused">
+                <span className="hearth-wf-zoom-tag tabular">{emailZoom}%</span>
+                <span
+                  className="hearth-wf-doc-head"
+                  style={{
+                    transform: `scale(${Math.min(1.24, emailZoom / 100)})`,
+                    transformOrigin: "left center",
+                  }}
+                />
+                <span className="hearth-wf-doc-line" />
+                <span className="hearth-wf-doc-line is-short" />
+              </span>
+            </span>
+            <span className="hearth-first-run-option-head">
+              <span className="hearth-first-run-option-title">2-Panel Focus</span>
+              <span className="hearth-badge badge-mac">Zoomed reader</span>
+            </span>
+            <span className="hearth-first-run-option-detail">
+              Scan a full-width inbox list, then open emails wide and zoomed in for comfortable
+              reading.
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {paneLayout === "two_pane" && (
+        <div
+          className="hearth-section-card hearth-onboarding-zoom-card hearth-stagger-item"
+          style={staggerStyle(2)}
+          data-testid="onboarding-two-pane-zoom-card"
+        >
+          <div className="hearth-section-head">
+            <span className="hearth-section-title">Default email reading zoom</span>
+            <span className="hearth-badge hearth-badge-neutral tabular">{emailZoom}%</span>
+          </div>
+          <p className="hearth-section-copy">
+            Choose how much larger emails appear when opened in 2-Panel Focus mode. You can
+            adjust this anytime from the reader toolbar too.
+          </p>
+          <div
+            role="radiogroup"
+            aria-label="Default 2-Panel email zoom"
+            className="hearth-segmented"
+          >
+            {TWO_PANE_EMAIL_ZOOM_PRESETS.map((preset) => {
+              const selected = emailZoom === preset;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`onboarding-email-zoom-${preset}`}
+                  className="hearth-segmented-btn tabular"
+                  onClick={() => setEmailZoom(preset)}
+                >
+                  {preset}%
+                </button>
+              );
+            })}
+          </div>
+          <div
+            className="hearth-onboarding-zoom-preview"
+            aria-label="Sample email zoom preview"
+            data-testid="onboarding-email-zoom-preview"
+          >
+            <div className="hearth-onboarding-zoom-preview-meta">
+              alex@example.com · Weekly design notes
+            </div>
+            <div
+              className="hearth-onboarding-zoom-preview-body"
+              style={{ fontSize: `${Math.round(13 * (emailZoom / 100) * 10) / 10}px` }}
+            >
+              Opening a thread fills the workspace and scales the message cleanly so newsletters
+              and long notes are effortless to read.
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="hearth-first-run-actions">
+        <button type="button" className="hearth-btn" disabled={busy} onClick={onBack}>
+          Back
+        </button>
+        <button
+          type="button"
+          className="hearth-btn primary"
+          disabled={busy}
+          onClick={() => void handleContinue()}
+        >
           {busy ? "Saving…" : "Continue to Health Check"}
         </button>
       </div>
@@ -1658,6 +1879,7 @@ function CheckStep({
   const passed = !running && preflightPassed(checks);
   const classifierSummary = useMemo(() => describeConfiguredClassifier(config), [config]);
   const draftingSummary = useMemo(() => describeConfiguredDrafting(config), [config]);
+  const layoutSummary = useMemo(() => describeConfiguredLayout(config), [config]);
   const accountCheck = checks.find((c) => c.id === "account");
   const syncCheck = checks.find((c) => c.id === "sync");
   const accountReady = accountCheck?.status === "ok";
@@ -1689,11 +1911,11 @@ function CheckStep({
           Ready &amp; Health Check
         </h1>
         <p className="hearth-page-sub">
-          Here is your Hearth Mail setup across Mail, AI Sorter, and Drafting.
+          Here is your Hearth Mail setup across Mail, AI Sorter, Drafting, and Layout.
         </p>
       </div>
 
-      <div className="hearth-summary-grid">
+      <div className="hearth-summary-grid hearth-summary-grid-4">
         <div className="hearth-summary-card hearth-stagger-item" style={staggerStyle(0)}>
           <div className="hearth-summary-card-head">
             <span className="hearth-summary-icon">
@@ -1738,9 +1960,24 @@ function CheckStep({
             {draftingSummary.badge.label}
           </span>
         </div>
+
+        <div
+          className="hearth-summary-card hearth-stagger-item"
+          style={staggerStyle(3)}
+          data-testid="onboarding-summary-layout"
+        >
+          <div className="hearth-summary-card-head">
+            <span className="hearth-summary-icon">
+              <Icon name="paneList" size={16} />
+            </span>
+            <span className="hearth-summary-label">Layout</span>
+          </div>
+          <div className="hearth-summary-value">{layoutSummary.title}</div>
+          <div className="hearth-summary-detail">{layoutSummary.detail}</div>
+        </div>
       </div>
 
-      <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(3)}>
+      <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(4)}>
         <div className="hearth-section-head">
           <span className="hearth-section-title">Live preflight check</span>
           {config.privacy.local_only_mode && (

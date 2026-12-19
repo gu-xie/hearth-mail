@@ -384,7 +384,7 @@
 
 :root[data-reading-font="mono"] .msg-body {
   font-family: var(--font-mono);
-  font-size: var(--text-base);
+  font-size: calc(var(--text-base) * var(--reader-zoom, 1));
 }
 
 :root[data-reading-spacing="compact"] .msg-body {

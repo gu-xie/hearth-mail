@@ -1748,7 +1748,59 @@ button.hearth-step-pill:hover:not(:disabled) {
   text-underline-offset: 2px;
 }
 
+.hearth-layout-step-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.hearth-layout-card-trigger {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.hearth-layout-card-trigger .hearth-pane-layout-wireframe {
+  width: 100%;
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-hairline);
+}
+
+.hearth-onboarding-zoom-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  margin-bottom: var(--space-3);
+}
+
+.hearth-onboarding-zoom-preview {
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.hearth-onboarding-zoom-preview-meta {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  margin-bottom: var(--space-1-5);
+}
+
+.hearth-onboarding-zoom-preview-body {
+  color: var(--text-primary);
+  line-height: var(--leading-normal);
+  transition: font-size var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-summary-grid-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 @media (max-width: 680px) {
+  .hearth-layout-step-grid {
+    grid-template-columns: 1fr;
+  }
   .hearth-provider-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

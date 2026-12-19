@@ -11,20 +11,34 @@ import type {
   AppConfig,
   DarkEmailMode,
   LayoutDensity,
+  PaneLayoutMode,
   ThemeMode,
+  TwoPaneAfterTriage,
 } from "../../contracts";
 import {
   DEFAULT_APP_CONFIG,
   DEFAULT_APPEARANCE_CONFIG,
+  DEFAULT_PANE_LAYOUT,
+  DEFAULT_TWO_PANE_AFTER_TRIAGE,
+  DEFAULT_TWO_PANE_EMAIL_ZOOM,
   LAYOUT_DENSITIES,
+  MAX_TWO_PANE_EMAIL_ZOOM,
+  MIN_TWO_PANE_EMAIL_ZOOM,
+  PANE_LAYOUT_MODES,
   SHORTCUT_MAPS,
   THEME_MODES,
+  TWO_PANE_EMAIL_ZOOM_PRESETS,
+  TWO_PANE_EMAIL_ZOOM_STEP,
+  clampTwoPaneEmailZoom,
   clearDarkEmailSenderPrefs,
   resolveAppearanceConfig,
   resolveDarkEmailDimImages,
   resolveDarkEmailMode,
   resolveDarkEmailSenderPrefs,
   resolveKeepRunningInTray,
+  resolvePaneLayout,
+  resolveTwoPaneAfterTriage,
+  resolveTwoPaneEmailZoom,
 } from "./configUtils";
 import { AppearanceStudio } from "./AppearanceStudio";
 
@@ -38,6 +52,33 @@ const DENSITY_OPTIONS: readonly DensityOption[] = [
   { id: "compact", title: "Compact", subtitle: "More rows visible" },
   { id: "comfortable", title: "Comfortable", subtitle: "Balanced 3-line scan" },
   { id: "spacious", title: "Spacious", subtitle: "Airy reading rhythm" },
+];
+
+interface PaneLayoutOption {
+  id: PaneLayoutMode;
+  title: string;
+  subtitle: string;
+}
+
+const PANE_LAYOUT_OPTIONS: readonly PaneLayoutOption[] = [
+  {
+    id: "three_pane",
+    title: "3-Panel Split",
+    subtitle: "Sidebar, thread list, and condensed reader side by side.",
+  },
+  {
+    id: "two_pane",
+    title: "2-Panel Focus",
+    subtitle: "Full-width inbox list, then open emails wide with adjustable zoom.",
+  },
+];
+
+const AFTER_TRIAGE_OPTIONS: readonly {
+  value: TwoPaneAfterTriage;
+  label: string;
+}[] = [
+  { value: "next_thread", label: "Open next thread" },
+  { value: "return_to_list", label: "Return to list" },
 ];
 
 function getShortcutMapMeta(mapName: string): { label: string; summary: string } {
@@ -167,7 +208,7 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
         { action: "Mail Search", keys: win ? ["/", "Ctrl+F"] : ["/"] },
         { action: paletteLabel, keys: [formatShortcut({ mod: true, key: "K" })] },
         { action: "Next / Previous thread", keys: ["J", "K"] },
-        { action: "Open / Focus thread", keys: [enterKeyLabel()] },
+        { action: "Open / Focus thread (Back in 2-Panel)", keys: [enterKeyLabel(), "Esc"] },
         { action: "Scroll thread reader", keys: ["Space", "Shift+Space"] },
         { action: "Inbox tabs (Primary–Updates) / All", keys: ["1–4", "`"] },
         { action: "Needs Reply / Forums / Spam", keys: ["5", "6", "9"] },
@@ -237,6 +278,9 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
 export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
   const win = isWindows();
   const keepRunningInTray = resolveKeepRunningInTray(config);
+  const paneLayout = resolvePaneLayout(config);
+  const twoPaneEmailZoom = resolveTwoPaneEmailZoom(config);
+  const twoPaneAfterTriage = resolveTwoPaneAfterTriage(config);
   const darkEmailMode = resolveDarkEmailMode(config);
   const darkEmailDimImages = resolveDarkEmailDimImages(config);
   const darkEmailSenderPrefs = resolveDarkEmailSenderPrefs(config);
@@ -374,6 +418,9 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
         density: DEFAULT_APP_CONFIG.layout.density,
         shortcut_map: DEFAULT_APP_CONFIG.layout.shortcut_map,
         split_inbox: DEFAULT_APP_CONFIG.layout.split_inbox,
+        pane_layout: DEFAULT_PANE_LAYOUT,
+        two_pane_email_zoom: DEFAULT_TWO_PANE_EMAIL_ZOOM,
+        two_pane_after_triage: DEFAULT_TWO_PANE_AFTER_TRIAGE,
         dark_email_mode: DEFAULT_APP_CONFIG.layout.dark_email_mode,
         dark_email_dim_images: DEFAULT_APP_CONFIG.layout.dark_email_dim_images,
         appearance: { ...DEFAULT_APPEARANCE_CONFIG },
@@ -631,9 +678,227 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
         <div className="hearth-section-head">
           <span className="hearth-section-title">Inbox Layout</span>
           <span className="hearth-badge hearth-badge-neutral">
-            {DENSITY_OPTIONS.find((d) => d.id === config.layout.density)?.title ??
-              config.layout.density}
+            {paneLayout === "two_pane" ? "2-Panel Focus" : "3-Panel Split"}
           </span>
+        </div>
+
+        <fieldset
+          className="hearth-density-fieldset hearth-section-gap"
+          data-setting-id="layout-pane-mode"
+        >
+          <legend className="hearth-field-heading">Workspace panels</legend>
+          <div className="hearth-pane-layout-options">
+            {PANE_LAYOUT_OPTIONS.filter((opt) =>
+              PANE_LAYOUT_MODES.includes(opt.id),
+            ).map((option) => {
+              const selected = paneLayout === option.id;
+              return (
+                <label
+                  key={option.id}
+                  data-testid={`layout-pane-${option.id}`}
+                  className={`hearth-pane-layout-choice${selected ? " selected" : ""}`}
+                >
+                  <span
+                    className={`hearth-pane-layout-wireframe is-${option.id}`}
+                    aria-hidden="true"
+                  >
+                    <span className="hearth-wf-sidebar">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    {option.id === "three_pane" ? (
+                      <>
+                        <span className="hearth-wf-list">
+                          <i className="is-active" />
+                          <i />
+                          <i />
+                        </span>
+                        <span className="hearth-wf-reader is-condensed">
+                          <span className="hearth-wf-doc-head" />
+                          <span className="hearth-wf-doc-line" />
+                          <span className="hearth-wf-doc-line is-short" />
+                        </span>
+                      </>
+                    ) : (
+                      <span className="hearth-wf-reader is-focused">
+                        <span className="hearth-wf-zoom-tag tabular">
+                          {twoPaneEmailZoom}%
+                        </span>
+                        <span
+                          className="hearth-wf-doc-head"
+                          style={{
+                            transform: `scale(${Math.min(1.22, twoPaneEmailZoom / 100)})`,
+                            transformOrigin: "left center",
+                          }}
+                        />
+                        <span className="hearth-wf-doc-line" />
+                        <span className="hearth-wf-doc-line is-short" />
+                      </span>
+                    )}
+                  </span>
+                  <span className="hearth-density-meta">
+                    <span className="hearth-density-title-row">
+                      <input
+                        type="radio"
+                        name="layout-pane-mode"
+                        value={option.id}
+                        checked={selected}
+                        onChange={() =>
+                          onChange({
+                            ...config,
+                            layout: { ...config.layout, pane_layout: option.id },
+                          })
+                        }
+                      />
+                      <span className="hearth-density-title">{option.title}</span>
+                    </span>
+                    <span className="hearth-density-subtitle">
+                      {option.subtitle}
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        <div
+          className={`hearth-two-pane-zoom-panel hearth-section-gap${paneLayout === "three_pane" ? " is-inactive-hint" : ""}`}
+          data-setting-id="layout-two-pane-zoom"
+          data-testid="layout-two-pane-zoom-panel"
+        >
+          <div className="hearth-two-pane-zoom-head">
+            <div>
+              <div className="hearth-field-heading">
+                Email reading zoom (2-Panel)
+              </div>
+              <p className="hearth-dark-email-help">
+                {paneLayout === "two_pane"
+                  ? "Zooms email text and HTML bodies inside the wide 2-Panel reader while keeping the sidebar crisp."
+                  : "Applies when you switch to 2-Panel Focus layout. 3-Panel stays condensed at 100%."}
+              </p>
+            </div>
+            <div className="hearth-two-pane-zoom-stepper">
+              <button
+                type="button"
+                className="hearth-btn small"
+                data-testid="settings-email-zoom-out"
+                aria-label="Decrease 2-panel email zoom"
+                disabled={twoPaneEmailZoom <= MIN_TWO_PANE_EMAIL_ZOOM}
+                onClick={() =>
+                  onChange({
+                    ...config,
+                    layout: {
+                      ...config.layout,
+                      two_pane_email_zoom: clampTwoPaneEmailZoom(
+                        twoPaneEmailZoom - TWO_PANE_EMAIL_ZOOM_STEP,
+                      ),
+                    },
+                  })
+                }
+              >
+                −
+              </button>
+              <span
+                className="hearth-badge hearth-badge-neutral tabular"
+                data-testid="settings-email-zoom-value"
+              >
+                {twoPaneEmailZoom}%
+              </span>
+              <button
+                type="button"
+                className="hearth-btn small"
+                data-testid="settings-email-zoom-in"
+                aria-label="Increase 2-panel email zoom"
+                disabled={twoPaneEmailZoom >= MAX_TWO_PANE_EMAIL_ZOOM}
+                onClick={() =>
+                  onChange({
+                    ...config,
+                    layout: {
+                      ...config.layout,
+                      two_pane_email_zoom: clampTwoPaneEmailZoom(
+                        twoPaneEmailZoom + TWO_PANE_EMAIL_ZOOM_STEP,
+                      ),
+                    },
+                  })
+                }
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="2-Panel email reading zoom presets"
+            className="hearth-segmented"
+            data-testid="layout-email-zoom-presets"
+          >
+            {TWO_PANE_EMAIL_ZOOM_PRESETS.map((preset) => {
+              const selected = twoPaneEmailZoom === preset;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`layout-email-zoom-${preset}`}
+                  className="hearth-segmented-btn tabular"
+                  onClick={() =>
+                    onChange({
+                      ...config,
+                      layout: {
+                        ...config.layout,
+                        two_pane_email_zoom: preset,
+                      },
+                    })
+                  }
+                >
+                  {preset}%
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            className="hearth-two-pane-after-triage"
+            data-testid="layout-two-pane-after-triage"
+          >
+            <span className="hearth-field-heading">
+              After archiving or deleting in 2-Panel
+            </span>
+            <div
+              role="radiogroup"
+              aria-label="After archiving or deleting in 2-Panel"
+              className="hearth-segmented"
+            >
+              {AFTER_TRIAGE_OPTIONS.map((opt) => {
+                const selected = twoPaneAfterTriage === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`layout-after-triage-${opt.value}`}
+                    className="hearth-segmented-btn"
+                    onClick={() =>
+                      onChange({
+                        ...config,
+                        layout: {
+                          ...config.layout,
+                          two_pane_after_triage: opt.value,
+                        },
+                      })
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         <fieldset

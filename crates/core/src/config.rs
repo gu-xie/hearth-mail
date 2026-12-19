@@ -30,6 +30,12 @@ pub const DEFAULT_SEND_DELAY_SECONDS: u32 = 10;
 pub const ALLOWED_SEND_DELAY_SECONDS: &[u32] = &[0, 5, 10, 30, 60, 300];
 /// Maximum permitted send delay in seconds (5 minutes).
 pub const MAX_SEND_DELAY_SECONDS: u32 = 300;
+/// Default email reading zoom percentage applied in 2-panel focus layout.
+pub const DEFAULT_TWO_PANE_EMAIL_ZOOM: u16 = 115;
+/// Minimum permitted 2-panel email reading zoom percentage.
+pub const MIN_TWO_PANE_EMAIL_ZOOM: u16 = 100;
+/// Maximum permitted 2-panel email reading zoom percentage.
+pub const MAX_TWO_PANE_EMAIL_ZOOM: u16 = 150;
 
 /// Resolves the effective base URL for a `kind = "jev"` profile, upgrading unset or legacy
 /// placeholder `api.jev.ai` URLs to TypeSafe's live `https://api.typesafe.ai` endpoint.
@@ -207,6 +213,27 @@ pub enum LayoutDensity {
     Compact,
     Comfortable,
     Spacious,
+}
+
+/// Primary inbox workspace pane arrangement.
+///
+/// - `three_pane`: Sidebar + Thread List + Condensed Reader side-by-side (default).
+/// - `two_pane`: Sidebar + Full-width stage that swaps between wide Thread List and zoomed Email Reader.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneLayoutMode {
+    #[default]
+    ThreePane,
+    TwoPane,
+}
+
+/// Behavior after archiving, snoozing, or deleting the currently open thread in 2-panel mode.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TwoPaneAfterTriage {
+    #[default]
+    NextThread,
+    ReturnToList,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -547,6 +574,26 @@ where
     Ok(Option::<AppearanceConfig>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+fn default_two_pane_email_zoom() -> u16 {
+    DEFAULT_TWO_PANE_EMAIL_ZOOM
+}
+
+fn deserialize_two_pane_email_zoom_compat<'de, D>(
+    deserializer: D,
+) -> std::result::Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<i64>::deserialize(deserializer)?;
+    Ok(match raw {
+        Some(v) => v.clamp(
+            i64::from(MIN_TWO_PANE_EMAIL_ZOOM),
+            i64::from(MAX_TWO_PANE_EMAIL_ZOOM),
+        ) as u16,
+        None => DEFAULT_TWO_PANE_EMAIL_ZOOM,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutConfig {
@@ -568,6 +615,15 @@ pub struct LayoutConfig {
     pub dark_email_sender_prefs: BTreeMap<String, DarkEmailSenderPref>,
     #[serde(default, deserialize_with = "deserialize_appearance_compat")]
     pub appearance: AppearanceConfig,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub pane_layout: PaneLayoutMode,
+    #[serde(
+        default = "default_two_pane_email_zoom",
+        deserialize_with = "deserialize_two_pane_email_zoom_compat"
+    )]
+    pub two_pane_email_zoom: u16,
+    #[serde(default, deserialize_with = "deserialize_enum_or_default")]
+    pub two_pane_after_triage: TwoPaneAfterTriage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -928,6 +984,9 @@ impl Default for LayoutConfig {
             dark_email_dim_images: false,
             dark_email_sender_prefs: BTreeMap::new(),
             appearance: AppearanceConfig::default(),
+            pane_layout: PaneLayoutMode::default(),
+            two_pane_email_zoom: DEFAULT_TWO_PANE_EMAIL_ZOOM,
+            two_pane_after_triage: TwoPaneAfterTriage::default(),
         }
     }
 }
@@ -2110,6 +2169,78 @@ categories = ["important", "needs-reply", "newsletters", "promotions", "cat-secu
         assert_eq!(
             default_config_path().expect("default_config_path resolves"),
             dir.join(CONFIG_FILE_NAME)
+        );
+    }
+
+    #[test]
+    fn pane_layout_config_defaults_and_clamps_zoom() {
+        let legacy: AppConfig = toml::from_str(
+            r#"
+[layout]
+split_inbox = true
+shortcut_map = "hearth"
+density = "comfortable"
+theme = "dark"
+"#,
+        )
+        .expect("legacy config without pane_layout fields should parse");
+        assert_eq!(legacy.layout.pane_layout, PaneLayoutMode::ThreePane);
+        assert_eq!(
+            legacy.layout.two_pane_email_zoom,
+            DEFAULT_TWO_PANE_EMAIL_ZOOM
+        );
+        assert_eq!(
+            legacy.layout.two_pane_after_triage,
+            TwoPaneAfterTriage::NextThread
+        );
+
+        let custom: AppConfig = toml::from_str(
+            r#"
+[layout]
+pane_layout = "two_pane"
+two_pane_email_zoom = 130
+two_pane_after_triage = "return_to_list"
+"#,
+        )
+        .expect("two_pane layout config should parse");
+        assert_eq!(custom.layout.pane_layout, PaneLayoutMode::TwoPane);
+        assert_eq!(custom.layout.two_pane_email_zoom, 130);
+        assert_eq!(
+            custom.layout.two_pane_after_triage,
+            TwoPaneAfterTriage::ReturnToList
+        );
+
+        let serialized = toml::to_string(&custom).expect("serialize custom layout");
+        let roundtrip: AppConfig = toml::from_str(&serialized).expect("roundtrip custom layout");
+        assert_eq!(roundtrip.layout.pane_layout, PaneLayoutMode::TwoPane);
+        assert_eq!(roundtrip.layout.two_pane_email_zoom, 130);
+        assert_eq!(
+            roundtrip.layout.two_pane_after_triage,
+            TwoPaneAfterTriage::ReturnToList
+        );
+
+        let clamped_low: AppConfig = toml::from_str(
+            r#"
+[layout]
+two_pane_email_zoom = 60
+"#,
+        )
+        .expect("out-of-range low zoom clamps");
+        assert_eq!(
+            clamped_low.layout.two_pane_email_zoom,
+            MIN_TWO_PANE_EMAIL_ZOOM
+        );
+
+        let clamped_high: AppConfig = toml::from_str(
+            r#"
+[layout]
+two_pane_email_zoom = 240
+"#,
+        )
+        .expect("out-of-range high zoom clamps");
+        assert_eq!(
+            clamped_high.layout.two_pane_email_zoom,
+            MAX_TWO_PANE_EMAIL_ZOOM
         );
     }
 }

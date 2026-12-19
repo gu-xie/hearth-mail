@@ -37,6 +37,8 @@ export interface HtmlEmailBodyProps {
   darkEmailShowOriginal?: boolean;
   /** Reports the dark-email adaptation result whenever it changes. */
   onDarkEmailStatusChange?: (status: DarkEmailResult) => void;
+  /** Reader-only zoom factor (e.g. `1` in 3-panel, `1.15` in 2-panel focus mode). */
+  emailZoom?: number;
 }
 
 const MIN_HEIGHT = 48;
@@ -207,19 +209,26 @@ function applyPaperStyleToDocument(
   prefs: ObservedPaperPrefs,
   uiTheme: "dark" | "light",
   showOriginal: boolean,
+  emailZoom = 1,
 ): void {
   const existing = doc.getElementById(PAPER_STYLE_ID);
   const resolved = resolveEmailPaper(prefs.paper, prefs.presetId, uiTheme);
   const wantsLightPaper = !showOriginal && !resolved.isDarkCanvas && Boolean(resolved.lightPalette);
   const wantsFont = prefs.font !== "sans";
   const wantsSpacing = prefs.spacing !== "cozy";
+  const normalizedZoom =
+    Number.isFinite(emailZoom) && emailZoom > 0.5 && emailZoom <= 2 ? emailZoom : 1;
+  const wantsZoom = Math.abs(normalizedZoom - 1) > 0.001;
 
-  if (!wantsLightPaper && !wantsFont && !wantsSpacing) {
+  if (!wantsLightPaper && !wantsFont && !wantsSpacing && !wantsZoom) {
     existing?.remove();
     return;
   }
 
   const rules: string[] = [];
+  if (wantsZoom) {
+    rules.push(`html { zoom: ${normalizedZoom}; }`);
+  }
   if (wantsLightPaper && resolved.lightPalette) {
     const p = resolved.lightPalette;
     rules.push(
@@ -283,14 +292,34 @@ function syncCanvasDataAttr(
 }
 
 /** Measures an email document's content height so the frame expands fully and shrinks cleanly. */
-export function measureEmailDocumentHeight(doc: Document, frameClientHeight = 0): number {
+export function measureEmailDocumentHeight(
+  doc: Document,
+  frameClientHeight = 0,
+  emailZoom = 1,
+): number {
+  const zoom =
+    Number.isFinite(emailZoom) && emailZoom > 0.5 && emailZoom <= 2 ? emailZoom : 1;
+  const rootEl = doc.documentElement;
+  const rootClientHeight = rootEl?.clientHeight ?? 0;
+  // Infer whether layout metrics (scrollHeight/offsetHeight/clientHeight) are in unzoomed CSS px
+  // or already viewport-scaled px so zoomed iframes never enter a runaway growth loop.
+  const coordScale =
+    frameClientHeight > 0 && rootClientHeight > 0
+      ? Math.min(zoom, Math.max(1, frameClientHeight / rootClientHeight))
+      : zoom;
+
   const body = doc.body;
   let bodyHeight = 0;
+  let scaledRectHeight = 0;
 
   if (body) {
     bodyHeight = Math.max(body.scrollHeight || 0, body.offsetHeight || 0);
     if (typeof body.getBoundingClientRect === "function") {
       const bodyRect = body.getBoundingClientRect();
+      const rectScale =
+        body.offsetHeight > 0 && Number.isFinite(bodyRect.height) && bodyRect.height > 0
+          ? Math.min(zoom, Math.max(1, bodyRect.height / body.offsetHeight))
+          : zoom;
       const getStyle =
         doc.defaultView?.getComputedStyle?.bind(doc.defaultView) ??
         (typeof getComputedStyle === "function" ? getComputedStyle : null);
@@ -298,10 +327,14 @@ export function measureEmailDocumentHeight(doc: Document, frameClientHeight = 0)
       if (getStyle) {
         try {
           const parsed = Number.parseFloat(getStyle(body).paddingBottom || "0");
-          if (Number.isFinite(parsed)) bodyPaddingBottom = parsed;
+          if (Number.isFinite(parsed)) bodyPaddingBottom = parsed * rectScale;
         } catch {
           // Ignore synthetic or cross-realm documents without computed styles.
         }
+      }
+
+      if (Number.isFinite(bodyRect.height) && bodyRect.height > 0) {
+        scaledRectHeight = bodyRect.height;
       }
 
       for (let i = 0; i < body.children.length; i += 1) {
@@ -317,20 +350,25 @@ export function measureEmailDocumentHeight(doc: Document, frameClientHeight = 0)
           continue;
         }
         const bottom = rect.bottom - bodyRect.top + bodyPaddingBottom;
-        if (Number.isFinite(bottom) && bottom > bodyHeight) {
-          bodyHeight = bottom;
+        if (Number.isFinite(bottom) && bottom > scaledRectHeight) {
+          scaledRectHeight = bottom;
         }
       }
     }
   }
 
-  const rootScroll = doc.documentElement?.scrollHeight ?? 0;
+  const rootScroll = rootEl?.scrollHeight ?? 0;
+  const rootViewportLimit =
+    rootClientHeight > 0 ? rootClientHeight : frameClientHeight;
   const effectiveRoot =
-    bodyHeight === 0 || frameClientHeight === 0 || rootScroll > frameClientHeight + 1
+    bodyHeight === 0 ||
+    rootViewportLimit === 0 ||
+    rootScroll > rootViewportLimit + 1
       ? rootScroll
       : 0;
 
-  return Math.max(MIN_HEIGHT, Math.ceil(Math.max(bodyHeight, effectiveRoot)));
+  const layoutHeight = Math.max(bodyHeight, effectiveRoot) * coordScale;
+  return Math.max(MIN_HEIGHT, Math.ceil(Math.max(layoutHeight, scaledRectHeight)));
 }
 
 export type LinkClick =
@@ -381,6 +419,7 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
   darkEmailDimImages = false,
   darkEmailShowOriginal = false,
   onDarkEmailStatusChange,
+  emailZoom = 1,
 }: HtmlEmailBodyProps) {
   const effectiveTheme = useObservedTheme(theme);
   const paperPrefs = useObservedPaperPrefs();
@@ -468,6 +507,8 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
   const allowRemoteImagesRef = useRef(allowRemoteImages);
   allowRemoteImagesRef.current = allowRemoteImages;
   const effectiveThemeRef = useRef(effectiveTheme);
+  const emailZoomRef = useRef(emailZoom);
+  emailZoomRef.current = emailZoom;
   effectiveThemeRef.current = effectiveTheme;
   const paperPrefsRef = useRef(paperPrefs);
   paperPrefsRef.current = paperPrefs;
@@ -514,7 +555,11 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
       if (disposed) return;
       const currentFrame = frameRef.current;
       if (!currentFrame || currentFrame.contentDocument !== doc) return;
-      const next = measureEmailDocumentHeight(doc, currentFrame.clientHeight);
+      const next = measureEmailDocumentHeight(
+        doc,
+        currentFrame.clientHeight,
+        emailZoomRef.current,
+      );
       if (Math.abs(currentHeightRef.current - next) > 1) {
         currentHeightRef.current = next;
         setHeight(next);
@@ -560,8 +605,8 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
       const curShowOriginal = darkEmailShowOriginalRef.current;
       const resolvedPaper = resolveEmailPaper(curPaper.paper, curPaper.presetId, uiTheme);
 
-      // Apply local Paper & Ink light tint and reading voice (never touches stored HTML).
-      applyPaperStyleToDocument(doc, curPaper, uiTheme, curShowOriginal);
+      // Apply local Paper & Ink light tint, reading voice, and 2-panel reader zoom (never touches stored HTML).
+      applyPaperStyleToDocument(doc, curPaper, uiTheme, curShowOriginal, emailZoomRef.current);
 
       // Determine effective polarity/mode for dark-email adaptation.
       // When email_paper === "auto", preserve existing behavior verbatim.
@@ -985,6 +1030,7 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
     paperPrefs.font,
     paperPrefs.spacing,
     paperPrefs.presetId,
+    emailZoom,
   ]);
 
   // When the inbox returns from a hidden ancestor (e.g. closing Settings after changing theme or
@@ -1031,7 +1077,13 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
   useLayoutEffect(() => {
     const doc = attachedDocRef.current;
     if (!doc) return;
-    applyPaperStyleToDocument(doc, paperPrefsRef.current, effectiveThemeRef.current, darkEmailShowOriginal);
+    applyPaperStyleToDocument(
+      doc,
+      paperPrefsRef.current,
+      effectiveThemeRef.current,
+      darkEmailShowOriginal,
+      emailZoomRef.current,
+    );
     const current = darkResultRef.current;
     if (!current || !current.canToggle) return;
     const isCurrentlyOriginal = current.state === "original";
