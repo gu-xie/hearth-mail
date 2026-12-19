@@ -1763,7 +1763,7 @@ function LayoutStep({
           </div>
           <p className="hearth-section-copy">
             Choose how much larger emails appear when opened in 2-Panel Focus mode. You can
-            adjust this per email from the reader toolbar too.
+            adjust this anytime from the reader toolbar too.
           </p>
           <div
             role="radiogroup"

@@ -299,6 +299,15 @@ export function measureEmailDocumentHeight(
 ): number {
   const zoom =
     Number.isFinite(emailZoom) && emailZoom > 0.5 && emailZoom <= 2 ? emailZoom : 1;
+  const rootEl = doc.documentElement;
+  const rootClientHeight = rootEl?.clientHeight ?? 0;
+  // Infer whether layout metrics (scrollHeight/offsetHeight/clientHeight) are in unzoomed CSS px
+  // or already viewport-scaled px so zoomed iframes never enter a runaway growth loop.
+  const coordScale =
+    frameClientHeight > 0 && rootClientHeight > 0
+      ? Math.min(zoom, Math.max(1, frameClientHeight / rootClientHeight))
+      : zoom;
+
   const body = doc.body;
   let bodyHeight = 0;
   let scaledRectHeight = 0;
@@ -307,6 +316,10 @@ export function measureEmailDocumentHeight(
     bodyHeight = Math.max(body.scrollHeight || 0, body.offsetHeight || 0);
     if (typeof body.getBoundingClientRect === "function") {
       const bodyRect = body.getBoundingClientRect();
+      const rectScale =
+        body.offsetHeight > 0 && Number.isFinite(bodyRect.height) && bodyRect.height > 0
+          ? Math.min(zoom, Math.max(1, bodyRect.height / body.offsetHeight))
+          : zoom;
       const getStyle =
         doc.defaultView?.getComputedStyle?.bind(doc.defaultView) ??
         (typeof getComputedStyle === "function" ? getComputedStyle : null);
@@ -314,7 +327,7 @@ export function measureEmailDocumentHeight(
       if (getStyle) {
         try {
           const parsed = Number.parseFloat(getStyle(body).paddingBottom || "0");
-          if (Number.isFinite(parsed)) bodyPaddingBottom = parsed;
+          if (Number.isFinite(parsed)) bodyPaddingBottom = parsed * rectScale;
         } catch {
           // Ignore synthetic or cross-realm documents without computed styles.
         }
@@ -344,13 +357,17 @@ export function measureEmailDocumentHeight(
     }
   }
 
-  const rootScroll = doc.documentElement?.scrollHeight ?? 0;
+  const rootScroll = rootEl?.scrollHeight ?? 0;
+  const rootViewportLimit =
+    rootClientHeight > 0 ? rootClientHeight : frameClientHeight;
   const effectiveRoot =
-    bodyHeight === 0 || frameClientHeight === 0 || rootScroll * zoom > frameClientHeight + 1
+    bodyHeight === 0 ||
+    rootViewportLimit === 0 ||
+    rootScroll > rootViewportLimit + 1
       ? rootScroll
       : 0;
 
-  const layoutHeight = Math.max(bodyHeight, effectiveRoot) * zoom;
+  const layoutHeight = Math.max(bodyHeight, effectiveRoot) * coordScale;
   return Math.max(MIN_HEIGHT, Math.ceil(Math.max(layoutHeight, scaledRectHeight)));
 }
 
@@ -1060,7 +1077,13 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
   useLayoutEffect(() => {
     const doc = attachedDocRef.current;
     if (!doc) return;
-    applyPaperStyleToDocument(doc, paperPrefsRef.current, effectiveThemeRef.current, darkEmailShowOriginal);
+    applyPaperStyleToDocument(
+      doc,
+      paperPrefsRef.current,
+      effectiveThemeRef.current,
+      darkEmailShowOriginal,
+      emailZoomRef.current,
+    );
     const current = darkResultRef.current;
     if (!current || !current.canToggle) return;
     const isCurrentlyOriginal = current.state === "original";

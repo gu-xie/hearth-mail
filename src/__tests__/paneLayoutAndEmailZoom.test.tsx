@@ -335,19 +335,92 @@ describe("3-Panel Split vs 2-Panel Focus layout and 2-Panel email zoom", () => {
     expect(setZoom).toHaveBeenCalledWith(130);
   });
 
-  it("scales HTML email measured height cleanly when emailZoom > 1 and formats onboarding layout helpers", () => {
-    const fakeDoc = {
+  it("exits reading mode cleanly when opening search (/) or cycling categories in 2-Panel Focus", async () => {
+    const t1 = makeThread("t-1", "Searchable thread", false);
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(
+        <SplitInboxView
+          accounts={[ACCOUNT]}
+          categories={[]}
+          threads={[t1]}
+          fetchedThreadsById={{ [t1.id]: makeFetched(t1) }}
+          paneLayout="two_pane"
+          twoPaneEmailZoom={115}
+        />,
+      );
+    });
+
+    const shell = document.querySelector<HTMLElement>(".app-shell")!;
+    const listPane = document.querySelector<HTMLElement>("#inbox-list")!;
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(shell.dataset.reading).toBe("true");
+    expect(listPane.hidden).toBe(true);
+
+    // Pressing "/" while reading exits reader so MailSearch is visible inside #inbox-list.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    });
+    expect(shell.dataset.reading).toBeUndefined();
+    expect(listPane.hidden).toBe(false);
+    expect(document.querySelector(".mail-search")).not.toBeNull();
+
+    // Escape closes search, re-enter reader, then ArrowRight cycles category back to list.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(shell.dataset.reading).toBe("true");
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(shell.dataset.reading).toBeUndefined();
+    expect(listPane.hidden).toBe(false);
+  });
+
+  it("scales HTML email measured height cleanly without runaway growth and formats onboarding layout helpers", () => {
+    const jsdomDoc = {
       body: {
         scrollHeight: 400,
         offsetHeight: 400,
         children: [],
         getBoundingClientRect: () => ({ top: 0, bottom: 400, width: 600, height: 400 }),
       },
-      documentElement: { scrollHeight: 400 },
+      documentElement: { scrollHeight: 400, clientHeight: 0 },
     } as unknown as Document;
 
-    expect(measureEmailDocumentHeight(fakeDoc, 0, 1)).toBe(400);
-    expect(measureEmailDocumentHeight(fakeDoc, 0, 1.25)).toBe(500);
+    expect(measureEmailDocumentHeight(jsdomDoc, 0, 1)).toBe(400);
+    expect(measureEmailDocumentHeight(jsdomDoc, 0, 1.25)).toBe(500);
+
+    // Steady-state zoomed iframe where engine reports viewport-scaled root metrics (500px):
+    // must stay at 500px instead of growing to 625px -> 782px.
+    const scaledMetricsDoc = {
+      body: {
+        scrollHeight: 400,
+        offsetHeight: 400,
+        children: [],
+        getBoundingClientRect: () => ({ top: 0, bottom: 500, width: 600, height: 500 }),
+      },
+      documentElement: { scrollHeight: 500, clientHeight: 500 },
+    } as unknown as Document;
+    expect(measureEmailDocumentHeight(scaledMetricsDoc, 500, 1.25)).toBe(500);
+
+    // Steady-state zoomed iframe where engine reports unzoomed root clientHeight (400px):
+    const unscaledRootDoc = {
+      body: {
+        scrollHeight: 400,
+        offsetHeight: 400,
+        children: [],
+        getBoundingClientRect: () => ({ top: 0, bottom: 500, width: 600, height: 500 }),
+      },
+      documentElement: { scrollHeight: 400, clientHeight: 400 },
+    } as unknown as Document;
+    expect(measureEmailDocumentHeight(unscaledRootDoc, 500, 1.25)).toBe(500);
 
     const updated = applyLayoutChoice(DEFAULT_APP_CONFIG, {
       paneLayout: "two_pane",

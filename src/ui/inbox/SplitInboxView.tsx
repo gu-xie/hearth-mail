@@ -722,7 +722,7 @@ export function SplitInboxView({
     if (!searchOpen || !shortcutsEnabled) return;
     const back = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (readerRef.current?.contains(document.activeElement)) {
+      if ((singleStage && reading) || readerRef.current?.contains(document.activeElement)) {
         event.preventDefault();
         setReading(false);
         requestAnimationFrame(() => listRef.current?.querySelector<HTMLButtonElement>('.mail-search-results button[aria-pressed="true"]')?.focus({ preventScroll: true }));
@@ -734,11 +734,29 @@ export function SplitInboxView({
     };
     document.addEventListener("keydown", back);
     return () => document.removeEventListener("keydown", back);
-  }, [searchOpen, shortcutsEnabled, narrow, reading, setReading]);
-  const toggleListPane = useCallback(
-    () => setLayout((prev) => ({ ...prev, listHidden: !prev.listHidden })),
-    [setLayout],
-  );
+  }, [searchOpen, shortcutsEnabled, singleStage, reading, setReading]);
+  const handleOpenSearch = useCallback(() => {
+    if (singleStageRef.current && readingRef.current) {
+      setReading(false);
+    }
+    if (!isTwoPaneRef.current) {
+      setLayout((prev) => (prev.listHidden ? { ...prev, listHidden: false } : prev));
+    }
+    setSearchOpen(true);
+  }, [setReading, setLayout]);
+  const toggleListPane = useCallback(() => {
+    if (isTwoPaneRef.current) {
+      if (readingRef.current) {
+        setReading(false);
+        requestAnimationFrame(() => listRef.current?.focus());
+      } else if (selectedThreadIdRef.current) {
+        setReading(true);
+        requestAnimationFrame(() => readerRef.current?.focus());
+      }
+      return;
+    }
+    setLayout((prev) => ({ ...prev, listHidden: !prev.listHidden }));
+  }, [setLayout, setReading]);
   useSidebarToggleShortcuts(toggleSidebar, {
     enabled: shortcutsEnabled,
     nativeWindow,
@@ -1450,8 +1468,9 @@ export function SplitInboxView({
           (t) => !inTurnRemovedIdsRef.current.has(t.id),
         );
         const removedIdx = liveVisible.findIndex((t) => t.id === liveThread.id);
+        const wasSelected = selectedThreadIdRef.current === liveThread.id;
         let nextLiveId: string | null = selectedThreadIdRef.current;
-        if (selectedThreadIdRef.current === liveThread.id) {
+        if (wasSelected) {
           if (removedIdx !== -1) {
             nextLiveId =
               liveVisible[removedIdx + 1]?.id ??
@@ -1462,7 +1481,7 @@ export function SplitInboxView({
           }
         }
         inTurnRemovedIdsRef.current.add(liveThread.id);
-        if (selectedThreadIdRef.current === liveThread.id) {
+        if (wasSelected) {
           selectedThreadIdRef.current = nextLiveId;
         }
 
@@ -1490,7 +1509,7 @@ export function SplitInboxView({
           flushReaderBurst(true);
         }
 
-        if (isTwoPaneRef.current && readingRef.current) {
+        if (wasSelected && isTwoPaneRef.current && readingRef.current) {
           if (twoPaneAfterTriageRef.current === "return_to_list" || nextLiveId === null) {
             setReading(false);
             requestAnimationFrame(() => listRef.current?.focus());
@@ -2674,6 +2693,9 @@ export function SplitInboxView({
     (delta: 1 | -1) => {
       if (cycleCategoryIds.length === 0) return;
       flushReaderBurst(true);
+      if (isTwoPaneRef.current && readingRef.current) {
+        setReading(false);
+      }
       let nextCategoryId: string;
       if (state.folder !== "inbox") {
         nextCategoryId =
@@ -2713,6 +2735,9 @@ export function SplitInboxView({
     (subCategoryId: string) => {
       flushReaderBurst(true);
       manuallyMarkedUnreadRef.current = null;
+      if (isTwoPaneRef.current && readingRef.current) {
+        setReading(false);
+      }
       dispatch({
         type: "SET_SUB_CATEGORY",
         subCategoryId: subCategoryId === ALL_CATEGORY_ID ? null : subCategoryId,
@@ -3326,7 +3351,7 @@ export function SplitInboxView({
     onTogglePalette: () =>
       dispatch({ type: "SET_PALETTE_OPEN", open: !state.paletteOpen }),
     onClosePalette: () => dispatch({ type: "SET_PALETTE_OPEN", open: false }),
-    onOpenSearch: () => setSearchOpen(true),
+    onOpenSearch: handleOpenSearch,
     onOpenSettings: handleOpenSettings,
     onToggleTheme: handleToggleTheme,
     onToggleShortcutsHud: () => setShortcutsHudOpen((open) => !open),
@@ -3391,7 +3416,7 @@ export function SplitInboxView({
       onToggleUnread: handleToggleUnread,
       onSelectAll: handleSelectAllVisible,
       onUndo: handleUndo,
-      onOpenSearch: () => setSearchOpen(true),
+      onOpenSearch: handleOpenSearch,
       onSwitchCategory: handleSwitchCategory,
       onSwitchUpdatesSubCategory: handleSwitchUpdatesSubCategory,
       onPrevCategory: handlePrevCategory,

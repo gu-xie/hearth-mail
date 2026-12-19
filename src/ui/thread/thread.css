@@ -341,7 +341,7 @@
 }
 
 .reader-pane[data-email-zoomed="true"] .msg-body {
-  font-size: calc(var(--text-base) * var(--reader-zoom, 1));
+  font-size: calc(var(--text-lg) * var(--reader-zoom, 1));
 }
 
 .reader-zoom-pill {
