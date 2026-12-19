@@ -72,6 +72,7 @@ export interface CalendarSettingsProps {
   caldavApi?: CalendarSettingsApi;
   icsApi?: CalendarIcsSettingsApi;
   onCalendarsChanged?: () => void;
+  onOpenAccounts?: () => void;
 }
 
 const DEFAULT_CALENDAR_CONFIG: CalendarConfig = {
@@ -114,10 +115,46 @@ const PRESET_DEFAULTS: Record<
   },
 };
 
+function formatHourLabel(hour: number): string {
+  const normalized = ((hour % 24) + 24) % 24;
+  const suffix = normalized >= 12 ? "PM" : "AM";
+  const twelve = normalized % 12 === 0 ? 12 : normalized % 12;
+  return `${twelve}:00 ${suffix}`;
+}
+
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({
   value: hour,
-  label: `${String(hour).padStart(2, "0")}:00`,
+  label: formatHourLabel(hour),
 }));
+
+const DEFAULT_VIEW_OPTIONS: ReadonlyArray<{
+  value: CalendarDefaultView;
+  label: string;
+}> = [
+  { value: "week", label: "Week" },
+  { value: "3day", label: "3-Day" },
+  { value: "day", label: "Day" },
+  { value: "month", label: "Month" },
+  { value: "agenda", label: "Agenda" },
+];
+
+const WEEK_START_OPTIONS: ReadonlyArray<{
+  value: CalendarWeekStart;
+  label: string;
+}> = [
+  { value: "sunday", label: "Sunday" },
+  { value: "monday", label: "Monday" },
+];
+
+function getLocalTimezoneLabel(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz) return tz.replace(/_/g, " ");
+  } catch {
+    // Fallback when Intl timezone lookup is unavailable.
+  }
+  return "Local time";
+}
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -161,9 +198,11 @@ export function CalendarSettings({
   caldavApi,
   icsApi,
   onCalendarsChanged,
+  onOpenAccounts,
 }: CalendarSettingsProps) {
   const calCfg = resolveCalendarConfig(config);
   const localOnlyMode = config.privacy.local_only_mode;
+  const localTimezoneLabel = useMemo(() => getLocalTimezoneLabel(), []);
   const secretStoreName = isWindows()
     ? "Windows Credential Manager"
     : "macOS Keychain";
@@ -468,34 +507,43 @@ export function CalendarSettings({
         <div>
           <h1 className="hearth-page-h1">Calendar</h1>
           <p className="hearth-page-sub">
-            Tune default views, working hours, and secondary timezones, or add
-            optional CalDAV calendars. Manage Google Calendar sync under{" "}
-            <strong>Accounts &amp; Connections</strong>. Every event stays
-            encrypted locally on this {deviceNoun()}.
+            Choose your default schedule layout, working hours, time zones, and
+            calendar connections. Events stay encrypted locally on this{" "}
+            {deviceNoun()}.
           </p>
         </div>
       </div>
 
-      {/* Section 1: Calendar Defaults */}
+      {/* Section 1: Display & Schedule */}
       <section
         className="hearth-section-card"
         data-setting-id="calendar-defaults"
       >
         <div className="hearth-section-head">
           <div>
-            <h2 className="hearth-section-title">View & Working Hours</h2>
+            <h2 className="hearth-section-title">Display &amp; Schedule</h2>
             <p className="hearth-section-desc">
-              Saved in <code className="hearth-mono">[calendar]</code> inside{" "}
-              <code className="hearth-mono">config.toml</code>.
+              Controls how your calendar opens and where new events are saved.
             </p>
           </div>
         </div>
 
-        <div className="hearth-form-grid">
-          <label className="hearth-field">
-            <span className="hearth-field-label">Default calendar</span>
+        <div className="hearth-cal-rows">
+          <div className="hearth-toggle-row">
+            <div>
+              <label
+                htmlFor="calendar-default-calendar-select"
+                className="hearth-toggle-title"
+              >
+                Default calendar
+              </label>
+              <div className="hearth-toggle-desc">
+                Where new events and accepted invites are created.
+              </div>
+            </div>
             <select
-              className="hearth-select"
+              id="calendar-default-calendar-select"
+              className="hearth-select hearth-cal-select"
               data-testid="calendar-default-calendar-select"
               value={
                 calCfg.default_calendar_id &&
@@ -523,501 +571,622 @@ export function CalendarSettings({
                 </>
               )}
             </select>
-          </label>
-
-          <label className="hearth-field">
-            <span className="hearth-field-label">Default view</span>
-            <select
-              className="hearth-select"
-              data-testid="calendar-default-view-select"
-              value={calCfg.default_view}
-              onChange={(e) =>
-                updateCalendarConfig({
-                  default_view: e.target.value as CalendarDefaultView,
-                })
-              }
-            >
-              <option value="week">Week</option>
-              <option value="3day">3-Day</option>
-              <option value="day">Day</option>
-              <option value="month">Month</option>
-              <option value="agenda">Agenda</option>
-            </select>
-          </label>
-
-          <label className="hearth-field">
-            <span className="hearth-field-label">Week starts on</span>
-            <select
-              className="hearth-select"
-              data-testid="calendar-week-start-select"
-              value={calCfg.week_starts_on}
-              onChange={(e) =>
-                updateCalendarConfig({
-                  week_starts_on: e.target.value as CalendarWeekStart,
-                })
-              }
-            >
-              <option value="sunday">Sunday</option>
-              <option value="monday">Monday</option>
-            </select>
-          </label>
-
-          <label className="hearth-field">
-            <span className="hearth-field-label">Working hours start</span>
-            <select
-              className="hearth-select"
-              data-testid="calendar-work-start-select"
-              value={calCfg.work_day_start_hour}
-              onChange={(e) => {
-                const start = Number(e.target.value);
-                const end = Math.max(calCfg.work_day_end_hour, start + 1);
-                updateCalendarConfig({
-                  work_day_start_hour: start,
-                  work_day_end_hour: Math.min(23, end),
-                });
-              }}
-            >
-              {HOUR_OPTIONS.slice(0, 23).map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="hearth-field">
-            <span className="hearth-field-label">Working hours end</span>
-            <select
-              className="hearth-select"
-              data-testid="calendar-work-end-select"
-              value={calCfg.work_day_end_hour}
-              onChange={(e) => {
-                const end = Number(e.target.value);
-                const start = Math.min(calCfg.work_day_start_hour, end - 1);
-                updateCalendarConfig({
-                  work_day_start_hour: Math.max(0, start),
-                  work_day_end_hour: end,
-                });
-              }}
-            >
-              {HOUR_OPTIONS.slice(1).map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <div className="hearth-field">
-          <span className="hearth-field-label">
-            Secondary timezone gutters (shown beside local time)
-          </span>
-          <div className="hearth-pill-row">
-            {DEFAULT_SECONDARY_TIMEZONES.map((tz) => {
-              const active = calCfg.secondary_timezones.includes(tz.id);
-              return (
-                <button
-                  key={tz.id}
-                  type="button"
-                  className={`hearth-btn small${active ? " primary" : ""}`}
-                  aria-pressed={active}
-                  data-testid={`calendar-tz-toggle-${tz.id}`}
-                  onClick={() => handleToggleSecondaryTz(tz.id)}
-                >
-                  <span>{tz.label}</span>
-                </button>
-              );
-            })}
-            {customEnabledTzs.map((tz) => (
-              <button
-                key={tz.id}
-                type="button"
-                className="hearth-btn small primary"
-                aria-pressed
-                aria-label={`Remove ${tz.label}`}
-                data-testid={`calendar-tz-toggle-${tz.id}`}
-                onClick={() => handleToggleSecondaryTz(tz.id)}
-              >
-                <span>{tz.label} ×</span>
-              </button>
-            ))}
           </div>
-          <div className="hearth-tz-add-row">
-            <select
-              className="hearth-select"
-              aria-label="Add secondary time zone"
-              data-testid="calendar-tz-add-select"
-              value={tzToAdd}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (val) handleAddSecondaryTz(val);
-              }}
+
+          <div className="hearth-toggle-row">
+            <div>
+              <div className="hearth-toggle-title">Default view</div>
+              <div className="hearth-toggle-desc">
+                Layout shown when opening Calendar.
+              </div>
+            </div>
+            <div
+              className="hearth-segmented"
+              role="radiogroup"
+              aria-label="Default view"
+              data-testid="calendar-default-view-group"
             >
-              <option value="">+ Add time zone…</option>
-              <optgroup label="Popular">
-                {SECONDARY_TIMEZONE_CATALOG.filter(
-                  (tz) => !calCfg.secondary_timezones.includes(tz.id),
-                ).map((tz) => (
-                  <option key={tz.id} value={tz.id}>
-                    {tz.label}
+              {DEFAULT_VIEW_OPTIONS.map((opt) => {
+                const selected = calCfg.default_view === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className="hearth-segmented-btn"
+                    data-testid={`calendar-default-view-${opt.value}`}
+                    onClick={() =>
+                      updateCalendarConfig({ default_view: opt.value })
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="hearth-toggle-row">
+            <div>
+              <div className="hearth-toggle-title">Week starts on</div>
+            </div>
+            <div
+              className="hearth-segmented"
+              role="radiogroup"
+              aria-label="Week starts on"
+              data-testid="calendar-week-start-group"
+            >
+              {WEEK_START_OPTIONS.map((opt) => {
+                const selected = calCfg.week_starts_on === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className="hearth-segmented-btn"
+                    data-testid={`calendar-week-start-${opt.value}`}
+                    onClick={() =>
+                      updateCalendarConfig({ week_starts_on: opt.value })
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="hearth-toggle-row">
+            <div>
+              <div className="hearth-toggle-title">Working hours</div>
+              <div className="hearth-toggle-desc">
+                Highlighted on your calendar and used for Share Times.
+              </div>
+            </div>
+            <div className="hearth-cal-range">
+              <select
+                className="hearth-select"
+                aria-label="Working hours start"
+                data-testid="calendar-work-start-select"
+                value={calCfg.work_day_start_hour}
+                onChange={(e) => {
+                  const start = Number(e.target.value);
+                  const end = Math.max(calCfg.work_day_end_hour, start + 1);
+                  updateCalendarConfig({
+                    work_day_start_hour: start,
+                    work_day_end_hour: Math.min(23, end),
+                  });
+                }}
+              >
+                {HOUR_OPTIONS.slice(0, 23).map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
                   </option>
                 ))}
-              </optgroup>
-              <optgroup label="All time zones">
-                {allIanaZones
-                  .filter(
-                    (iana) =>
-                      !calCfg.secondary_timezones.includes(iana) &&
-                      !SECONDARY_TIMEZONE_CATALOG.some((c) => c.iana === iana),
-                  )
-                  .map((iana) => (
-                    <option key={iana} value={iana}>
-                      {iana.replace(/_/g, " ")}
-                    </option>
-                  ))}
-              </optgroup>
-            </select>
+              </select>
+              <span className="hearth-cal-range-sep" aria-hidden="true">
+                to
+              </span>
+              <select
+                className="hearth-select"
+                aria-label="Working hours end"
+                data-testid="calendar-work-end-select"
+                value={calCfg.work_day_end_hour}
+                onChange={(e) => {
+                  const end = Number(e.target.value);
+                  const start = Math.min(calCfg.work_day_start_hour, end - 1);
+                  updateCalendarConfig({
+                    work_day_start_hour: Math.max(0, start),
+                    work_day_end_hour: end,
+                  });
+                }}
+              >
+                {HOUR_OPTIONS.slice(1).map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Section 2: Other calendars (Direct CalDAV — Secondary / Collapsible) */}
-      <details
-        className="hearth-section-card hearth-caldav-disclosure"
-        data-setting-id="calendar-caldav"
-        open={caldavExpanded}
-        onToggle={(e) =>
-          setCaldavExpanded((e.currentTarget as HTMLDetailsElement).open)
-        }
+      {/* Section 2: Extra Time Zones */}
+      <section
+        className="hearth-section-card"
+        data-setting-id="calendar-timezones"
       >
-        <summary className="hearth-disclosure-summary">
+        <div className="hearth-section-head">
           <div>
-            <h2 className="hearth-section-title">
-              Other calendars (CalDAV)
-            </h2>
+            <h2 className="hearth-section-title">Extra Time Zones</h2>
             <p className="hearth-section-desc">
-              Optional direct sync for iCloud, Fastmail, Nextcloud, or custom
-              HTTPS CalDAV servers ({accounts.length} connected).
+              Shown alongside your local time
+              <span className="hearth-cal-local-tz">{localTimezoneLabel}</span>
             </p>
           </div>
-          <span className="hearth-count-pill">
-            {caldavExpanded ? "Hide" : "Show"}
-          </span>
-        </summary>
+          <select
+            className="hearth-select hearth-cal-tz-select"
+            aria-label="Add secondary time zone"
+            data-testid="calendar-tz-add-select"
+            value={tzToAdd}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val) handleAddSecondaryTz(val);
+            }}
+          >
+            <option value="">+ Add time zone…</option>
+            <optgroup label="Popular">
+              {SECONDARY_TIMEZONE_CATALOG.filter(
+                (tz) => !calCfg.secondary_timezones.includes(tz.id),
+              ).map((tz) => (
+                <option key={tz.id} value={tz.id}>
+                  {tz.label}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="All time zones">
+              {allIanaZones
+                .filter(
+                  (iana) =>
+                    !calCfg.secondary_timezones.includes(iana) &&
+                    !SECONDARY_TIMEZONE_CATALOG.some((c) => c.iana === iana),
+                )
+                .map((iana) => (
+                  <option key={iana} value={iana}>
+                    {iana.replace(/_/g, " ")}
+                  </option>
+                ))}
+            </optgroup>
+          </select>
+        </div>
 
-        <div className="hearth-disclosure-body">
-          <div className="hearth-section-head">
-            <p className="hearth-section-desc">
-              App passwords live exclusively in {secretStoreName}; every request
-              is logged in {whatLeftMyDeviceTitle()}. Private Event Notes never
-              sync.
-            </p>
-            {accounts.length > 0 && (
+        <div className="hearth-pill-row hearth-section-gap-sm">
+          {DEFAULT_SECONDARY_TIMEZONES.map((tz) => {
+            const active = calCfg.secondary_timezones.includes(tz.id);
+            return (
+              <button
+                key={tz.id}
+                type="button"
+                className={`hearth-btn small${active ? " primary" : ""}`}
+                aria-pressed={active}
+                data-testid={`calendar-tz-toggle-${tz.id}`}
+                onClick={() => handleToggleSecondaryTz(tz.id)}
+              >
+                <span>{tz.label}</span>
+              </button>
+            );
+          })}
+          {customEnabledTzs.map((tz) => (
+            <button
+              key={tz.id}
+              type="button"
+              className="hearth-btn small primary"
+              aria-pressed
+              aria-label={`Remove ${tz.label}`}
+              data-testid={`calendar-tz-toggle-${tz.id}`}
+              onClick={() => handleToggleSecondaryTz(tz.id)}
+            >
+              <span>{tz.label} ×</span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Section 3: Calendars & Data */}
+      <section className="hearth-section-card">
+        <div className="hearth-section-head">
+          <div>
+            <h2 className="hearth-section-title">Calendars &amp; Data</h2>
+          </div>
+        </div>
+
+        <div className="hearth-cal-rows">
+          <div className="hearth-toggle-row">
+            <div>
+              <div className="hearth-toggle-title">Google Calendar</div>
+              <div className="hearth-toggle-desc">
+                Connect and choose synced calendars for your Google accounts.
+              </div>
+            </div>
+            {onOpenAccounts ? (
               <button
                 type="button"
                 className="hearth-btn small"
-                disabled={localOnlyMode || syncingId !== null}
-                data-testid="caldav-sync-all-btn"
-                onClick={() => void handleSyncAccount()}
+                data-testid="calendar-open-accounts-btn"
+                onClick={onOpenAccounts}
               >
-                <Icon name="sync" size={12} />
-                <span>{syncingId === "all" ? "Syncing…" : "Sync all"}</span>
+                <span>Manage in Accounts</span>
+                <Icon name="chevronRight" size={12} />
               </button>
+            ) : (
+              <span className="hearth-badge hearth-badge-neutral">
+                Accounts &amp; Connections
+              </span>
             )}
           </div>
 
-        {localOnlyMode && (
-          <div
-            className="hearth-banner is-warn"
-            role="status"
-            data-testid="caldav-local-only-banner"
+          <details
+            className="hearth-caldav-inline-details"
+            data-setting-id="calendar-caldav"
+            open={caldavExpanded}
+            onToggle={(e) =>
+              setCaldavExpanded((e.currentTarget as HTMLDetailsElement).open)
+            }
           >
-            <Icon name="lock" size={14} />
-            <span>
-              Local-only mode is active in Privacy settings — direct CalDAV sync
-              is paused with zero outbound calendar requests.
-            </span>
-          </div>
-        )}
-
-        {accounts.length > 0 && (
-          <div className="hearth-list" data-testid="caldav-accounts-list">
-            {accounts.map((acc) => (
-              <div
-                key={acc.id}
-                className="hearth-list-row"
-                data-testid={`caldav-account-row-${acc.id}`}
-              >
-                <div>
-                  <div className="hearth-list-row-title">
-                    {acc.display_name}{" "}
-                    <span className="hearth-badge">
-                      {PRESET_DEFAULTS[acc.preset]?.label ?? acc.preset}
-                    </span>
-                  </div>
-                  <div className="hearth-list-row-sub">
-                    {acc.username} · {acc.server_url}
-                    {acc.last_synced_at
-                      ? ` · Synced ${new Date(acc.last_synced_at).toLocaleString()}`
-                      : " · Not synced yet"}
-                  </div>
-                  {acc.last_error && (
-                    <div className="hearth-list-row-error" role="alert">
-                      {acc.last_error}
-                    </div>
-                  )}
+            <summary>
+              <div>
+                <div className="hearth-toggle-title">
+                  Other calendars (CalDAV)
                 </div>
-                <div className="hearth-row-actions">
+                <div className="hearth-toggle-desc">
+                  Direct sync for iCloud, Fastmail, Nextcloud, or custom HTTPS
+                  servers.
+                </div>
+              </div>
+              <div className="hearth-cal-row-controls">
+                <span className="hearth-badge hearth-badge-neutral">
+                  {accounts.length} connected
+                </span>
+                <span className="hearth-btn small">
+                  <span>
+                    {caldavExpanded
+                      ? "Hide"
+                      : accounts.length > 0
+                        ? "Manage"
+                        : "Add CalDAV"}
+                  </span>
+                  <Icon
+                    name={caldavExpanded ? "chevronDown" : "chevronRight"}
+                    size={12}
+                  />
+                </span>
+              </div>
+            </summary>
+
+            <div className="hearth-disclosure-body">
+              <div className="hearth-section-head">
+                <p className="hearth-section-desc">
+                  App passwords live exclusively in {secretStoreName}; every
+                  request is logged in {whatLeftMyDeviceTitle()}. Private Event
+                  Notes never sync.
+                </p>
+                {accounts.length > 0 && (
                   <button
                     type="button"
                     className="hearth-btn small"
                     disabled={localOnlyMode || syncingId !== null}
-                    onClick={() => void handleSyncAccount(acc.id)}
+                    data-testid="caldav-sync-all-btn"
+                    onClick={() => void handleSyncAccount()}
                   >
                     <Icon name="sync" size={12} />
-                    <span>{syncingId === acc.id ? "Syncing…" : "Sync"}</span>
+                    <span>{syncingId === "all" ? "Syncing…" : "Sync all"}</span>
                   </button>
-                  {confirmRemoveId === acc.id ? (
-                    <>
-                      <button
-                        type="button"
-                        className="hearth-btn small"
-                        disabled={busy}
-                        onClick={() => void handleRemoveAccount(acc.id, false)}
-                        title="Disconnect CalDAV account but keep already-synced local events"
-                      >
-                        <span>Keep local</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="hearth-btn small danger"
-                        disabled={busy}
-                        onClick={() => void handleRemoveAccount(acc.id, true)}
-                        title="Disconnect CalDAV account and delete its synced local calendars"
-                      >
-                        <span>{busyAction === "remove" ? "Removing…" : "Remove & delete"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="hearth-btn small"
-                        disabled={busy}
-                        onClick={() => setConfirmRemoveId(null)}
-                      >
-                        <span>Cancel</span>
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="hearth-btn small danger"
-                      disabled={busy}
-                      onClick={() => setConfirmRemoveId(acc.id)}
+                )}
+              </div>
+
+              {localOnlyMode && (
+                <div
+                  className="hearth-banner is-warn"
+                  role="status"
+                  data-testid="caldav-local-only-banner"
+                >
+                  <Icon name="lock" size={14} />
+                  <span>
+                    Local-only mode is active in Privacy settings — direct
+                    CalDAV sync is paused with zero outbound calendar requests.
+                  </span>
+                </div>
+              )}
+
+              {accounts.length > 0 && (
+                <div className="hearth-list" data-testid="caldav-accounts-list">
+                  {accounts.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="hearth-list-row"
+                      data-testid={`caldav-account-row-${acc.id}`}
                     >
-                      <span>Disconnect</span>
-                    </button>
+                      <div>
+                        <div className="hearth-list-row-title">
+                          {acc.display_name}{" "}
+                          <span className="hearth-badge">
+                            {PRESET_DEFAULTS[acc.preset]?.label ?? acc.preset}
+                          </span>
+                        </div>
+                        <div className="hearth-list-row-sub">
+                          {acc.username} · {acc.server_url}
+                          {acc.last_synced_at
+                            ? ` · Synced ${new Date(acc.last_synced_at).toLocaleString()}`
+                            : " · Not synced yet"}
+                        </div>
+                        {acc.last_error && (
+                          <div className="hearth-list-row-error" role="alert">
+                            {acc.last_error}
+                          </div>
+                        )}
+                      </div>
+                      <div className="hearth-row-actions">
+                        <button
+                          type="button"
+                          className="hearth-btn small"
+                          disabled={localOnlyMode || syncingId !== null}
+                          onClick={() => void handleSyncAccount(acc.id)}
+                        >
+                          <Icon name="sync" size={12} />
+                          <span>
+                            {syncingId === acc.id ? "Syncing…" : "Sync"}
+                          </span>
+                        </button>
+                        {confirmRemoveId === acc.id ? (
+                          <>
+                            <button
+                              type="button"
+                              className="hearth-btn small"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleRemoveAccount(acc.id, false)
+                              }
+                              title="Disconnect CalDAV account but keep already-synced local events"
+                            >
+                              <span>Keep local</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="hearth-btn small danger"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleRemoveAccount(acc.id, true)
+                              }
+                              title="Disconnect CalDAV account and delete its synced local calendars"
+                            >
+                              <span>
+                                {busyAction === "remove"
+                                  ? "Removing…"
+                                  : "Remove & delete"}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="hearth-btn small"
+                              disabled={busy}
+                              onClick={() => setConfirmRemoveId(null)}
+                            >
+                              <span>Cancel</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="hearth-btn small danger"
+                            disabled={busy}
+                            onClick={() => setConfirmRemoveId(acc.id)}
+                          >
+                            <span>Disconnect</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="hearth-form-stack">
+                <div
+                  className="hearth-pill-row"
+                  role="group"
+                  aria-label="CalDAV provider preset"
+                >
+                  {(["icloud", "fastmail", "nextcloud", "custom"] as const).map(
+                    (p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        className={`hearth-btn small${preset === p ? " primary" : ""}`}
+                        aria-pressed={preset === p}
+                        data-testid={`caldav-preset-${p}`}
+                        onClick={() => handlePresetChange(p)}
+                      >
+                        {PRESET_DEFAULTS[p].label}
+                      </button>
+                    ),
                   )}
                 </div>
+
+                <p className="hearth-section-desc">
+                  {PRESET_DEFAULTS[preset].hint}
+                </p>
+
+                <div className="hearth-form-grid">
+                  <label className="hearth-field">
+                    <span className="hearth-field-label">Account label</span>
+                    <input
+                      type="text"
+                      className="hearth-input"
+                      data-testid="caldav-display-name-input"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="Work CalDAV"
+                    />
+                  </label>
+
+                  <label className="hearth-field">
+                    <span className="hearth-field-label">
+                      CalDAV server URL (HTTPS)
+                    </span>
+                    <input
+                      type="url"
+                      className="hearth-input"
+                      data-testid="caldav-server-url-input"
+                      value={serverUrl}
+                      onChange={(e) => setServerUrl(e.target.value)}
+                      placeholder={PRESET_DEFAULTS[preset].placeholder}
+                    />
+                  </label>
+
+                  <label className="hearth-field">
+                    <span className="hearth-field-label">Username / Email</span>
+                    <input
+                      type="text"
+                      className="hearth-input"
+                      data-testid="caldav-username-input"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="alex@example.com"
+                      autoComplete="off"
+                    />
+                  </label>
+
+                  <label className="hearth-field">
+                    <span className="hearth-field-label">
+                      App password (stored in {secretStoreName})
+                    </span>
+                    <input
+                      type="password"
+                      className="hearth-input"
+                      data-testid="caldav-password-input"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="xxxx-xxxx-xxxx-xxxx"
+                      autoComplete="new-password"
+                    />
+                  </label>
+                </div>
+
+                <div className="hearth-row-actions">
+                  <button
+                    type="button"
+                    className="hearth-btn small"
+                    disabled={
+                      busy ||
+                      localOnlyMode ||
+                      !serverUrl.trim() ||
+                      !username.trim() ||
+                      !password.trim()
+                    }
+                    data-testid="caldav-test-btn"
+                    onClick={() => void handleTestConnection()}
+                  >
+                    <span>
+                      {busyAction === "test" ? "Testing…" : "Test connection"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="hearth-btn small primary"
+                    disabled={
+                      busy ||
+                      localOnlyMode ||
+                      !serverUrl.trim() ||
+                      !username.trim() ||
+                      !password.trim()
+                    }
+                    data-testid="caldav-connect-btn"
+                    onClick={() => void handleConnectAccount()}
+                  >
+                    <Icon name="calendar" size={12} />
+                    <span>
+                      {busyAction === "connect"
+                        ? "Connecting…"
+                        : "Connect & Sync"}
+                    </span>
+                  </button>
+                </div>
+
+                {statusMessage && (
+                  <div
+                    className="hearth-banner is-ok"
+                    role="status"
+                    data-testid="caldav-status-banner"
+                  >
+                    <Icon name="check" size={14} />
+                    <span>{statusMessage}</span>
+                  </div>
+                )}
+
+                {errorMessage && (
+                  <div
+                    className="hearth-banner is-error"
+                    role="alert"
+                    data-testid="caldav-error-banner"
+                  >
+                    <Icon name="warning" size={14} />
+                    <span>{errorMessage}</span>
+                  </div>
+                )}
               </div>
-            ))}
-          </div>
-        )}
+            </div>
+          </details>
 
-        <div className="hearth-form-stack">
-          <div className="hearth-pill-row" role="group" aria-label="CalDAV provider preset">
-            {(["icloud", "fastmail", "nextcloud", "custom"] as const).map((p) => (
+          <div className="hearth-toggle-row" data-testid="calendar-ics-section">
+            <div>
+              <div className="hearth-toggle-title">
+                Import &amp; Export (.ics)
+              </div>
+              <div className="hearth-toggle-desc">
+                Bring in events or save a backup. Private notes are never
+                exported.
+              </div>
+            </div>
+            <div className="hearth-cal-row-controls">
+              <input
+                ref={icsInputRef}
+                type="file"
+                accept=".ics,text/calendar"
+                hidden
+                data-testid="calendar-ics-file-input"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleImportIcsFile(file);
+                  e.target.value = "";
+                }}
+              />
               <button
-                key={p}
                 type="button"
-                className={`hearth-btn small${preset === p ? " primary" : ""}`}
-                aria-pressed={preset === p}
-                data-testid={`caldav-preset-${p}`}
-                onClick={() => handlePresetChange(p)}
+                className="hearth-btn small"
+                disabled={!resolvedIcsApi || icsBusy}
+                data-testid="calendar-ics-import-btn"
+                onClick={() => icsInputRef.current?.click()}
               >
-                {PRESET_DEFAULTS[p].label}
+                <Icon name="upload" size={12} />
+                <span>Import .ics</span>
               </button>
-            ))}
+              <button
+                type="button"
+                className="hearth-btn small"
+                disabled={!resolvedIcsApi || icsBusy}
+                data-testid="calendar-ics-export-btn"
+                onClick={() => void handleExportPrimaryIcs()}
+              >
+                <Icon name="download" size={12} />
+                <span>Export .ics</span>
+              </button>
+            </div>
           </div>
 
-          <p className="hearth-section-desc">{PRESET_DEFAULTS[preset].hint}</p>
-
-          <div className="hearth-form-grid">
-            <label className="hearth-field">
-              <span className="hearth-field-label">Account label</span>
-              <input
-                type="text"
-                className="hearth-input"
-                data-testid="caldav-display-name-input"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Work CalDAV"
-              />
-            </label>
-
-            <label className="hearth-field">
-              <span className="hearth-field-label">CalDAV server URL (HTTPS)</span>
-              <input
-                type="url"
-                className="hearth-input"
-                data-testid="caldav-server-url-input"
-                value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
-                placeholder={PRESET_DEFAULTS[preset].placeholder}
-              />
-            </label>
-
-            <label className="hearth-field">
-              <span className="hearth-field-label">Username / Email</span>
-              <input
-                type="text"
-                className="hearth-input"
-                data-testid="caldav-username-input"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="alex@example.com"
-                autoComplete="off"
-              />
-            </label>
-
-            <label className="hearth-field">
-              <span className="hearth-field-label">
-                App password (stored in {secretStoreName})
-              </span>
-              <input
-                type="password"
-                className="hearth-input"
-                data-testid="caldav-password-input"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="xxxx-xxxx-xxxx-xxxx"
-                autoComplete="new-password"
-              />
-            </label>
-          </div>
-
-          <div className="hearth-row-actions">
-            <button
-              type="button"
-              className="hearth-btn small"
-              disabled={
-                busy ||
-                localOnlyMode ||
-                !serverUrl.trim() ||
-                !username.trim() ||
-                !password.trim()
-              }
-              data-testid="caldav-test-btn"
-              onClick={() => void handleTestConnection()}
-            >
-              <span>{busyAction === "test" ? "Testing…" : "Test connection"}</span>
-            </button>
-            <button
-              type="button"
-              className="hearth-btn small primary"
-              disabled={
-                busy ||
-                localOnlyMode ||
-                !serverUrl.trim() ||
-                !username.trim() ||
-                !password.trim()
-              }
-              data-testid="caldav-connect-btn"
-              onClick={() => void handleConnectAccount()}
-            >
-              <Icon name="calendar" size={12} />
-              <span>{busyAction === "connect" ? "Connecting…" : "Connect & Sync"}</span>
-            </button>
-          </div>
-
-          {statusMessage && (
+          {icsStatus && (
             <div
-              className="hearth-banner is-ok"
+              className="hearth-banner is-ok hearth-section-gap-sm"
               role="status"
-              data-testid="caldav-status-banner"
+              data-testid="calendar-ics-status"
             >
               <Icon name="check" size={14} />
-              <span>{statusMessage}</span>
+              <span>{icsStatus}</span>
             </div>
           )}
-
-          {errorMessage && (
+          {icsError && (
             <div
-              className="hearth-banner is-error"
+              className="hearth-banner is-error hearth-section-gap-sm"
               role="alert"
-              data-testid="caldav-error-banner"
+              data-testid="calendar-ics-error"
             >
               <Icon name="warning" size={14} />
-              <span>{errorMessage}</span>
+              <span>{icsError}</span>
             </div>
           )}
         </div>
-        </div>
-      </details>
-
-      <section className="hearth-section" data-testid="calendar-ics-section">
-        <div className="hearth-section-head">
-          <div>
-            <h3 className="hearth-section-title">Import &amp; Export (.ics)</h3>
-            <p className="hearth-section-desc">
-              Import standard RFC 5545 calendar files into your primary calendar or
-              export a local copy. Private Event Notes are always omitted from exports.
-            </p>
-          </div>
-          <div className="hearth-row-actions">
-            <input
-              ref={icsInputRef}
-              type="file"
-              accept=".ics,text/calendar"
-              hidden
-              data-testid="calendar-ics-file-input"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleImportIcsFile(file);
-                e.target.value = "";
-              }}
-            />
-            <button
-              type="button"
-              className="hearth-btn small"
-              disabled={!resolvedIcsApi || icsBusy}
-              data-testid="calendar-ics-import-btn"
-              onClick={() => icsInputRef.current?.click()}
-            >
-              <Icon name="upload" size={12} />
-              <span>Import .ics</span>
-            </button>
-            <button
-              type="button"
-              className="hearth-btn small"
-              disabled={!resolvedIcsApi || icsBusy}
-              data-testid="calendar-ics-export-btn"
-              onClick={() => void handleExportPrimaryIcs()}
-            >
-              <Icon name="download" size={12} />
-              <span>Export</span>
-            </button>
-          </div>
-        </div>
-        {icsStatus && (
-          <div
-            className="hearth-banner is-ok"
-            role="status"
-            data-testid="calendar-ics-status"
-          >
-            <Icon name="check" size={14} />
-            <span>{icsStatus}</span>
-          </div>
-        )}
-        {icsError && (
-          <div
-            className="hearth-banner is-error"
-            role="alert"
-            data-testid="calendar-ics-error"
-          >
-            <Icon name="warning" size={14} />
-            <span>{icsError}</span>
-          </div>
-        )}
       </section>
     </div>
   );

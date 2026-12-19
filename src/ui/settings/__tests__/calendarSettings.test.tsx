@@ -56,8 +56,9 @@ function makeConfig(overrides?: Partial<AppConfig>): AppConfig {
 }
 
 describe("Settings → Calendar & Direct CalDAV", () => {
-  it("updates [calendar] view, week start, working hours, and secondary timezones cleanly", async () => {
+  it("updates [calendar] view, week start, working hours, secondary timezones, and Manage in Accounts cleanly", async () => {
     const onChange = vi.fn();
+    const onOpenAccounts = vi.fn();
     const cfg = makeConfig();
 
     container = document.createElement("div");
@@ -65,15 +66,32 @@ describe("Settings → Calendar & Direct CalDAV", () => {
     root = createRoot(container);
 
     await act(async () => {
-      root?.render(<CalendarSettings config={cfg} onChange={onChange} />);
+      root?.render(
+        <CalendarSettings
+          config={cfg}
+          onChange={onChange}
+          onOpenAccounts={onOpenAccounts}
+        />,
+      );
     });
 
-    const weekStartSelect = container.querySelector(
-      '[data-testid="calendar-week-start-select"]',
-    ) as HTMLSelectElement;
+    const monthBtn = container.querySelector(
+      '[data-testid="calendar-default-view-month"]',
+    ) as HTMLButtonElement;
     await act(async () => {
-      weekStartSelect.value = "sunday";
-      weekStartSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      monthBtn.click();
+    });
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        calendar: expect.objectContaining({ default_view: "month" }),
+      }),
+    );
+
+    const sundayBtn = container.querySelector(
+      '[data-testid="calendar-week-start-sunday"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sundayBtn.click();
     });
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -94,6 +112,15 @@ describe("Settings → Calendar & Direct CalDAV", () => {
         }),
       }),
     );
+
+    const manageAccountsBtn = container.querySelector(
+      '[data-testid="calendar-open-accounts-btn"]',
+    ) as HTMLButtonElement;
+    expect(manageAccountsBtn).toBeTruthy();
+    await act(async () => {
+      manageAccountsBtn.click();
+    });
+    expect(onOpenAccounts).toHaveBeenCalledTimes(1);
   });
 
   it("tests, connects, syncs, and disconnects CalDAV accounts while clearing password input", async () => {
@@ -300,6 +327,7 @@ describe("Settings → Calendar & Direct CalDAV", () => {
         work_day_start_hour: 8,
         work_day_end_hour: 17,
         secondary_timezones: ["pt", "lon"],
+        default_calendar_id: "cal-work",
         caldav_accounts: [
           {
             id: "caldav-1",
@@ -322,6 +350,7 @@ describe("Settings → Calendar & Direct CalDAV", () => {
     expect(cleaned.calendar?.week_starts_on).toBe("sunday");
     expect(cleaned.calendar?.work_day_start_hour).toBe(8);
     expect(cleaned.calendar?.secondary_timezones).toEqual(["pt", "lon"]);
+    expect(cleaned.calendar?.default_calendar_id).toBe("cal-work");
     expect(cleaned.calendar?.caldav_accounts).toHaveLength(1);
     expect(
       (cleaned.calendar?.caldav_accounts[0] as unknown as Record<string, unknown>)
@@ -702,10 +731,10 @@ describe("Settings → Calendar & Direct CalDAV", () => {
     await act(async () => {
       root?.render(<CalendarSettings config={bareCfg} onChange={onChange} />);
     });
-    const weekSelect = container.querySelector<HTMLSelectElement>(
-      '[data-testid="calendar-week-start-select"]',
+    const sundayBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="calendar-week-start-sunday"]',
     )!;
-    expect(weekSelect.value).toBe("sunday");
+    expect(sundayBtn.getAttribute("aria-checked")).toBe("true");
 
     const addSelect = container.querySelector<HTMLSelectElement>(
       '[data-testid="calendar-tz-add-select"]',

@@ -1228,6 +1228,7 @@ export function SettingsPanel({
                 onChange={handleConfigChange}
                 caldavApi={caldavApi}
                 onCalendarsChanged={onCalendarsChanged}
+                onOpenAccounts={() => setActiveTab("accounts")}
               />
             )}
 
