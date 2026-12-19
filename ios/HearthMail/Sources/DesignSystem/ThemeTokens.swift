@@ -1,0 +1,235 @@
+import SwiftUI
+
+/// Color tokens for Hearth Mail's Hybrid design system.
+/// Supports Light (mist grey / clean white), softer neutral graphite Dark (no blue-grey cast),
+/// and System High Contrast modes.
+public struct HearthPalette: Sendable, Equatable {
+    public let paper: Color
+    public let card: Color
+    public let ink: Color
+    public let muted: Color
+    public let line: Color
+    public let chip: Color
+    public let track: Color
+    public let selected: Color
+
+    public let replyBackground: Color
+    public let replyText: Color
+
+    public let ember: Color
+    public let fabTop: Color
+    public let fabBottom: Color
+    public let fabInk: Color
+
+    public let sendEmerald: Color
+    public let archiveGreen: Color
+    public let snoozeSlate: Color
+    public let danger: Color
+
+    public let diffRemovedBackground: Color
+    public let diffAddedBackground: Color
+
+    public let isDark: Bool
+    public let isHighContrast: Bool
+
+    public static func resolve(
+        colorScheme: ColorScheme,
+        contrast: ColorSchemeContrast = .standard
+    ) -> HearthPalette {
+        let isDark = colorScheme == .dark
+        let isHighContrast = contrast == .increased
+
+        if isHighContrast {
+            return isDark ? .darkHighContrast : .lightHighContrast
+        }
+        return isDark ? .dark : .light
+    }
+
+    public static let light = HearthPalette(
+        paper: Color(hex: 0xFAFBFC),
+        card: Color(hex: 0xFFFFFF),
+        ink: Color(hex: 0x20232A),
+        muted: Color(hex: 0x58606C),
+        line: Color(hex: 0xDFE3E8),
+        chip: Color(hex: 0xE9ECF0),
+        track: Color(hex: 0xE5E8ED),
+        selected: Color(hex: 0xFFFFFF),
+        replyBackground: Color(hex: 0xF9EAD3),
+        replyText: Color(hex: 0x814606),
+        ember: Color(hex: 0xBD5B23),
+        fabTop: Color(hex: 0xFFFFFF),
+        fabBottom: Color(hex: 0xE9EDF2),
+        fabInk: Color(hex: 0x475364),
+        sendEmerald: Color(hex: 0x087653),
+        archiveGreen: Color(hex: 0x24755E),
+        snoozeSlate: Color(hex: 0x58658D),
+        danger: Color(hex: 0xB63B35),
+        diffRemovedBackground: Color(hex: 0xDD7254).opacity(0.14),
+        diffAddedBackground: Color(hex: 0x32B497).opacity(0.18),
+        isDark: false,
+        isHighContrast: false
+    )
+
+    public static let dark = HearthPalette(
+        paper: Color(hex: 0x323438),
+        card: Color(hex: 0x474A50),
+        ink: Color(hex: 0xFAFAFA),
+        muted: Color(hex: 0xC5C9CF),
+        line: Color(hex: 0x4B4E54),
+        chip: Color(hex: 0x46494F),
+        track: Color(hex: 0x25272B),
+        selected: Color(hex: 0x565B63),
+        replyBackground: Color(hex: 0x59452C),
+        replyText: Color(hex: 0xFFDB9E),
+        ember: Color(hex: 0xFFAC68),
+        fabTop: Color(hex: 0x5B5F66),
+        fabBottom: Color(hex: 0x414449),
+        fabInk: Color(hex: 0xDCE2EA),
+        sendEmerald: Color(hex: 0x087653),
+        archiveGreen: Color(hex: 0x24755E),
+        snoozeSlate: Color(hex: 0x58658D),
+        danger: Color(hex: 0xFFAAA4),
+        diffRemovedBackground: Color(hex: 0xDD7254).opacity(0.22),
+        diffAddedBackground: Color(hex: 0x32B497).opacity(0.24),
+        isDark: true,
+        isHighContrast: false
+    )
+
+    public static let lightHighContrast = HearthPalette(
+        paper: Color(hex: 0xFFFFFF),
+        card: Color(hex: 0xFFFFFF),
+        ink: Color(hex: 0x000000),
+        muted: Color(hex: 0x2E3238),
+        line: Color(hex: 0x4A4F57),
+        chip: Color(hex: 0xE5E7EB),
+        track: Color(hex: 0xD5D9E0),
+        selected: Color(hex: 0xFFFFFF),
+        replyBackground: Color(hex: 0xFCE3B6),
+        replyText: Color(hex: 0x5C3000),
+        ember: Color(hex: 0x9C4410),
+        fabTop: Color(hex: 0xFFFFFF),
+        fabBottom: Color(hex: 0xF0F2F5),
+        fabInk: Color(hex: 0x000000),
+        sendEmerald: Color(hex: 0x055C40),
+        archiveGreen: Color(hex: 0x165E4A),
+        snoozeSlate: Color(hex: 0x3D496E),
+        danger: Color(hex: 0x991F1B),
+        diffRemovedBackground: Color(hex: 0xDD7254).opacity(0.22),
+        diffAddedBackground: Color(hex: 0x32B497).opacity(0.25),
+        isDark: false,
+        isHighContrast: true
+    )
+
+    public static let darkHighContrast = HearthPalette(
+        paper: Color(hex: 0x141517),
+        card: Color(hex: 0x232529),
+        ink: Color(hex: 0xFFFFFF),
+        muted: Color(hex: 0xE2E5EA),
+        line: Color(hex: 0x9EA4AE),
+        chip: Color(hex: 0x2F3238),
+        track: Color(hex: 0x1B1D20),
+        selected: Color(hex: 0x3D4149),
+        replyBackground: Color(hex: 0x6B4E24),
+        replyText: Color(hex: 0xFFE8BC),
+        ember: Color(hex: 0xFFC085),
+        fabTop: Color(hex: 0x383B42),
+        fabBottom: Color(hex: 0x232529),
+        fabInk: Color(hex: 0xFFFFFF),
+        sendEmerald: Color(hex: 0x0A8F64),
+        archiveGreen: Color(hex: 0x2E8F74),
+        snoozeSlate: Color(hex: 0x7384B5),
+        danger: Color(hex: 0xFFB8B2),
+        diffRemovedBackground: Color(hex: 0xDD7254).opacity(0.28),
+        diffAddedBackground: Color(hex: 0x32B497).opacity(0.30),
+        isDark: true,
+        isHighContrast: true
+    )
+
+    /// Returns consistent per-event calendar colors for Agenda, Timeline, and 3-Day views.
+    public func eventColors(for tone: CalendarEventTone) -> CalendarToneColors {
+        switch (tone, isDark) {
+        case (.sky, false):
+            return CalendarToneColors(
+                fill: Color(hex: 0xDEEBFD),
+                edge: Color(hex: 0x527DAF),
+                text: Color(hex: 0x193D69)
+            )
+        case (.sage, false):
+            return CalendarToneColors(
+                fill: Color(hex: 0xDAF0E9),
+                edge: Color(hex: 0x38806D),
+                text: Color(hex: 0x154D42)
+            )
+        case (.plum, false):
+            return CalendarToneColors(
+                fill: Color(hex: 0xEBE4FB),
+                edge: Color(hex: 0x8163B0),
+                text: Color(hex: 0x51367C)
+            )
+        case (.sky, true):
+            return CalendarToneColors(
+                fill: Color(hex: 0x394E68),
+                edge: Color(hex: 0x99C7FF),
+                text: Color(hex: 0xF1F7FF)
+            )
+        case (.sage, true):
+            return CalendarToneColors(
+                fill: Color(hex: 0x30554E),
+                edge: Color(hex: 0x87D6BD),
+                text: Color(hex: 0xEFFFF9)
+            )
+        case (.plum, true):
+            return CalendarToneColors(
+                fill: Color(hex: 0x534665),
+                edge: Color(hex: 0xCCAFFD),
+                text: Color(hex: 0xFAF4FF)
+            )
+        }
+    }
+}
+
+public struct CalendarToneColors: Sendable, Equatable {
+    public let fill: Color
+    public let edge: Color
+    public let text: Color
+}
+
+public extension Color {
+    init(hex: UInt32, alpha: Double = 1.0) {
+        let r = Double((hex >> 16) & 0xFF) / 255.0
+        let g = Double((hex >> 8) & 0xFF) / 255.0
+        let b = Double(hex & 0xFF) / 255.0
+        self.init(.sRGB, red: r, green: g, blue: b, opacity: alpha)
+    }
+}
+
+private struct HearthPaletteKey: EnvironmentKey {
+    static let defaultValue: HearthPalette = .light
+}
+
+public extension EnvironmentValues {
+    var hearthPalette: HearthPalette {
+        get { self[HearthPaletteKey.self] }
+        set { self[HearthPaletteKey.self] = newValue }
+    }
+}
+
+public struct HearthThemeModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    public init() {}
+
+    public func body(content: Content) -> some View {
+        let palette = HearthPalette.resolve(colorScheme: colorScheme, contrast: contrast)
+        content
+            .environment(\.hearthPalette, palette)
+            .tint(palette.ink)
+    }
+}
+
+public extension View {
+    func applyHearthTheme() -> some View {
+        modifier(HearthThemeModifier())
+    }
+}
