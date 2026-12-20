@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// High-density Hybrid message row with cancellation-safe spring swipe mechanics
+/// High-density Hybrid message row with scroll-safe horizontal swipe mechanics
 /// (Archive with smooth row collapse, Snooze time-picker sheet, short-swipe cancel)
 /// and Warm Glass elevated card selection in Duo split mode.
 public struct MessageRowView: View {
@@ -17,15 +17,16 @@ public struct MessageRowView: View {
     public let onToggleRead: (() -> Void)?
     public let onRestoreToInbox: (() -> Void)?
 
-    private struct SwipeGestureState {
+    private struct LegacySwipeState {
         var translation: CGFloat = 0
         var isHorizontal: Bool = false
     }
 
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMetrics) private var metrics
-    @GestureState private var activeSwipe = SwipeGestureState()
-    @State private var commitOffset: CGFloat = 0
+    @GestureState private var legacySwipe = LegacySwipeState()
+    @State private var panOffset: CGFloat = 0
+    @State private var isPanningHorizontally: Bool = false
     @State private var didTriggerThresholdHaptic: Bool = false
     @State private var isArchiving = false
     @State private var suppressTapUntil = ContinuousClock.now
@@ -63,7 +64,11 @@ public struct MessageRowView: View {
     }
 
     private var dragOffset: CGFloat {
-        activeSwipe.translation + commitOffset
+        legacySwipe.translation + panOffset
+    }
+
+    private var isSwipeActive: Bool {
+        abs(dragOffset) > 0.5 || isArchiving
     }
 
     private var isArchiveGesture: Bool {
@@ -95,6 +100,13 @@ public struct MessageRowView: View {
         metrics.isNarrowCover ? 12 : 16
     }
 
+    private var rowLeadingPadding: CGFloat {
+        if isSelected {
+            return 23
+        }
+        return max(18, rowHorizontalPadding + 2)
+    }
+
     private var accentBarColor: Color {
         if palette.isHighContrast {
             return palette.ink
@@ -109,7 +121,7 @@ public struct MessageRowView: View {
 
     public var body: some View {
         ZStack(alignment: dragOffset >= 0 ? .leading : .trailing) {
-            if abs(dragOffset) > 0.5 || isArchiving {
+            if isSwipeActive {
                 activeBackdropColor
                     .overlay(alignment: dragOffset >= 0 ? .leading : .trailing) {
                         HStack(spacing: 6) {
@@ -124,58 +136,12 @@ public struct MessageRowView: View {
                         .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: pastThreshold)
                         .padding(.horizontal, 18)
                     }
+                    .clipped()
             }
 
-            rowContent
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(minHeight: rowHeight)
-                .background {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(palette.selected)
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(
-                                        LinearGradient(
-                                            colors: [
-                                                palette.isHighContrast ? palette.ink : palette.specularTop,
-                                                palette.isHighContrast ? palette.ink : palette.borderSubtle
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        ),
-                                        lineWidth: palette.isHighContrast ? 1.25 : 0.75
-                                    )
-                            }
-                            .hearthElevation(.resting)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                    } else {
-                        Color.clear
-                    }
-                }
-                .overlay(alignment: .leading) {
-                    if isSelected {
-                        Capsule()
-                            .fill(accentBarColor)
-                            .frame(width: 3)
-                            .shadow(color: palette.isHighContrast ? .clear : palette.emberHalo, radius: 4, y: 0)
-                            .padding(.leading, 9)
-                            .padding(.vertical, 12)
-                            .transition(.opacity.combined(with: .scale(scale: 0.75, anchor: .leading)))
-                    }
-                }
-                .offset(x: dragOffset)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    guard allowsTap else { return }
-                    HearthHaptics.tap()
-                    onTap()
-                }
-                .simultaneousGesture(swipeGesture)
+            interactiveRow
         }
         .frame(minHeight: rowHeight)
-        .clipped()
         .allowsHitTesting(!isArchiving)
         .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: isSelected)
         .accessibilityElement(children: .ignore)
@@ -213,6 +179,91 @@ public struct MessageRowView: View {
         }
     }
 
+    @ViewBuilder
+    private var interactiveRow: some View {
+        let baseRow = rowContent
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minHeight: rowHeight)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.selected)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [
+                                            palette.isHighContrast ? palette.ink : palette.specularTop,
+                                            palette.isHighContrast ? palette.ink : palette.borderSubtle
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: palette.isHighContrast ? 1.25 : 0.75
+                                )
+                        }
+                        .shadow(
+                            color: palette.isHighContrast ? .clear : palette.shadowColor.opacity(palette.isDark ? 0.34 : 0.08),
+                            radius: 6,
+                            y: 2
+                        )
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                } else {
+                    Color.clear
+                }
+            }
+            .overlay(alignment: .leading) {
+                if isSelected {
+                    Capsule()
+                        .fill(accentBarColor)
+                        .frame(width: 3, height: 38)
+                        .shadow(color: palette.isHighContrast ? .clear : palette.emberHalo, radius: 3, y: 0)
+                        .padding(.leading, 13)
+                        .transition(.opacity.combined(with: .scale(scale: 0.75, anchor: .leading)))
+                }
+            }
+            .offset(x: dragOffset)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard allowsTap else { return }
+                HearthHaptics.tap()
+                onTap()
+            }
+
+        if #available(iOS 18.0, *) {
+            baseRow.gesture(
+                HearthHorizontalPanGesture(
+                    horizontalBias: 1.35,
+                    minimumVelocity: 12,
+                    onChanged: { tx, _ in
+                        isPanningHorizontally = true
+                        var t = Transaction()
+                        t.disablesAnimations = true
+                        withTransaction(t) {
+                            panOffset = tx
+                        }
+                        updateThresholdHaptic(for: tx)
+                    },
+                    onEnded: { tx, _, _ in
+                        isPanningHorizontally = false
+                        didTriggerThresholdHaptic = false
+                        finishHorizontalSwipe(translationX: tx)
+                    },
+                    onCancelled: {
+                        isPanningHorizontally = false
+                        didTriggerThresholdHaptic = false
+                        withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                            panOffset = 0
+                        }
+                    }
+                )
+            )
+        } else {
+            baseRow.simultaneousGesture(legacySwipeGesture)
+        }
+    }
+
     private var voiceOverSummary: String {
         [
             thread.isUnread ? "Unread" : nil,
@@ -230,15 +281,22 @@ public struct MessageRowView: View {
         VStack(alignment: .leading, spacing: 2.5) {
             // Line 1: Unread dot, Sender, Star, Needs Reply badge, Timestamp
             HStack(spacing: 6) {
+                if thread.isUnread && isSelected {
+                    Circle()
+                        .fill(palette.ember)
+                        .frame(width: 6, height: 6)
+                        .shadow(color: palette.isHighContrast ? .clear : palette.emberHalo, radius: 3, y: 0)
+                }
+
                 Text(thread.senderName)
                     .font(.subheadline.weight(thread.isUnread ? .bold : .medium))
                     .overlay(alignment: .leading) {
-                        if thread.isUnread {
+                        if thread.isUnread && !isSelected {
                             Circle()
                                 .fill(palette.ember)
                                 .frame(width: 6, height: 6)
                                 .shadow(color: palette.isHighContrast ? .clear : palette.emberHalo, radius: 3, y: 0)
-                                .offset(x: -10)
+                                .offset(x: -11)
                         }
                     }
                     .accessibilityLabel(thread.isUnread ? "Unread, \(thread.senderName)" : thread.senderName)
@@ -311,9 +369,9 @@ public struct MessageRowView: View {
                 .foregroundStyle(palette.muted)
                 .lineLimit(1)
         }
-        .padding(.leading, max(17, rowHorizontalPadding))
+        .padding(.leading, rowLeadingPadding)
         .padding(.trailing, rowHorizontalPadding)
-        .padding(.vertical, 7)
+        .padding(.vertical, 8)
         .overlay(alignment: .bottom) {
             if !isSelected {
                 Rectangle()
@@ -325,7 +383,7 @@ public struct MessageRowView: View {
     }
 
     private var allowsTap: Bool {
-        !activeSwipe.isHorizontal && !isArchiving && abs(dragOffset) < 4 && ContinuousClock.now >= suppressTapUntil
+        !isPanningHorizontally && !legacySwipe.isHorizontal && !isArchiving && abs(dragOffset) < 4 && ContinuousClock.now >= suppressTapUntil
     }
 
     private func inspectLabel() {
@@ -336,13 +394,65 @@ public struct MessageRowView: View {
         onInspectClassification()
     }
 
-    private var swipeGesture: some Gesture {
+    private func updateThresholdHaptic(for dx: CGFloat) {
+        let crossed = abs(dx) >= swipeThreshold
+        if crossed && !didTriggerThresholdHaptic {
+            didTriggerThresholdHaptic = true
+            HearthHaptics.threshold()
+        } else if !crossed {
+            didTriggerThresholdHaptic = false
+        }
+    }
+
+    private func finishHorizontalSwipe(translationX dx: CGFloat) {
+        suppressTapUntil = .now.advanced(by: .milliseconds(260))
+
+        guard abs(dx) >= swipeThreshold else {
+            panOffset = dx
+            withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                panOffset = 0
+            }
+            return
+        }
+
+        let archiving = (swipeDirection == .rightArchives) ? (dx > 0) : (dx < 0)
+        if archiving {
+            HearthHaptics.commit()
+            isArchiving = true
+            panOffset = dx
+            let distance = max(metrics.containerSize.width, 440)
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18), completionCriteria: .removed) {
+                panOffset = dx > 0 ? distance : -distance
+            } completion: {
+                // A lazy stack may reuse this exact row when Undo is tapped.
+                // Let the list close the gap and leave no collapsed row behind.
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    onArchive()
+                }
+                var reset = Transaction()
+                reset.disablesAnimations = true
+                withTransaction(reset) {
+                    panOffset = 0
+                    isArchiving = false
+                }
+            }
+        } else {
+            HearthHaptics.tap()
+            panOffset = dx
+            withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                panOffset = 0
+            }
+            onSnooze()
+        }
+    }
+
+    private var legacySwipeGesture: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($activeSwipe) { value, state, transaction in
+            .updating($legacySwipe) { value, state, transaction in
                 let dx = value.translation.width
                 let dy = value.translation.height
                 if !state.isHorizontal {
-                    guard abs(dx) > abs(dy) * 1.15 else { return }
+                    guard abs(dx) > abs(dy) * 1.35 else { return }
                     state.isHorizontal = true
                 }
                 transaction.disablesAnimations = true
@@ -351,60 +461,16 @@ public struct MessageRowView: View {
             .onChanged { value in
                 let dx = value.translation.width
                 let dy = value.translation.height
-                guard activeSwipe.isHorizontal || abs(dx) > abs(dy) * 1.15 else { return }
-                let crossed = abs(dx) >= swipeThreshold
-                if crossed && !didTriggerThresholdHaptic {
-                    didTriggerThresholdHaptic = true
-                    HearthHaptics.threshold()
-                } else if !crossed {
-                    didTriggerThresholdHaptic = false
-                }
+                guard legacySwipe.isHorizontal || abs(dx) > abs(dy) * 1.35 else { return }
+                updateThresholdHaptic(for: dx)
             }
             .onEnded { value in
                 let dx = value.translation.width
                 let dy = value.translation.height
-                let wasHorizontal = activeSwipe.isHorizontal || abs(dx) > abs(dy) * 1.15
+                let wasHorizontal = legacySwipe.isHorizontal || abs(dx) > abs(dy) * 1.35
                 didTriggerThresholdHaptic = false
                 guard wasHorizontal else { return }
-                suppressTapUntil = .now.advanced(by: .milliseconds(260))
-
-                guard abs(dx) >= swipeThreshold else {
-                    commitOffset = dx
-                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
-                        commitOffset = 0
-                    }
-                    return
-                }
-
-                let archiving = (swipeDirection == .rightArchives) ? (dx > 0) : (dx < 0)
-                if archiving {
-                    HearthHaptics.commit()
-                    isArchiving = true
-                    commitOffset = dx
-                    let distance = max(metrics.containerSize.width, 440)
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18), completionCriteria: .removed) {
-                        commitOffset = dx > 0 ? distance : -distance
-                    } completion: {
-                        // A lazy stack may reuse this exact row when Undo is tapped.
-                        // Let the list close the gap and leave no collapsed row behind.
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                            onArchive()
-                        }
-                        var reset = Transaction()
-                        reset.disablesAnimations = true
-                        withTransaction(reset) {
-                            commitOffset = 0
-                            isArchiving = false
-                        }
-                    }
-                } else {
-                    HearthHaptics.tap()
-                    commitOffset = dx
-                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
-                        commitOffset = 0
-                    }
-                    onSnooze()
-                }
+                finishHorizontalSwipe(translationX: dx)
             }
     }
 }

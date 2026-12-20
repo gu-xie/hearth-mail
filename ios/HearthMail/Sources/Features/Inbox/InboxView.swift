@@ -233,14 +233,6 @@ public struct InboxView: View {
     private var messageList: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                GeometryReader { geo in
-                    Color.clear.preference(
-                        key: InboxScrollOffsetKey.self,
-                        value: geo.frame(in: .named("inboxScroll")).minY
-                    )
-                }
-                .frame(height: 0)
-
                 ForEach(store.filteredInboxThreads) { thread in
                     let isSelectedInDuo = layoutMode == .duo && store.selectedThreadId == thread.id
                     let badge: String? = (store.connected && store.accounts.count > 1 && store.selectedAccountId == nil)
@@ -287,6 +279,14 @@ public struct InboxView: View {
                 Color.clear
                     .frame(height: metrics.bottomScrollClearance)
             }
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: InboxScrollOffsetKey.self,
+                        value: geo.frame(in: .named("inboxScroll")).minY
+                    )
+                }
+            )
         }
         .coordinateSpace(name: "inboxScroll")
         .onPreferenceChange(InboxScrollOffsetKey.self) { offset in

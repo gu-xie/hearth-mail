@@ -192,7 +192,7 @@ public struct ConversationView: View {
                 }
                 .offset(x: dismissOffset + pagerOffset)
                 .shadow(color: dismissOffset > 0 ? Color.black.opacity(0.18) : .clear, radius: 18, x: -6, y: 0)
-                .simultaneousGesture(conversationSwipeGesture)
+                .modifier(compactSwipeModifier)
                 .onChange(of: dragTracking.edgeOffset) { _, newVal in
                     guard settledDismissOffset == 0 else { return }
                     let width = max(effectivePaneWidth, 320)
@@ -841,6 +841,13 @@ public struct ConversationView: View {
         .allowsHitTesting(false)
     }
 
+    private var compactSwipeModifier: some ViewModifier {
+        CompactConversationSwipeModifier(
+            isEnabled: !isEmbedded,
+            legacyGesture: conversationSwipeGesture
+        )
+    }
+
     private var conversationSwipeGesture: some Gesture {
         DragGesture(minimumDistance: 16, coordinateSpace: .local)
             .updating($dragTracking) { value, state, transaction in
@@ -1222,5 +1229,19 @@ public struct AttachmentPreviewSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+private struct CompactConversationSwipeModifier<LegacyGesture: Gesture>: ViewModifier {
+    let isEnabled: Bool
+    let legacyGesture: LegacyGesture
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if !isEnabled {
+            content
+        } else {
+            content.simultaneousGesture(legacyGesture)
+        }
     }
 }
