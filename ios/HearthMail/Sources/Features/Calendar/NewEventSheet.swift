@@ -74,7 +74,22 @@ public struct NewEventSheet: View {
                     if store.connected { destination }
                     dates
                     if sourceID == nil { duration }
-                    textField("Location (optional)", text: $location)
+                    VStack(alignment: .leading, spacing: 6) {
+                        textField("Location or video link (optional)", text: $location)
+                            .accessibilityIdentifier("newEventLocationField")
+                        if let detected = MeetingLink.extract(from: location) {
+                            Label(
+                                "\(detected.provider.displayName) link detected · One-tap Join enabled",
+                                systemImage: detected.provider.systemImage
+                            )
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(palette.ink)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .hearthGlass(.ultraThinMaterial, in: Capsule(), elevation: .none)
+                            .accessibilityIdentifier("detectedMeetingLinkBadge")
+                        }
+                    }
                     if !store.connected { sampleCalendars }
                     Text(footnote).font(.footnote).foregroundStyle(palette.muted)
                 }

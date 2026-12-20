@@ -3,7 +3,7 @@ import Foundation
 struct GoogleCalendarClient: Sendable {
     let transport: any HTTPTransport
     private let root = URL(string: "https://www.googleapis.com/calendar/v3/")!
-    private let eventFields = "id,etag,status,summary,location,start,end,organizer(self,displayName,email),attendees(self,responseStatus,email),attendeesOmitted,transparency,locked,eventType,recurringEventId,hangoutLink"
+    private let eventFields = "id,etag,status,summary,description,location,start,end,organizer(self,displayName,email),attendees(self,responseStatus,email),attendeesOmitted,transparency,locked,eventType,recurringEventId,hangoutLink,conferenceData(entryPoints(entryPointType,uri))"
 
     private func request(_ segments: [String], token: String, query: [URLQueryItem] = [],
                          method: String = "GET", etag: String? = nil) throws -> URLRequest {

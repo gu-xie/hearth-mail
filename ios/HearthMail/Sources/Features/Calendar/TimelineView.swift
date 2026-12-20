@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Single-day proportional hourly timeline for `store.selectedDate`
 /// with consistent per-event tone colors, glowing ember current-time indicator,
@@ -148,9 +149,12 @@ struct TimelineEventBlock: View {
 
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let colors = palette.eventColors(for: event.tone)
+        let meeting = event.resolvedMeetingLink
+        let detailLine = event.displayLocation ?? meeting?.provider.displayName
 
         Button {
             HearthHaptics.tap()
@@ -162,18 +166,33 @@ struct TimelineEventBlock: View {
                     .frame(width: 3.5)
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(blockTitle)
-                        .font(compactPadding ? Font.system(size: 11, weight: .medium) : HearthTypography.eventBlock)
-                        .foregroundStyle(colors.text)
-                        .lineLimit(event.isAllDay ? 1 : (showTimePrefix ? 2 : 3))
-                        .minimumScaleFactor(compactPadding ? 0.88 : 1)
-                        .multilineTextAlignment(.leading)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(blockTitle)
+                            .font(compactPadding ? Font.system(size: 11, weight: .medium) : HearthTypography.eventBlock)
+                            .foregroundStyle(colors.text)
+                            .lineLimit(event.isAllDay ? 1 : (showTimePrefix ? 2 : 3))
+                            .minimumScaleFactor(compactPadding ? 0.88 : 1)
+                            .multilineTextAlignment(.leading)
 
-                    if showTimePrefix, let location = event.location, !location.isEmpty, event.durationMinutes >= 45 {
-                        Text(location)
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(colors.text.opacity(0.82))
-                            .lineLimit(1)
+                        if meeting != nil && !(showTimePrefix && event.durationMinutes >= 45) {
+                            Image(systemName: "video.fill")
+                                .font(.system(size: compactPadding ? 8.5 : 9.5, weight: .semibold))
+                                .foregroundStyle(colors.text.opacity(0.82))
+                        }
+                    }
+
+                    if showTimePrefix, let detailLine, !detailLine.isEmpty, event.durationMinutes >= 45 {
+                        HStack(spacing: 4) {
+                            if let meeting {
+                                Image(systemName: meeting.provider.systemImage)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(colors.text.opacity(0.84))
+                            }
+                            Text(detailLine)
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(colors.text.opacity(0.82))
+                                .lineLimit(1)
+                        }
                     }
                 }
                 .padding(.horizontal, compactPadding ? 4 : 6)
@@ -199,6 +218,28 @@ struct TimelineEventBlock: View {
             .hearthElevation(isSelected ? .resting : .none)
         }
         .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.98))
+        .contextMenu {
+            if let meeting {
+                Button {
+                    HearthHaptics.commit()
+                    openURL(meeting.url)
+                } label: {
+                    Label(meeting.provider.joinButtonTitle, systemImage: meeting.provider.systemImage)
+                }
+                Button {
+                    HearthHaptics.selection()
+                    UIPasteboard.general.url = meeting.url
+                    store.showToast(
+                        "\(meeting.provider.displayName) link copied",
+                        actionLabel: nil,
+                        duration: 2.5,
+                        confirmationIcon: "doc.on.doc"
+                    )
+                } label: {
+                    Label("Copy meeting link", systemImage: "doc.on.doc")
+                }
+            }
+        }
         .accessibilityLabel("\(event.title), \(event.timeDescription(in: store.activeCalendar))")
         .accessibilityIdentifier("calendarBlock_\(event.id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])

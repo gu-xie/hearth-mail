@@ -94,12 +94,20 @@ struct EventInspectorPane: View {
                     .foregroundStyle(palette.ink)
 
                 Text(event.timeDescription(in: store.activeCalendar))
-                .font(HearthTypography.rowPreview)
-                .foregroundStyle(palette.muted)
+                    .font(HearthTypography.rowPreview)
+                    .foregroundStyle(palette.muted)
+            }
+
+            if let meeting = event.resolvedMeetingLink {
+                MeetingJoinBar(
+                    meeting: meeting,
+                    accessibilityID: "inspectorJoinMeetingButton",
+                    copyAccessibilityID: "inspectorCopyMeetingLinkButton"
+                )
             }
 
             VStack(spacing: 0) {
-                if let location = event.location, !location.isEmpty {
+                if let location = event.displayLocation, !location.isEmpty {
                     detailRow(title: "Location", value: location)
                 }
                 if let organizer = event.organizer, !organizer.isEmpty {
@@ -163,41 +171,67 @@ struct EventInspectorPane: View {
 
     private func daySummaryRow(_ event: CalendarEvent) -> some View {
         let colors = palette.eventColors(for: event.tone)
+        let meeting = event.resolvedMeetingLink
 
-        return Button {
-            withAnimation(.easeOut(duration: 0.16)) {
-                store.selectedEventId = event.id
-            }
-        } label: {
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(colors.edge)
-                    .frame(width: 3, height: 34)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(event.title)
-                        .font(HearthTypography.control)
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-
-                    Text(event.timeDescription(in: store.activeCalendar))
-                        .font(HearthTypography.timestamp)
-                        .foregroundStyle(palette.muted)
-                        .lineLimit(1)
+        return HStack(spacing: 8) {
+            Button {
+                HearthHaptics.tap()
+                withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                    store.selectedEventId = event.id
                 }
+            } label: {
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(colors.edge)
+                        .frame(width: 3, height: 34)
 
-                Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(event.title)
+                            .font(HearthTypography.control)
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(1)
 
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.muted)
+                        Text(summaryTimeText(for: event, compact: meeting != nil))
+                            .font(HearthTypography.timestamp)
+                            .foregroundStyle(palette.muted)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 0)
+
+                    if meeting == nil {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.muted)
+                    }
+                }
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .hearthCard(cornerRadius: 14)
+            .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
+            .accessibilityIdentifier("inspectorSummaryEvent_\(event.id)")
+
+            if let meeting {
+                MeetingJoinPill(
+                    meeting: meeting,
+                    compact: true,
+                    accessibilityID: "inspectorSummaryJoin_\(event.id)"
+                )
+                .fixedSize()
+            }
         }
-        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
-        .accessibilityIdentifier("inspectorSummaryEvent_\(event.id)")
+        .padding(.horizontal, 12)
+        .hearthCard(cornerRadius: 14)
+    }
+
+    private func summaryTimeText(for event: CalendarEvent, compact: Bool) -> String {
+        let cal = store.activeCalendar
+        guard compact, !event.isAllDay, cal.isDate(event.startDate, inSameDayAs: event.lastDisplayedDay) else {
+            return event.timeDescription(in: cal)
+        }
+        let startTime = CalendarDateFormatters.formatTimeShort(event.startDate, calendar: cal)
+        let endTime = CalendarDateFormatters.formatTimeShort(event.endDate, calendar: cal)
+        return "\(startTime) – \(endTime)"
     }
 
     // MARK: - Shared Inspector Controls
