@@ -259,8 +259,14 @@ fn inspect_zip_recursive(
         budget.entries_seen += 1;
 
         // Inspect central directory entry name first — works even for encrypted zip entries!
+        // Fall back to lossy UTF-8 decoding of raw bytes if a crafted entry fails strict
+        // filename decoding so blocked extensions cannot bypass inspection.
         let entry_name = match archive.name_for_index(idx) {
-            Some(name) => name.to_string(),
+            Some(Ok(name)) => name.into_owned(),
+            Some(Err(_)) => match archive.file_names_raw().nth(idx) {
+                Some(raw) => String::from_utf8_lossy(raw).into_owned(),
+                None => continue,
+            },
             None => continue,
         };
 
@@ -724,6 +730,28 @@ mod tests {
 
         assert!(matches!(
             validate_attachment_bytes("protected.zip", Some("application/zip"), &raw),
+            Err(AttachmentValidationError::BlockedType { .. })
+        ));
+    }
+
+    #[test]
+    fn inspects_non_utf8_zip_central_directory_entry_names() {
+        // Build a zip with a .exe entry and corrupt a prefix byte to non-UTF-8 (0xFF)
+        // in both local header and central directory so entry name decoding takes the
+        // non-UTF-8 path while `.exe` extension blocking must still trigger.
+        let mut raw = make_zip(&[("a/payload.exe", b"not-even-real-pe")]);
+        // Local file header filename starts at offset 30
+        raw[30] = 0xFF;
+        // Central Directory header signature PK\x01\x02
+        let cd_pos = raw
+            .windows(4)
+            .position(|w| w == b"PK\x01\x02")
+            .expect("central directory");
+        // Central Directory filename starts at cd_pos + 46
+        raw[cd_pos + 46] = 0xFF;
+
+        assert!(matches!(
+            validate_attachment_bytes("crafted.zip", Some("application/zip"), &raw),
             Err(AttachmentValidationError::BlockedType { .. })
         ));
     }
