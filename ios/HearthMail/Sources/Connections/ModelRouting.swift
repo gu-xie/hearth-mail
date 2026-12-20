@@ -1,6 +1,70 @@
 import Foundation
 
 extension HearthAppStore {
+    private func logModelOutcome(
+        recorder: ModelDispatchRecorder,
+        service: String,
+        detail: String,
+        outcome: String,
+        sessionAccountID: String?,
+        sessionSyncGeneration: UUID?,
+        logged: inout Bool
+    ) {
+        guard !logged, recorder.wasDispatched else { return }
+        logged = true
+        if let sessionAccountID, let sessionSyncGeneration {
+            guard connection?.account.id == sessionAccountID,
+                  syncGeneration == sessionSyncGeneration else { return }
+        }
+        noteRequest(service, "\(detail) · \(outcome)")
+    }
+
+    private func outcome(for error: Error, recorder: ModelDispatchRecorder) -> String {
+        if error is CancellationError {
+            return recorder.didReceiveResponse ? "Sent · Cancelled" : "Cancelled (may have sent)"
+        }
+        if recorder.didReceiveResponse {
+            return "Sent · Invalid reply"
+        }
+        return "Failed"
+    }
+
+    private func isBlockedSensitive(_ thread: MailThread) -> Bool {
+        if thread.blocksExternalModel { return true }
+        let targetID = thread.gmail?.inboxIDs.last
+        let lastBody = thread.messages.last(where: { $0.id == targetID })?.body ?? thread.preview
+        let excerpt = String(lastBody.prefix(1200))
+        let detector = (classifier as? ClassifierEngine) ?? ClassifierEngine()
+        return detector.isSensitiveContent(subject: thread.subject, body: excerpt)
+    }
+
+    private func recordSeenMessages(in source: [MailThread]) {
+        guard let current = connection else { return }
+        var ids = Set<String>()
+        for thread in source {
+            ids.formUnion(thread.messages.map(\.id))
+            if let meta = thread.gmail {
+                ids.formUnion(meta.inboxIDs)
+                ids.formUnion(meta.starredIDs)
+                ids.formUnion(meta.unreadIDs)
+                ids.formUnion(meta.restorableIDs)
+                ids.formUnion(meta.allMessageIDs)
+            }
+        }
+        for record in history {
+            if let inboxIDs = record.gmailInboxIDs {
+                ids.formUnion(inboxIDs)
+            }
+        }
+        for op in current.pending {
+            ids.formUnion(op.ids)
+        }
+        for item in current.quarantined {
+            ids.formUnion(item.change.ids)
+        }
+        connection?.seenMessageIDs.formUnion(ids)
+    }
+
     func profile(_ role: ModelRole) -> ModelProfile {
         connection?.profiles[role] ?? role.defaultProfile
     }
@@ -32,6 +96,9 @@ extension HearthAppStore {
             stopDecisions()
             connection?.modelProblem = nil
             settings.automaticSorting = next.provider != .off
+            // Snapshot every currently cached message ID (including IDs trimmed
+            // beyond the 40-message display window) before resetting.
+            recordSeenMessages(in: threads)
             for idx in threads.indices where !threads[idx].isArchived {
                 threads[idx] = updatedThread(threads[idx], previous: threads[idx], reset: true)
             }
@@ -42,9 +109,28 @@ extension HearthAppStore {
     }
 
     func testModel(_ role: ModelRole, profile: ModelProfile, key: String) async throws -> String {
+        guard connection?.disconnectPending != true else {
+            throw ConnectionError.storage
+        }
         _ = try profile.endpoint(for: role, key: key)
-        noteRequest("Model test", "\(profile.host) · Fictional text only")
-        return try await services.models.test(profile, role: role, key: key)
+        let baseDetail = "\(profile.host) · Fictional text only"
+        let recorder = ModelDispatchRecorder()
+        let sessionAccountID = connection?.account.id
+        let sessionSyncGeneration: UUID? = connection != nil ? syncGeneration : nil
+        var logged = false
+        do {
+            let result = try await services.models.test(profile, role: role, key: key, recorder: recorder)
+            logModelOutcome(recorder: recorder, service: "Model test", detail: baseDetail, outcome: "Sent",
+                            sessionAccountID: sessionAccountID, sessionSyncGeneration: sessionSyncGeneration,
+                            logged: &logged)
+            return result
+        } catch {
+            logModelOutcome(recorder: recorder, service: "Model test", detail: baseDetail,
+                            outcome: outcome(for: error, recorder: recorder),
+                            sessionAccountID: sessionAccountID, sessionSyncGeneration: sessionSyncGeneration,
+                            logged: &logged)
+            throw error
+        }
     }
 
     func updatedThread(_ incoming: MailThread, previous: MailThread?, reset: Bool = false) -> MailThread {
@@ -57,7 +143,9 @@ extension HearthAppStore {
         let result = classifier.classify(senderName: mail.senderName, senderEmail: mail.senderEmail,
                                          subject: mail.subject, body: excerpt)
         let context = "\(mail.subject) \(mail.preview)".lowercased()
+        let sensitiveDetector = (classifier as? ClassifierEngine) ?? ClassifierEngine()
         mail.isSuspicious = result.category == .security
+        mail.isSensitiveContent = sensitiveDetector.isSensitiveContent(subject: mail.subject, body: excerpt)
         mail.hasDeadline = ["deadline", "due by", "due today", "expires today"].contains { context.contains($0) }
         mail.needsReply = mail.hasDeadline || context.contains("?") || context.contains("please confirm")
         let enabled = settings.automaticSorting && config.provider != .off
@@ -84,35 +172,85 @@ extension HearthAppStore {
             } else {
                 mail.gmail?.classifiedBy = nil
             }
+            if !reset && sameContent && previous.gmail?.failedModelRevision == config.revision {
+                mail.gmail?.failedModelRevision = config.revision
+            } else {
+                mail.gmail?.failedModelRevision = nil
+            }
         }
         if reset {
             mail.gmail?.permittedModel = nil
+            mail.gmail?.permittedMessageIDs = []
             mail.gmail?.classifiedBy = nil
-        } else if sameContent {
-            mail.gmail?.permittedModel = previous?.gmail?.permittedModel
-        } else if enabled && config.provider.network && config.consent {
-            mail.gmail?.permittedModel = config.revision
+            mail.gmail?.failedModelRevision = nil
+        } else {
+            if previous?.gmail?.permittedModel == config.revision {
+                mail.gmail?.permittedModel = config.revision
+                mail.gmail?.permittedMessageIDs = previous?.gmail?.permittedMessageIDs ?? []
+            } else {
+                mail.gmail?.permittedModel = nil
+                mail.gmail?.permittedMessageIDs = []
+            }
+            if enabled && config.provider.network && config.consent && !mail.blocksExternalModel,
+               let targetID = meta.inboxIDs.last {
+                let alreadyPermitted = mail.gmail?.permittedModel == config.revision &&
+                    mail.gmail?.permittedMessageIDs.contains(targetID) == true
+                if !alreadyPermitted {
+                    let alreadySeen = connection?.seenMessageIDs.contains(targetID) == true
+                    let inPrevious = previous?.messages.contains(where: { $0.id == targetID }) == true ||
+                        previous?.gmail?.inboxIDs.contains(targetID) == true ||
+                        previous?.gmail?.starredIDs.contains(targetID) == true ||
+                        previous?.gmail?.unreadIDs.contains(targetID) == true ||
+                        previous?.gmail?.restorableIDs.contains(targetID) == true ||
+                        previous?.gmail?.allMessageIDs.contains(targetID) == true
+                    if !alreadySeen && !inPrevious {
+                        mail.gmail?.permittedModel = config.revision
+                        mail.gmail?.permittedMessageIDs.insert(targetID)
+                        mail.gmail?.failedModelRevision = nil
+                    }
+                }
+            }
         }
         if mail.category == .security { mail.isSuspicious = true }
         return mail
     }
 
     /// Enabling a provider from Settings only covers new mail. The user
-    /// can separately opt in to classify already downloaded conversations.
-    var unclassifiedForCurrentModel: [String] {
+    /// can separately opt in to classify already downloaded conversations,
+    /// bound to the exact latest inbox message ID shown in the confirmation.
+    var unclassifiedTargetsForCurrentModel: [PendingModelConsentTarget] {
         let config = profile(.decision)
         guard config.provider.network && config.consent else { return [] }
-        return inboxThreads.filter {
-            !$0.isSuspicious && $0.gmail?.manuallySorted == false && $0.gmail?.permittedModel != config.revision
-        }.map(\.id)
+        return inboxThreads.compactMap { mail in
+            guard !isBlockedSensitive(mail),
+                  mail.gmail?.manuallySorted == false,
+                  let targetID = mail.gmail?.inboxIDs.last else { return nil }
+            let permitted = mail.gmail?.permittedModel == config.revision &&
+                mail.gmail?.permittedMessageIDs.contains(targetID) == true
+            return permitted ? nil : PendingModelConsentTarget(threadID: mail.id, messageID: targetID)
+        }
     }
 
-    func classifyDownloaded(_ confirmed: Set<String>, profileID: UUID) {
-        guard profile(.decision).revision == profileID else { return }
-        let eligible = Set(unclassifiedForCurrentModel).intersection(confirmed)
+    var unclassifiedForCurrentModel: [String] {
+        unclassifiedTargetsForCurrentModel.map(\.threadID)
+    }
+
+    func classifyDownloaded(_ confirmed: Set<PendingModelConsentTarget>, profileID: UUID) {
+        guard connection?.disconnectPending != true, profile(.decision).revision == profileID else { return }
+        let eligible = Set(unclassifiedTargetsForCurrentModel).intersection(confirmed)
         guard !eligible.isEmpty else { return }
-        for index in threads.indices where eligible.contains(threads[index].id) {
+        for index in threads.indices {
+            guard !isBlockedSensitive(threads[index]),
+                  let targetID = threads[index].gmail?.inboxIDs.last,
+                  eligible.contains(PendingModelConsentTarget(threadID: threads[index].id, messageID: targetID)) else {
+                continue
+            }
+            if threads[index].gmail?.permittedModel != profileID {
+                threads[index].gmail?.permittedMessageIDs = []
+            }
             threads[index].gmail?.permittedModel = profileID
+            threads[index].gmail?.permittedMessageIDs.insert(targetID)
+            threads[index].gmail?.failedModelRevision = nil
         }
         guard persistMailbox() else { return }
         startDecisions()
@@ -124,32 +262,97 @@ extension HearthAppStore {
         decisionWorker = nil
     }
 
-    func startDecisions() {
+    func retryDecisions() {
+        startDecisions(retryFailed: true)
+    }
+
+    func startDecisions(retryFailed: Bool = false) {
         let config = profile(.decision)
-        guard let account = connection?.account, settings.automaticSorting, config.provider.network,
+        if retryFailed {
+            var cleared = false
+            for index in threads.indices where threads[index].gmail?.failedModelRevision == config.revision {
+                threads[index].gmail?.failedModelRevision = nil
+                cleared = true
+            }
+            if cleared {
+                guard persistMailbox() else { return }
+            }
+        }
+        guard let account = connection?.account, connection?.disconnectPending != true,
+              settings.automaticSorting, config.provider.network,
               config.consent, decisionWorker == nil else { return }
         let generation = modelGeneration
+        let sessionAccountID = account.id
+        let sessionSyncGeneration = syncGeneration
         connection?.modelProblem = nil
         decisionWorker = Task { [weak self] in
             guard let self else { return }
             defer { if generation == self.modelGeneration { self.decisionWorker = nil } }
             do {
                 let key = try self.savedKey(.decision, for: config)
-                while self.modelGeneration == generation, self.connection?.account.id == account.id,
-                      self.settings.automaticSorting, self.profile(.decision) == config,
+                while self.modelGeneration == generation,
+                      self.connection?.account.id == sessionAccountID,
+                      self.syncGeneration == sessionSyncGeneration,
+                      self.connection?.disconnectPending != true,
+                      self.settings.automaticSorting,
+                      self.profile(.decision) == config,
                       let mail = self.threads.first(where: {
-                          $0.isInInbox && !$0.isSuspicious && $0.gmail?.manuallySorted == false &&
-                              $0.gmail?.permittedModel == config.revision && $0.gmail?.classifiedBy != config.revision
+                          guard $0.isInInbox, !self.isBlockedSensitive($0),
+                                $0.gmail?.manuallySorted == false,
+                                $0.gmail?.permittedModel == config.revision,
+                                $0.gmail?.classifiedBy != config.revision,
+                                $0.gmail?.failedModelRevision != config.revision,
+                                let targetID = $0.gmail?.inboxIDs.last else { return false }
+                          return $0.gmail?.permittedMessageIDs.contains(targetID) == true
                       }), let messageID = mail.gmail?.inboxIDs.last {
                     try Task.checkCancellation()
                     let body = mail.messages.last(where: { $0.id == messageID })?.body ?? mail.preview
-                    self.noteRequest("Decision model", "\(config.host) · Subject and message excerpt")
-                    let result = try await self.services.models.decide(config, key: key, subject: mail.subject, body: body)
+                    let baseDetail = "\(config.host) · Subject and message excerpt"
+                    let recorder = ModelDispatchRecorder()
+                    var logged = false
+                    let result: ClassificationResult
+                    do {
+                        result = try await self.services.models.decide(config, key: key, subject: mail.subject,
+                                                                       body: body, recorder: recorder)
+                        self.logModelOutcome(recorder: recorder, service: "Decision model",
+                                             detail: baseDetail, outcome: "Sent",
+                                             sessionAccountID: sessionAccountID,
+                                             sessionSyncGeneration: sessionSyncGeneration,
+                                             logged: &logged)
+                    } catch let failure as ConnectionError where failure == .invalidResponse || failure == .tooLong {
+                        self.logModelOutcome(recorder: recorder, service: "Decision model",
+                                             detail: baseDetail, outcome: self.outcome(for: failure, recorder: recorder),
+                                             sessionAccountID: sessionAccountID,
+                                             sessionSyncGeneration: sessionSyncGeneration,
+                                             logged: &logged)
+                        try Task.checkCancellation()
+                        guard generation == self.modelGeneration, self.settings.automaticSorting else { return }
+                        self.connection?.modelProblem = "Using on-device sorting. \(ConnectionError.describe(failure))"
+                        if let i = self.threads.firstIndex(where: {
+                            $0.id == mail.id && $0.isInInbox && !self.isBlockedSensitive($0) &&
+                                $0.gmail?.inboxIDs.last == messageID && $0.gmail?.manuallySorted == false
+                        }) {
+                            self.threads[i].gmail?.failedModelRevision = config.revision
+                            guard self.persistMailbox() else { return }
+                        }
+                        continue
+                    } catch {
+                        self.logModelOutcome(recorder: recorder, service: "Decision model",
+                                             detail: baseDetail, outcome: self.outcome(for: error, recorder: recorder),
+                                             sessionAccountID: sessionAccountID,
+                                             sessionSyncGeneration: sessionSyncGeneration,
+                                             logged: &logged)
+                        throw error
+                    }
                     try Task.checkCancellation()
-                    guard generation == self.modelGeneration, self.settings.automaticSorting else { return }
+                    guard generation == self.modelGeneration,
+                          self.connection?.account.id == sessionAccountID,
+                          self.syncGeneration == sessionSyncGeneration,
+                          self.connection?.disconnectPending != true,
+                          self.settings.automaticSorting else { return }
                     guard let i = self.threads.firstIndex(where: {
-                        $0.id == mail.id && $0.isInInbox && $0.gmail?.inboxIDs.last == messageID
-                            && $0.gmail?.manuallySorted == false
+                        $0.id == mail.id && $0.isInInbox && !self.isBlockedSensitive($0) &&
+                            $0.gmail?.inboxIDs.last == messageID && $0.gmail?.manuallySorted == false
                     }) else { continue }
                     self.threads[i].category = result.category
                     self.threads[i].classificationReason = result.reason
@@ -157,6 +360,7 @@ extension HearthAppStore {
                     self.threads[i].isUncertain = result.isUncertain
                     if result.category == .security { self.threads[i].isSuspicious = true }
                     self.threads[i].gmail?.classifiedBy = config.revision
+                    self.threads[i].gmail?.failedModelRevision = nil
                     guard self.persistMailbox() else { return }
                 }
             } catch is CancellationError { return }
@@ -169,15 +373,47 @@ extension HearthAppStore {
 
     func modelRewrite(_ action: RewriteAction, text: String, selection: NSRange?) async throws -> RewriteProposal {
         let config = profile(.drafting)
-        guard let account = connection?.account, config.provider.network, config.consent else {
+        guard let account = connection?.account, connection?.disconnectPending != true,
+              config.provider.network, config.consent else {
             throw ConnectionError.invalidModel
         }
         let key = try savedKey(.drafting, for: config)
+        _ = try config.endpoint(for: .drafting, key: key)
+        _ = try ModelClient.prepareRewrite(action: action, text: text, selection: selection)
         let scope = (selection?.length ?? 0) > 0 ? "Selected text" : "Draft body"
-        noteRequest("Drafting model", "\(config.host) · \(scope) and instruction")
-        let proposal = try await services.models.rewrite(config, key: key, action: action, text: text, selection: selection)
-        try Task.checkCancellation()
-        guard connection?.account.id == account.id, config == profile(.drafting) else { throw CancellationError() }
-        return proposal
+        let baseDetail = "\(config.host) · \(scope) and instruction"
+        let recorder = ModelDispatchRecorder()
+        let sessionAccountID = account.id
+        let sessionSyncGeneration = syncGeneration
+        var logged = false
+        do {
+            let proposal = try await services.models.rewrite(config, key: key, action: action,
+                                                             text: text, selection: selection, recorder: recorder)
+            try Task.checkCancellation()
+            guard connection?.account.id == sessionAccountID,
+                  syncGeneration == sessionSyncGeneration,
+                  connection?.disconnectPending != true,
+                  config == profile(.drafting) else {
+                logModelOutcome(recorder: recorder, service: "Drafting model", detail: baseDetail,
+                                outcome: "Sent · Cancelled",
+                                sessionAccountID: sessionAccountID,
+                                sessionSyncGeneration: sessionSyncGeneration,
+                                logged: &logged)
+                throw CancellationError()
+            }
+            logModelOutcome(recorder: recorder, service: "Drafting model", detail: baseDetail,
+                            outcome: "Sent",
+                            sessionAccountID: sessionAccountID,
+                            sessionSyncGeneration: sessionSyncGeneration,
+                            logged: &logged)
+            return proposal
+        } catch {
+            logModelOutcome(recorder: recorder, service: "Drafting model", detail: baseDetail,
+                            outcome: outcome(for: error, recorder: recorder),
+                            sessionAccountID: sessionAccountID,
+                            sessionSyncGeneration: sessionSyncGeneration,
+                            logged: &logged)
+            throw error
+        }
     }
 }

@@ -17,6 +17,88 @@ struct MailboxSnapshot: Codable {
     var limit = GmailClient.pageSize
     var sent: [DraftMessage]?
     var calendarLink: CalendarLink?
+    var seenMessageIDs: Set<String> = []
+    var quarantined: [QuarantinedGmailChange]?
+    var triage: [String: ThreadTriageRecord]?
+    var nextPageToken: String?
+    var retryAfterDeadline: Date?
+    var disconnectPending: Bool = false
+    var sampleAutomaticSorting: Bool?
+
+    init(
+        account: GoogleAccount,
+        threads: [MailThread] = [],
+        pending: [GmailChange] = [],
+        drafts: [DraftMessage] = [],
+        history: [HistoryRecord] = [],
+        calendar: [CalendarEvent] = [],
+        rules: [SweepRule] = SampleData.defaultSweepRules,
+        requiresSetup: Bool = true,
+        lastSync: Date? = nil,
+        hasMore: Bool = false,
+        limit: Int = GmailClient.pageSize,
+        sent: [DraftMessage]? = nil,
+        calendarLink: CalendarLink? = nil,
+        seenMessageIDs: Set<String> = [],
+        quarantined: [QuarantinedGmailChange]? = nil,
+        triage: [String: ThreadTriageRecord]? = nil,
+        nextPageToken: String? = nil,
+        retryAfterDeadline: Date? = nil,
+        disconnectPending: Bool = false,
+        sampleAutomaticSorting: Bool? = nil
+    ) {
+        self.account = account
+        self.threads = threads
+        self.pending = pending
+        self.drafts = drafts
+        self.history = history
+        self.calendar = calendar
+        self.rules = rules
+        self.requiresSetup = requiresSetup
+        self.lastSync = lastSync
+        self.hasMore = hasMore
+        self.limit = limit
+        self.sent = sent
+        self.calendarLink = calendarLink
+        self.seenMessageIDs = seenMessageIDs
+        self.quarantined = quarantined
+        self.triage = triage
+        self.nextPageToken = nextPageToken
+        self.retryAfterDeadline = retryAfterDeadline
+        self.disconnectPending = disconnectPending
+        self.sampleAutomaticSorting = sampleAutomaticSorting
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case account, threads, pending, drafts, history, calendar, rules
+        case requiresSetup, lastSync, hasMore, limit, sent, calendarLink
+        case seenMessageIDs, quarantined, triage, nextPageToken, retryAfterDeadline
+        case disconnectPending, sampleAutomaticSorting
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        account = try c.decode(GoogleAccount.self, forKey: .account)
+        threads = try c.decodeIfPresent([MailThread].self, forKey: .threads) ?? []
+        pending = try c.decodeIfPresent([GmailChange].self, forKey: .pending) ?? []
+        drafts = try c.decodeIfPresent([DraftMessage].self, forKey: .drafts) ?? []
+        history = try c.decodeIfPresent([HistoryRecord].self, forKey: .history) ?? []
+        calendar = try c.decodeIfPresent([CalendarEvent].self, forKey: .calendar) ?? []
+        rules = try c.decodeIfPresent([SweepRule].self, forKey: .rules) ?? SampleData.defaultSweepRules
+        requiresSetup = try c.decodeIfPresent(Bool.self, forKey: .requiresSetup) ?? true
+        lastSync = try c.decodeIfPresent(Date.self, forKey: .lastSync)
+        hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
+        limit = try c.decodeIfPresent(Int.self, forKey: .limit) ?? GmailClient.pageSize
+        sent = try c.decodeIfPresent([DraftMessage].self, forKey: .sent)
+        calendarLink = try c.decodeIfPresent(CalendarLink.self, forKey: .calendarLink)
+        seenMessageIDs = try c.decodeIfPresent(Set<String>.self, forKey: .seenMessageIDs) ?? []
+        quarantined = try c.decodeIfPresent([QuarantinedGmailChange].self, forKey: .quarantined)
+        triage = try c.decodeIfPresent([String: ThreadTriageRecord].self, forKey: .triage)
+        nextPageToken = try c.decodeIfPresent(String.self, forKey: .nextPageToken)
+        retryAfterDeadline = try c.decodeIfPresent(Date.self, forKey: .retryAfterDeadline)
+        disconnectPending = try c.decodeIfPresent(Bool.self, forKey: .disconnectPending) ?? false
+        sampleAutomaticSorting = try c.decodeIfPresent(Bool.self, forKey: .sampleAutomaticSorting)
+    }
 }
 
 protocol MailboxStorage {

@@ -6,6 +6,7 @@ struct GmailDelivery: Equatable {
     static let undoSeconds = 5
     var seconds = undoSeconds
     var submitted = false
+    var paused = false
 }
 
 enum GmailSendResult: Equatable, Sendable {
@@ -19,11 +20,40 @@ extension HearthAppStore {
         drafts.contains { $0.id == id && $0.unconfirmedSend != nil }
     }
 
+    func pauseQueuedSend() {
+        guard var current = delivery, !current.submitted, !current.paused else { return }
+        current.paused = true
+        delivery = current
+    }
+
+    func resumeQueuedSend() {
+        guard var current = delivery, !current.submitted, current.paused else { return }
+        current.paused = false
+        delivery = current
+        let waiters = sendResumeWaiters
+        sendResumeWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    func cancelQueuedSend() {
+        cancelGmailSend()
+    }
+
+    private func waitWhileSendPaused(attempt: UUID) async throws {
+        while delivery?.id == attempt, delivery?.paused == true, delivery?.submitted == false {
+            try Task.checkCancellation()
+            await withCheckedContinuation { continuation in
+                sendResumeWaiters.append(continuation)
+            }
+        }
+        try Task.checkCancellation()
+    }
+
     /// The delay is foreground-only and intentionally not persisted. Cancellation
     /// is possible until the single POST, including during token refresh.
     func beginGmailSend(_ intent: UserInitiatedSend, retryConfirmed: Bool = false) -> Task<GmailSendResult, Never>? {
         let draft = intent.draft
-        guard let session = connection, !session.requiresSetup, !signingIn, delivery == nil,
+        guard let session = connection, !session.requiresSetup, !session.disconnectPending, !signingIn, delivery == nil,
               session.account.id == draft.googleOwnerID, intent.userConfirmedSend, validationError(for: draft) == nil,
               !needsSendConfirmation(draft.id) || retryConfirmed, saveDraft(draft) else { return nil }
 
@@ -66,28 +96,45 @@ extension HearthAppStore {
 
     private func deliver(_ intent: UserInitiatedSend, account: GoogleAccount, attempt: UUID) async -> GmailSendResult {
         let draft = intent.draft
+        var priorUncertain: UUID?
         do {
             for remaining in (0..<GmailDelivery.undoSeconds).reversed() {
+                try await waitWhileSendPaused(attempt: attempt)
                 try await services.sendTick()
                 try Task.checkCancellation()
                 guard delivery?.id == attempt else { return .cancelled }
+                if delivery?.paused == true {
+                    try await waitWhileSendPaused(attempt: attempt)
+                }
+                guard delivery?.id == attempt else { return .cancelled }
                 delivery?.seconds = remaining
             }
+            try await waitWhileSendPaused(attempt: attempt)
             let token = try await services.auth.accessToken(for: account)
             try Task.checkCancellation()
+            try await waitWhileSendPaused(attempt: attempt)
             guard delivery?.id == attempt, connection?.account.id == account.id,
-                  let index = drafts.firstIndex(where: { $0.id == draft.id }) else { return .cancelled }
+                  connection?.disconnectPending != true,
+                  let index = drafts.firstIndex(where: { $0.id == draft.id }) else {
+                return connection?.disconnectPending == true ? .failed(.storage) : .cancelled
+            }
             let message = try GmailOutbound(intent, account: account, attempt: attempt)
+            priorUncertain = drafts[index].unconfirmedSend
             // Crash safety. A lost response must never turn a manual send into
             // an automatic retry or silently invite a duplicate on relaunch.
             drafts[index].unconfirmedSend = attempt
             guard persistMailbox() else { return .failed(.storage) }
+            guard connection?.disconnectPending != true else { return .failed(.storage) }
             delivery?.submitted = true
             noteRequest("Gmail", "Send one message at your request")
             let receipt = try await services.gmail.send(message, token: token)
             guard delivery?.id == attempt, connection?.account.id == account.id else { return .uncertain }
-            recordSent(draft, receipt: receipt, parent: message.threadId, account: account)
+            recordSent(draft, receipt: receipt, parent: message.threadId, sentMessageID: message.messageID, account: account)
             return .sent
+        } catch is CancellationError {
+            guard delivery?.id == attempt else { return .cancelled }
+            if delivery?.submitted == true { return .uncertain }
+            return .cancelled
         } catch {
             guard delivery?.id == attempt else { return .cancelled }
             let failure = error as? ConnectionError ?? .unavailable
@@ -96,7 +143,9 @@ extension HearthAppStore {
                 // Only explicit rejections prove that Google did not accept the message.
                 guard [.expired, .forbidden, .limited, .rejectedMessage, .missing].contains(failure),
                       let index = drafts.firstIndex(where: { $0.unconfirmedSend == attempt }) else { return .uncertain }
-                drafts[index].unconfirmedSend = nil
+                // If an earlier attempt left an unresolved uncertainty marker, preserve it
+                // even when this explicit retry was definitively rejected.
+                drafts[index].unconfirmedSend = priorUncertain
                 guard persistMailbox() else { return .uncertain }
             }
             return .failed(failure)
@@ -118,12 +167,15 @@ extension HearthAppStore {
 
     func cancelGmailSend() {
         guard delivery?.submitted == false else { return }
+        let waiters = sendResumeWaiters
+        sendResumeWaiters.removeAll()
         sendWorker?.cancel()
         sendWorker = nil
         delivery = nil
+        for waiter in waiters { waiter.resume() }
     }
 
-    private func recordSent(_ draft: DraftMessage, receipt: GmailClient.Receipt, parent: String?, account: GoogleAccount) {
+    private func recordSent(_ draft: DraftMessage, receipt: GmailClient.Receipt, parent: String?, sentMessageID: String, account: GoogleAccount) {
         drafts.removeAll { $0.id == draft.id }
         var sent = draft
         sent.unconfirmedSend = nil
@@ -131,9 +183,23 @@ extension HearthAppStore {
         sentDrafts = [sent] + sentDrafts.prefix(99)
         if let parent, parent == receipt.threadId, let index = threads.firstIndex(where: { $0.id == parent }) {
             if !threads[index].messages.contains(where: { $0.id == receipt.id }) {
-                threads[index].messages.append(ThreadMessage(id: receipt.id, senderName: "You", senderEmail: account.email,
-                    recipientSummary: "To \(sent.to)", timestampLabel: sent.updatedAt.formatted(date: .omitted, time: .shortened),
-                    body: sent.plainBody, isFromMe: true))
+                let references: String? = {
+                    guard let reply = sent.gmailReply, let parentID = reply.parent else { return nil }
+                    return (reply.references + [parentID]).joined(separator: " ")
+                }()
+                threads[index].messages.append(ThreadMessage(
+                    id: receipt.id,
+                    senderName: "You",
+                    senderEmail: account.email,
+                    recipientSummary: "To \(sent.to)",
+                    toRecipients: GmailOutbound.extractEmails(sent.to),
+                    ccRecipients: GmailOutbound.extractEmails(sent.cc),
+                    messageIDHeader: sentMessageID,
+                    referencesHeader: references,
+                    timestampLabel: sent.updatedAt.formatted(date: .omitted, time: .shortened),
+                    body: sent.plainBody,
+                    isFromMe: true
+                ))
             }
             if threads[index].gmail?.reply?.parent == sent.gmailReply?.parent {
                 threads[index].needsReply = false

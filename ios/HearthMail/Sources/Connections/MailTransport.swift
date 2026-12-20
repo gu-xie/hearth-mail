@@ -45,11 +45,61 @@ enum ConnectionError: Error, LocalizedError, Equatable {
 
 protocol HTTPTransport: Sendable {
     func data(for request: URLRequest) async throws -> Data
+    func retryAfterSeconds(forHost host: String) -> TimeInterval?
+}
+
+extension HTTPTransport {
+    func retryAfterSeconds(forHost host: String) -> TimeInterval? { nil }
+}
+
+private final class RetryAfterStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var hints: [String: TimeInterval] = [:]
+
+    func take(forHost host: String) -> TimeInterval? {
+        lock.lock()
+        defer { lock.unlock() }
+        return hints.removeValue(forKey: host.lowercased())
+    }
+
+    func set(_ value: TimeInterval?, forHost host: String) {
+        lock.lock()
+        if let value { hints[host.lowercased()] = value }
+        else { hints.removeValue(forKey: host.lowercased()) }
+        lock.unlock()
+    }
 }
 
 /// Never follow redirects carrying mailbox data, API credentials or email text.
 final class PrivateHTTP: NSObject, HTTPTransport, URLSessionTaskDelegate {
     static let shared = PrivateHTTP()
+    private let retryStore = RetryAfterStore()
+
+    func retryAfterSeconds(forHost host: String) -> TimeInterval? {
+        retryStore.take(forHost: host)
+    }
+
+    private func recordRetryAfter(_ header: String?, forHost host: String?) {
+        guard let host, !host.isEmpty else { return }
+        retryStore.set(Self.parseRetryAfter(header), forHost: host)
+    }
+
+    static func parseRetryAfter(_ raw: String?, now: Date = Date()) -> TimeInterval? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        if let delta = TimeInterval(trimmed), delta.isFinite, delta >= 0 {
+            return min(300, max(1, delta))
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: trimmed) {
+                return min(300, max(1, date.timeIntervalSince(now)))
+            }
+        }
+        return nil
+    }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
@@ -70,6 +120,27 @@ final class PrivateHTTP: NSObject, HTTPTransport, URLSessionTaskDelegate {
         return URLSession(configuration: config)
     }()
 
+    static func parseGmailForbiddenReason(from data: Data) -> String? {
+        struct ErrorItem: Decodable { let reason: String? }
+        struct ErrorBody: Decodable { let status: String?; let errors: [ErrorItem]? }
+        struct Envelope: Decodable { let error: ErrorBody? }
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+              let body = envelope.error else { return nil }
+        if let reason = body.errors?.compactMap(\.reason).first(where: { !$0.isEmpty }) {
+            return reason
+        }
+        return body.status
+    }
+
+    static func isGmailRateLimitReason(_ reason: String?) -> Bool {
+        guard let lower = reason?.lowercased() else { return false }
+        return lower == "ratelimitexceeded"
+            || lower == "userratelimitexceeded"
+            || lower == "dailylimitexceeded"
+            || lower == "resource_exhausted"
+            || lower == "quotaexceeded"
+    }
+
     func data(for request: URLRequest) async throws -> Data {
         do {
             try Task.checkCancellation()
@@ -85,21 +156,36 @@ final class PrivateHTTP: NSObject, HTTPTransport, URLSessionTaskDelegate {
                 return data
             case 401: throw google ? ConnectionError.expired : .rejectedKey
             case 403 where calendar: throw ConnectionError.calendarForbidden
-            case 403: throw gmail ? ConnectionError.forbidden : .rejectedKey
+            case 403:
+                if gmail && Self.isGmailRateLimitReason(Self.parseGmailForbiddenReason(from: data)) {
+                    if let host = request.url?.host {
+                        recordRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), forHost: host)
+                    }
+                    throw ConnectionError.limited
+                }
+                throw gmail ? ConnectionError.forbidden : .rejectedKey
             case 404, 410: throw google ? ConnectionError.missing : .invalidEndpoint
             case 409 where calendar: throw ConnectionError.duplicateEvent
             case 412 where calendar: throw ConnectionError.calendarConflict
-            case 429: throw ConnectionError.limited
+            case 429:
+                if let host = request.url?.host {
+                    recordRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), forHost: host)
+                }
+                throw ConnectionError.limited
             case 400, 422:
                 if calendar { throw ConnectionError.calendarRejected }
-                if gmail && request.url?.path.hasSuffix("/messages/send") == true { throw ConnectionError.rejectedMessage }
+                if gmail && (request.url?.path.hasSuffix("/messages/send") == true ||
+                             request.url?.path.hasSuffix("/messages/batchModify") == true) {
+                    throw ConnectionError.rejectedMessage
+                }
                 throw gmail ? ConnectionError.invalidResponse : .invalidModel
             default: throw ConnectionError.unavailable
             }
         } catch let error as URLError {
             switch error.code {
             case .cancelled: throw CancellationError()
-            case .notConnectedToInternet, .networkConnectionLost: throw ConnectionError.offline
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+                throw ConnectionError.offline
             default: throw ConnectionError.unavailable
             }
         }

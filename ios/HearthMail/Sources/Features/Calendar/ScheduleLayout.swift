@@ -16,7 +16,7 @@ struct ScheduleLayout {
     let allDay: [CalendarEvent]
     let blocks: [Block]
 
-    init(day: Date, events: [CalendarEvent], calendar: Calendar = SampleData.referenceCalendar) {
+    init(day: Date, events: [CalendarEvent], calendar: Calendar = .autoupdatingCurrent) {
         let start = calendar.startOfDay(for: day)
         let end = calendar.date(byAdding: .day, value: 1, to: start)!
         let visible = events.filter { $0.startDate < end && $0.endDate > start }
@@ -80,35 +80,25 @@ struct ScheduleColumn: View {
             ForEach(layout.blocks) { block in
                 let laneWidth = width / CGFloat(block.lanes)
                 let y = topPadding + CGFloat(block.start - startHour * 60) / 60 * hourHeight
-                if laneWidth < 68 && block.lanes > 1 {
+                // Keep proportional start/duration layout even in narrow overlapping lanes.
+                // Collapse into a cluster menu only when individual lanes become too narrow (< 36pt).
+                if laneWidth < 36 && block.lanes > 1 {
                     if block.lane == 0 && layout.blocks[block.cluster].id == block.id {
                         let group = layout.blocks.filter { $0.cluster == block.cluster }
                         let last = group.map(\.end).max() ?? block.end
                         let available = height(block.start, last)
-                        Group {
-                            if available >= CGFloat(group.count) * 35 {
-                                VStack(spacing: 2) {
-                                    ForEach(group) { member in
-                                        TimelineEventBlock(event: member.event, showTimePrefix: false,
-                                            isSelected: inline && store.selectedEventId == member.id, compactPadding: true) {
-                                            store.inspect(member.event, inline: inline)
-                                        }
-                                    }
-                                }
-                            } else {
-                                ScheduleMenu(events: group.map(\.event), inline: inline)
-                            }
-                        }
+                        ScheduleMenu(events: group.map(\.event), inline: inline)
                             .frame(width: max(0, width - 4), height: available)
                             .offset(x: 2, y: y)
                     }
                 } else {
+                    let horizontalGap: CGFloat = laneWidth < 68 ? 2 : 4
                     TimelineEventBlock(event: block.event, showTimePrefix: singleDay && laneWidth > 124,
                         isSelected: inline && store.selectedEventId == block.id, compactPadding: laneWidth < 105) {
                         store.inspect(block.event, inline: inline)
                     }
-                    .frame(width: max(0, laneWidth - 4), height: height(block.start, block.end))
-                    .offset(x: 2 + CGFloat(block.lane) * laneWidth, y: y)
+                    .frame(width: max(0, laneWidth - horizontalGap), height: height(block.start, block.end))
+                    .offset(x: (horizontalGap / 2) + CGFloat(block.lane) * laneWidth, y: y)
                 }
             }
         }
@@ -161,7 +151,7 @@ private struct ScheduleMenu: View {
                 let colors = palette.eventColors(for: first.tone)
                 Menu {
                     ForEach(events) { event in
-                        Button(event.isAllDay ? event.title : "\(event.startDate.formatted(date: .omitted, time: .shortened))  \(event.title)") {
+                        Button(event.isAllDay ? event.title : "\(CalendarDateFormatters.formatTimeShort(event.startDate, calendar: store.activeCalendar))  \(event.title)") {
                             store.inspect(event, inline: inline)
                         }
                     }

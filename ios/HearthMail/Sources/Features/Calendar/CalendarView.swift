@@ -54,9 +54,14 @@ public struct CalendarView: View {
     }
 
     private var calendar: Calendar {
-        var cal = SampleData.referenceCalendar
+        var cal = store.activeCalendar
         cal.firstWeekday = 2 // Monday
         return cal
+    }
+
+    private var schedulePaneWidth: CGFloat? {
+        guard usesDuoTwoColumn, metrics.workspaceWidth > 0 else { return nil }
+        return max(0, metrics.workspaceWidth - metrics.calendarInspectorPaneWidth - metrics.paneDividerWidth)
     }
 
     private var weekDates: [Date] {
@@ -115,8 +120,16 @@ public struct CalendarView: View {
                     store.refreshCalendar()
                 } label: {
                     let cached = store.calendarLink?.window.contains(store.selectedDate) == true
-                    Label(cached ? "Showing saved events · Retry sync" : "This week hasn’t synced · Retry",
-                          systemImage: "arrow.clockwise").font(.footnote.weight(.medium))
+                    let failedNames = store.calendarLink?.sources
+                        .filter { store.calendarLink?.failedSourceIDs?.contains($0.id) == true }
+                        .map(\.name) ?? []
+                    let text: String = {
+                        if !failedNames.isEmpty {
+                            return "Couldn’t refresh \(failedNames.joined(separator: ", ")) · Retry"
+                        }
+                        return cached ? "Showing saved events · Retry sync" : "This week hasn’t synced · Retry"
+                    }()
+                    Label(text, systemImage: "arrow.clockwise").font(.footnote.weight(.medium))
                         .foregroundStyle(palette.danger).padding(.bottom, 8)
                 }
                 .accessibilityIdentifier("retryCalendarSync")
@@ -130,7 +143,7 @@ public struct CalendarView: View {
                     TimelineView(isSplitPartner: effectiveIsSplitPartner)
                         .transition(directionalTransition)
                 case .threeDays:
-                    ThreeDayView(isSplitPartner: effectiveIsSplitPartner)
+                    ThreeDayView(isSplitPartner: effectiveIsSplitPartner, availableWidth: schedulePaneWidth)
                         .transition(directionalTransition)
                 }
             }
@@ -158,11 +171,11 @@ public struct CalendarView: View {
 
     private var monthHeader: some View {
         HStack(spacing: 6) {
-            Text(CalendarDateFormatters.monthYear.string(from: store.selectedDate))
-                .font(.system(size: effectiveIsSplitPartner ? 14 : 15, weight: .semibold))
+            Text(CalendarDateFormatters.formatMonthYear(store.selectedDate, calendar: calendar))
+                .font((effectiveIsSplitPartner ? Font.subheadline : Font.callout).weight(.semibold))
                 .foregroundStyle(palette.ink)
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .minimumScaleFactor(0.8)
 
             Spacer(minLength: 0)
 
@@ -182,7 +195,7 @@ public struct CalendarView: View {
                     }
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: effectiveIsSplitPartner ? 14 : 15, weight: .medium))
+                        .font((effectiveIsSplitPartner ? Font.subheadline : Font.body).weight(.medium))
                         .foregroundStyle(palette.ink)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -195,7 +208,7 @@ public struct CalendarView: View {
                     }
                 } label: {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: effectiveIsSplitPartner ? 14 : 15, weight: .medium))
+                        .font((effectiveIsSplitPartner ? Font.subheadline : Font.body).weight(.medium))
                         .foregroundStyle(palette.ink)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -220,16 +233,17 @@ public struct CalendarView: View {
                     }
                 } label: {
                     VStack(spacing: effectiveIsSplitPartner ? 3 : 4) {
-                        Text(CalendarDateFormatters.shortWeekday.string(from: day))
-                            .font(.system(size: effectiveIsSplitPartner ? 10 : 11, weight: .regular))
+                        Text(CalendarDateFormatters.formatShortWeekday(day, calendar: calendar))
+                            .font(effectiveIsSplitPartner ? .caption2 : .caption)
                             .foregroundStyle(isSelected ? palette.paper.opacity(0.9) : palette.muted)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                            .minimumScaleFactor(0.7)
 
                         Text("\(calendar.component(.day, from: day))")
-                            .font(.system(size: effectiveIsSplitPartner ? 14 : 15, weight: isSelected || isToday ? .semibold : .medium))
+                            .font((effectiveIsSplitPartner ? Font.subheadline : Font.callout).weight(isSelected || isToday ? .semibold : .medium))
                             .foregroundStyle(isSelected ? palette.paper : palette.ink)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
 
                         Circle()
                             .fill(
@@ -256,7 +270,7 @@ public struct CalendarView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(CalendarDateFormatters.fullDayHeading.string(from: day))
+                .accessibilityLabel(CalendarDateFormatters.formatFullDayHeading(day, calendar: calendar))
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
@@ -265,8 +279,13 @@ public struct CalendarView: View {
     // MARK: - Compact View Mode Switcher
 
     private func label(for mode: CalendarViewMode) -> String {
-        if mode == .threeDays && usesDuoTwoColumn {
-            return "5 Days"
+        if mode == .threeDays {
+            let count = ThreeDayView.dayCount(
+                for: layoutMode,
+                isSplitPartner: effectiveIsSplitPartner,
+                availableWidth: usesDuoTwoColumn ? schedulePaneWidth : nil
+            )
+            return "\(count) Days"
         }
         return mode.displayName
     }
@@ -285,12 +304,13 @@ public struct CalendarView: View {
                     }
                 } label: {
                     Text(label(for: mode))
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                        .font(.footnote.weight(isSelected ? .semibold : .regular))
                         .foregroundStyle(palette.ink)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.75)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 32)
+                        .frame(minHeight: 32)
+                        .padding(.vertical, 4)
                         .background(
                             isSelected ? palette.selected : Color.clear,
                             in: RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -367,6 +387,39 @@ enum CalendarDateFormatters {
         let normalized = hour % 24
         let h12 = normalized % 12 == 0 ? 12 : normalized % 12
         return "\(h12)\(normalized < 12 ? "AM" : "PM")"
+    }
+
+    private static func format(_ date: Date, pattern: String, calendar: Calendar) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US")
+        f.timeZone = calendar.timeZone
+        f.calendar = calendar
+        f.dateFormat = pattern
+        return f.string(from: date)
+    }
+
+    static func formatMonthYear(_ date: Date, calendar: Calendar) -> String {
+        format(date, pattern: "MMMM yyyy", calendar: calendar)
+    }
+
+    static func formatShortWeekday(_ date: Date, calendar: Calendar) -> String {
+        format(date, pattern: "EEE", calendar: calendar)
+    }
+
+    static func formatShortWeekdayDay(_ date: Date, calendar: Calendar) -> String {
+        format(date, pattern: "EEE d", calendar: calendar)
+    }
+
+    static func formatFullDayHeading(_ date: Date, calendar: Calendar) -> String {
+        format(date, pattern: "EEEE, MMM d", calendar: calendar)
+    }
+
+    static func formatDetailDate(_ date: Date, calendar: Calendar) -> String {
+        format(date, pattern: "EEEE, MMMM d", calendar: calendar)
+    }
+
+    static func formatTimeShort(_ date: Date, calendar: Calendar) -> String {
+        format(date, pattern: "h:mm a", calendar: calendar)
     }
 }
 

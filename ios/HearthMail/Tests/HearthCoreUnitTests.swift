@@ -437,7 +437,7 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertFalse(duoPortrait.isNarrowCover)
         XCTAssertGreaterThanOrEqual(duoPortrait.inboxListPaneWidth, HearthLayoutMetrics.inboxSplitMinListWidth)
         XCTAssertLessThanOrEqual(duoPortrait.inboxListPaneWidth, HearthLayoutMetrics.inboxSplitMaxListWidth)
-        XCTAssertEqual(duoPortrait.splitLeftPaneWidth, 334)
+        XCTAssertEqual(duoPortrait.splitLeftPaneWidth, 321)
         XCTAssertGreaterThanOrEqual(duoPortrait.calendarInspectorPaneWidth, HearthLayoutMetrics.calendarInspectorMinWidth)
         XCTAssertLessThanOrEqual(duoPortrait.calendarInspectorPaneWidth, HearthLayoutMetrics.calendarInspectorMaxWidth)
     }
@@ -675,7 +675,7 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertTrue(duoOpen.hasStatusRail)
         XCTAssertEqual(duoOpen.statusRailWidth, 80)
         XCTAssertEqual(duoOpen.inboxListPaneWidth, 256)
-        XCTAssertEqual(duoOpen.splitLeftPaneWidth, 294)
+        XCTAssertEqual(duoOpen.splitLeftPaneWidth, 282)
     }
 
     func testCoverThumbRailGeometryAndRegressionInvariants() {
@@ -714,7 +714,7 @@ final class HearthCoreUnitTests: XCTestCase {
         )
         XCTAssertFalse(duoOpenLandscape.hasTrailingCoverCutout)
         XCTAssertEqual(duoOpenLandscape.statusRailWidth, 0)
-        XCTAssertEqual(duoOpenLandscape.splitLeftPaneWidth, 475)
+        XCTAssertEqual(duoOpenLandscape.splitLeftPaneWidth, 456)
 
         // iPhone 18 Pro Compact (portrait & landscape): never activates cover rail
         let compactPortrait = HearthLayoutMetrics(
@@ -732,5 +732,110 @@ final class HearthCoreUnitTests: XCTestCase {
         )
         XCTAssertFalse(compactLandscape.hasTrailingCoverCutout)
         XCTAssertEqual(compactLandscape.statusRailWidth, 0)
+    }
+
+    func testClassifierWordBoundariesPreventFalseSecurityAndMisclassifications() {
+        let engine = ClassifierEngine()
+        let falsePositives: [(String, String, String, MailCategory)] = [
+            ("Shop", "Sale alert!", "Weekend deals inside.", .security),
+            ("Jobs", "Job alert: 3 roles", "Check new listings.", .security),
+            ("Supply", "Wholesale catalog", "Updated spring pricing.", .promotions),
+            ("Store", "Issue with your order", "We are looking into your return.", .newsletters),
+            ("Airline", "Flight connection details", "Terminal B gate update.", .social),
+            ("Travel", "Your tour guide contact", "Meet outside the station.", .newsletters)
+        ]
+        for (sender, subject, body, unexpected) in falsePositives {
+            let result = engine.classify(senderName: sender, senderEmail: "info@example.com", subject: subject, body: body)
+            XCTAssertNotEqual(result.category, .security, "False security on: \(subject)")
+            XCTAssertNotEqual(result.category, unexpected, "Unexpected \(unexpected) on: \(subject)")
+        }
+
+        let trueSecurity = engine.classify(
+            senderName: "Harbor",
+            senderEmail: "security@harbor.example.com",
+            subject: "Security alert: new sign-in",
+            body: "Use verification code 123456 to reset your password."
+        )
+        XCTAssertEqual(trueSecurity.category, .security)
+        XCTAssertFalse(trueSecurity.isUncertain)
+    }
+
+    func testLocalOverlapOverrideAndToggleReadInSampleMode() throws {
+        let store = HearthAppStore()
+        let start = SampleData.makeDate(year: 2026, month: 12, day: 16, hour: 9, minute: 0)
+        XCTAssertNotNil(store.addEvent(title: "Overlap", startDate: start, durationMinutes: 30))
+        XCTAssertNil(store.addEvent(title: "Overlap", startDate: start, durationMinutes: 30, allowOverlap: true))
+
+        let thread = try XCTUnwrap(store.inboxThreads.first)
+        let initiallyUnread = thread.isUnread
+        store.toggleRead(threadId: thread.id)
+        XCTAssertEqual(store.thread(byId: thread.id)?.isUnread, !initiallyUnread)
+        store.toggleRead(threadId: thread.id)
+        XCTAssertEqual(store.thread(byId: thread.id)?.isUnread, initiallyUnread)
+    }
+
+    func testSensitiveAuthenticationContentGateCorpus() {
+        let engine = ClassifierEngine()
+        let sensitiveCorpus: [(String, String)] = [
+            ("Your sign-in code", "Enter 482910 to finish signing in."),
+            ("Your temporary password", "Use this temporary password once and change it."),
+            ("One-time passcode", "Your OTP expires in 5 minutes."),
+            ("Recovery codes saved", "Store these backup codes safely."),
+            ("Magic link to open your account", "This single-use link expires shortly."),
+            ("Two-factor authentication", "Confirm your identity to continue."),
+            ("Account access", "Use code 000000 to finish signing in."),
+            ("Account notice", "Your code is 000000. Do not share it."),
+            ("Account recovery", "Use this link to recover your account."),
+            ("Your sign\u{2011}in code", "Enter it below."),
+            ("Account update", "000000 is your code to sign in. It expires in 10 minutes."),
+            ("Security check", "Use 000000 to log in. Never share this number."),
+            ("Access link", "Click here to sign in: https://example.com/login/fictional"),
+            ("Login", "Use 000000 to complete your login."),
+            ("Security", "Your login PIN is 000000."),
+            ("Access", "Use this link to finish your login: https://example.com/login/fictional"),
+            ("Continue", "Enter 000000 to sign\nin."),
+            ("Account access", "Enter 000000 to sign\u{2003}in."),
+            ("Account access", "Enter 000000 to sign\u{2028}in."),
+            ("Account access", "Enter 000000 to sign\u{3000}in.")
+        ]
+        for (subject, body) in sensitiveCorpus {
+            XCTAssertTrue(engine.isSensitiveContent(subject: subject, body: body), "Missed sensitive: \(subject)")
+        }
+        let benignControls: [(String, String)] = [
+            ("Sale alert!", "Weekend deals inside."),
+            ("Job alert", "Three open roles this week."),
+            ("Wholesale catalog", "Spring pricing attached."),
+            ("Weekend sale", "Weekend sale — 20% off code SAVE20"),
+            ("Shipping update", "Order #123456 shipped"),
+            ("Weekend book club", "Are we still meeting Saturday afternoon?")
+        ]
+        for (subject, body) in benignControls {
+            XCTAssertFalse(engine.isSensitiveContent(subject: subject, body: body), "False positive on: \(subject)")
+        }
+
+        // Verify sensitive content is protected from Sweep even if category is newsletter.
+        let store = HearthAppStore()
+        var sensitiveNewsletter = MailThread(
+            id: "sensitive-nl",
+            accountId: "personal",
+            senderName: "Digest",
+            senderEmail: "digest@example.com",
+            subject: "Weekly update",
+            preview: "Your sign-in code is 123456",
+            timestampLabel: "8d",
+            ageDays: 8,
+            category: .newsletters,
+            classificationReason: "Recurring publication",
+            aiConfidence: 0.95,
+            isUnread: false,
+            isSensitiveContent: true,
+            messages: []
+        )
+        XCTAssertTrue(sensitiveNewsletter.blocksExternalModel)
+        store.threads.insert(sensitiveNewsletter, at: 0)
+        XCTAssertFalse(store.suggestedSweepThreads.contains { $0.id == "sensitive-nl" })
+        XCTAssertTrue(store.protectedSweepThreads.contains { $0.thread.id == "sensitive-nl" })
+        sensitiveNewsletter.isSensitiveContent = false
+        XCTAssertFalse(sensitiveNewsletter.blocksExternalModel)
     }
 }

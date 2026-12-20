@@ -70,7 +70,7 @@ public struct InboxView: View {
     private var coverInboxHeader: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Inbox")
-                .font(Font.system(size: 28, weight: .regular, design: .serif))
+                .font(Font.system(.title, design: .serif))
                 .foregroundStyle(palette.ink)
                 .tracking(-0.8)
                 .lineLimit(1)
@@ -100,6 +100,28 @@ public struct InboxView: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
+                    Button {
+                        MailboxesView.requestSearchFocus = true
+                        store.isActionMenuOpen = false
+                        store.presentedSheet = .mailboxes
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.ink)
+                            .frame(minWidth: 32, minHeight: 28)
+                            .padding(.horizontal, 4)
+                            .background(palette.chip, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(
+                                    palette.isHighContrast ? palette.ink : (palette.isDark ? palette.line.opacity(0.55) : Color.clear),
+                                    lineWidth: palette.isHighContrast ? 1 : 0.75
+                                )
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Search mail")
+                    .accessibilityIdentifier("inboxSearchButton")
+
                     ForEach(visibleFilters) { filter in
                         let count = store.count(for: filter)
                         let isSelected = store.selectedInboxFilter == filter
@@ -167,6 +189,15 @@ public struct InboxView: View {
                         },
                         onSnooze: {
                             store.presentedSheet = .snooze(threadId: thread.id)
+                        },
+                        onToggleStar: {
+                            store.toggleStar(threadId: thread.id)
+                        },
+                        onToggleRead: {
+                            store.markRead(threadId: thread.id, isRead: thread.isUnread)
+                        },
+                        onRestoreToInbox: {
+                            store.restoreToInbox(threadId: thread.id)
                         }
                     )
                     .transition(
@@ -179,10 +210,10 @@ public struct InboxView: View {
 
                 if let session = store.connection { paging(session) }
 
-                // Bottom scroll padding: slim 24pt when Hearth button is docked in the cover rail,
+                // Bottom scroll padding: slim 24pt when Hearth button is docked in the trailing rail,
                 // generous 112pt when floating over the list.
                 Color.clear
-                    .frame(height: metrics.hasTrailingCoverCutout ? 24 : 112)
+                    .frame(height: metrics.bottomScrollClearance)
             }
         }
         .coordinateSpace(name: "inboxScroll")
@@ -295,7 +326,7 @@ public struct InboxView: View {
                     }
                 }
 
-                Color.clear.frame(height: metrics.hasTrailingCoverCutout ? 24 : 112)
+                Color.clear.frame(height: metrics.bottomScrollClearance)
             }
             .frame(maxWidth: .infinity)
         }

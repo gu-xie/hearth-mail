@@ -210,4 +210,202 @@ final class PreviewSafetyTests: XCTestCase {
         XCTAssertEqual(store.settings.theme, .dark)
         XCTAssertEqual(store.calendarMode, .timeline)
     }
+
+    func testPlainNumericPrefixesStayPlainParagraphsAcrossHTMLRoundTrip() {
+        let baseFont = RichTextCodec.defaultFont()
+        let plainText = "2026. Project milestones\n7. Item\n• Hand-typed bullet"
+        let source = NSAttributedString(string: plainText, attributes: [.font: baseFont])
+
+        let html = RichTextCodec.toHTML(source)
+        XCTAssertEqual(html, "<p>2026. Project milestones</p><p>7. Item</p><p>• Hand-typed bullet</p>")
+        XCTAssertFalse(html.contains("<ol"))
+        XCTAssertFalse(html.contains("<ul"))
+        XCTAssertFalse(html.contains("<li"))
+
+        let restored = RichTextCodec.fromHTML(html, baseFont: baseFont)
+        XCTAssertEqual(restored.string, plainText)
+        let fullRange = NSRange(location: 0, length: restored.length)
+        restored.enumerateAttribute(.hearthListKind, in: fullRange, options: []) { value, _, _ in
+            XCTAssertNil(value, "Plain text prefixes must not gain list formatting")
+        }
+    }
+
+    func testOrderedListPreservesNonOneStartAndDisjointNumbers() {
+        let baseFont = RichTextCodec.defaultFont()
+        let startSevenHTML = "<ol start=\"7\"><li>Seven</li><li>Eight</li></ol>"
+        let restored = RichTextCodec.fromHTML(startSevenHTML, baseFont: baseFont)
+        XCTAssertEqual(restored.string, "7. Seven\n8. Eight")
+        XCTAssertEqual(RichTextCodec.toHTML(restored), startSevenHTML)
+
+        let disjoint = NSMutableAttributedString()
+        disjoint.append(NSAttributedString(string: "7. Seven\n", attributes: [.font: baseFont, .hearthListKind: "ol"]))
+        disjoint.append(NSAttributedString(string: "10. Ten", attributes: [.font: baseFont, .hearthListKind: "ol"]))
+        let disjointHTML = RichTextCodec.toHTML(disjoint)
+        XCTAssertEqual(disjointHTML, "<ol start=\"7\"><li>Seven</li></ol><ol start=\"10\"><li>Ten</li></ol>")
+        XCTAssertEqual(RichTextCodec.fromHTML(disjointHTML, baseFont: baseFont).string, "7. Seven\n10. Ten")
+    }
+
+    func testFromHTMLRejectsUnsafeLinkSchemesAndKeepsSafeLinks() {
+        let html = """
+        <p><a href="javascript:alert(1)">BadJS</a> <a href="data:text/html,hi">BadData</a> \
+        <a href="file:///etc/passwd">BadFile</a> <a href="vbscript:msgbox(1)">BadVB</a> \
+        <a href="https://example.com/a">HTTPSLink</a> <a href="http://example.com/b">HTTPLink</a> \
+        <a href="mailto:maya@example.com">MailLink</a></p>
+        """
+        let restored = RichTextCodec.fromHTML(html)
+        let ns = restored.string as NSString
+
+        for label in ["BadJS", "BadData", "BadFile", "BadVB"] {
+            let loc = ns.range(of: label).location
+            XCTAssertNotEqual(loc, NSNotFound)
+            XCTAssertNil(restored.attribute(.link, at: loc, effectiveRange: nil), "\(label) must not link")
+        }
+
+        let expected: [(String, String)] = [
+            ("HTTPSLink", "https://example.com/a"),
+            ("HTTPLink", "http://example.com/b"),
+            ("MailLink", "mailto:maya@example.com")
+        ]
+        for (label, target) in expected {
+            let range = ns.range(of: label)
+            XCTAssertNotEqual(range.location, NSNotFound)
+            let link = restored.attribute(.link, at: range.location, effectiveRange: nil) as? URL
+            XCTAssertEqual(link?.absoluteString, target)
+            if range.location + range.length < ns.length {
+                XCTAssertNil(restored.attribute(.link, at: range.location + range.length, effectiveRange: nil))
+            }
+        }
+    }
+
+    func testThemeUpdatePreservesUndoStackAndUsesDynamicType() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        let textView = BlockquoteTextView(frame: window.bounds)
+        window.addSubview(textView)
+        window.makeKeyAndVisible()
+        _ = textView.becomeFirstResponder()
+        defer {
+            textView.resignFirstResponder()
+            textView.removeFromSuperview()
+            window.isHidden = true
+        }
+
+        let controller = RichTextEditorController()
+        controller.textView = textView
+        controller.load(plainText: "Initial", html: nil, palette: .light, largeText: false)
+        controller.replaceText(in: nil, with: "Edited")
+
+        let undoManager = try XCTUnwrap(textView.undoManager)
+        XCTAssertTrue(undoManager.canUndo)
+        XCTAssertEqual(textView.text, "Edited")
+
+        controller.updateTheme(palette: .dark, largeText: true)
+        XCTAssertTrue(undoManager.canUndo, "Theme/size switch must not wipe Undo history")
+        XCTAssertEqual(textView.text, "Edited")
+
+        controller.updateTheme(palette: .light, largeText: false)
+        XCTAssertTrue(undoManager.canUndo)
+
+        undoManager.undo()
+        XCTAssertEqual(textView.text, "Initial")
+
+        let scaledFont = RichTextCodec.defaultFont(largeText: false)
+        let largeScaled = RichTextCodec.defaultFont(largeText: true)
+        XCTAssertGreaterThan(largeScaled.pointSize, scaledFont.pointSize)
+        XCTAssertGreaterThan(scaledFont.pointSize, 0)
+    }
+
+    func testToHTMLStripsDisallowedLinkSchemes() {
+        let baseFont = RichTextCodec.defaultFont()
+        let source = NSMutableAttributedString()
+        source.append(NSAttributedString(string: "JS", attributes: [
+            .font: baseFont,
+            .link: "javascript:alert(1)",
+            .underlineStyle: NSUnderlineStyle.single.rawValue
+        ]))
+        source.append(NSAttributedString(string: " ", attributes: [.font: baseFont]))
+        source.append(NSAttributedString(string: "Data", attributes: [
+            .font: baseFont,
+            .link: URL(string: "data:text/html,hi")!
+        ]))
+        source.append(NSAttributedString(string: " ", attributes: [.font: baseFont]))
+        source.append(NSAttributedString(string: "File", attributes: [
+            .font: baseFont,
+            .link: URL(string: "file:///etc/passwd")!
+        ]))
+        source.append(NSAttributedString(string: " ", attributes: [.font: baseFont]))
+        source.append(NSAttributedString(string: "Safe", attributes: [
+            .font: baseFont,
+            .link: URL(string: "https://example.com/ok")!
+        ]))
+
+        let html = RichTextCodec.toHTML(source)
+        XCTAssertFalse(html.contains("javascript:"))
+        XCTAssertFalse(html.contains("data:"))
+        XCTAssertFalse(html.contains("file:"))
+        XCTAssertFalse(html.contains("<u>JS</u>"))
+        XCTAssertTrue(html.contains("<a href=\"https://example.com/ok\">Safe</a>"))
+    }
+
+    func testOrderedListStartClampsOverflowWithoutTrapping() {
+        let baseFont = RichTextCodec.defaultFont()
+        let hugeHTML = "<ol start=\"9223372036854775807\"><li>Max</li><li>Next</li></ol>"
+        let restored = RichTextCodec.fromHTML(hugeHTML, baseFont: baseFont)
+        XCTAssertEqual(restored.string, "\(RichTextCodec.maxOrderedListNumber). Max\n\(RichTextCodec.maxOrderedListNumber). Next")
+
+        let manual = NSAttributedString(
+            string: "9223372036854775807. Huge",
+            attributes: [.font: baseFont, .hearthListKind: "ol"]
+        )
+        let html = RichTextCodec.toHTML(manual)
+        XCTAssertEqual(html, "<ol start=\"\(RichTextCodec.maxOrderedListNumber)\"><li>Huge</li></ol>")
+    }
+
+    func testToggleListPreservesInlineFormattingAttributes() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        let textView = BlockquoteTextView(frame: window.bounds)
+        window.addSubview(textView)
+        window.makeKeyAndVisible()
+        _ = textView.becomeFirstResponder()
+        defer {
+            textView.resignFirstResponder()
+            textView.removeFromSuperview()
+            window.isHidden = true
+        }
+
+        let controller = RichTextEditorController()
+        controller.textView = textView
+        let initialHTML = "<p><b>Bold</b> <i>Italic</i> <a href=\"https://example.com\">Link</a></p>"
+        controller.load(plainText: "", html: initialHTML, palette: .light, largeText: false)
+
+        func assertInlineFormatting(expectedListKind: String?, file: StaticString = #filePath, line: UInt = #line) {
+            let attr = textView.attributedText ?? NSAttributedString()
+            let ns = attr.string as NSString
+            let boldLoc = ns.range(of: "Bold").location
+            let italicLoc = ns.range(of: "Italic").location
+            let linkLoc = ns.range(of: "Link").location
+            XCTAssertNotEqual(boldLoc, NSNotFound, file: file, line: line)
+            XCTAssertNotEqual(italicLoc, NSNotFound, file: file, line: line)
+            XCTAssertNotEqual(linkLoc, NSNotFound, file: file, line: line)
+
+            let boldFont = attr.attribute(.font, at: boldLoc, effectiveRange: nil) as? UIFont
+            XCTAssertTrue(boldFont?.fontDescriptor.symbolicTraits.contains(.traitBold) == true, file: file, line: line)
+            let italicFont = attr.attribute(.font, at: italicLoc, effectiveRange: nil) as? UIFont
+            XCTAssertTrue(italicFont?.fontDescriptor.symbolicTraits.contains(.traitItalic) == true, file: file, line: line)
+            let linkURL = attr.attribute(.link, at: linkLoc, effectiveRange: nil) as? URL
+            XCTAssertEqual(linkURL?.absoluteString, "https://example.com", file: file, line: line)
+            XCTAssertEqual(attr.attribute(.hearthListKind, at: boldLoc, effectiveRange: nil) as? String, expectedListKind, file: file, line: line)
+        }
+
+        controller.execute(.bulletList)
+        XCTAssertTrue(textView.text.hasPrefix("• "))
+        assertInlineFormatting(expectedListKind: "ul")
+
+        controller.execute(.numberedList)
+        XCTAssertTrue(textView.text.hasPrefix("1. "))
+        assertInlineFormatting(expectedListKind: "ol")
+
+        controller.execute(.numberedList)
+        XCTAssertEqual(textView.text, "Bold Italic Link")
+        assertInlineFormatting(expectedListKind: nil)
+    }
 }

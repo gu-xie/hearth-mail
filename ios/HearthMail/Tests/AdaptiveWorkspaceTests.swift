@@ -149,4 +149,102 @@ final class AdaptiveWorkspaceTests: XCTestCase {
             host.removeFromParent()
         }
     }
+
+    func testDuoOpenSplitPaneWidthsAndBottomClearance() {
+        let duoOpen = CGSize(width: 669, height: 951)
+        let metrics = HearthLayoutMetrics(
+            mode: .duo,
+            containerSize: duoOpen,
+            safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
+        )
+        XCTAssertTrue(metrics.hasStatusRail)
+        XCTAssertFalse(metrics.hasTrailingCoverCutout)
+        XCTAssertEqual(metrics.statusRailWidth, 84)
+        XCTAssertEqual(metrics.workspaceWidth, 585)
+        XCTAssertEqual(metrics.bottomScrollClearance, 24)
+        XCTAssertEqual(
+            metrics.splitLeftPaneWidth + metrics.paneDividerWidth + metrics.splitRightPaneWidth,
+            metrics.workspaceWidth
+        )
+        XCTAssertGreaterThanOrEqual(metrics.splitLeftPaneWidth, 256)
+        XCTAssertGreaterThanOrEqual(metrics.splitRightPaneWidth, 280)
+        XCTAssertLessThan(metrics.splitRightPaneWidth, HearthLayoutMetrics.compactReaderPaneThreshold)
+        XCTAssertGreaterThanOrEqual(metrics.inboxReaderPaneWidth, 300)
+
+        let phone = HearthLayoutMetrics(mode: .compact, containerSize: CGSize(width: 393, height: 852))
+        XCTAssertFalse(phone.hasStatusRail)
+        XCTAssertEqual(phone.bottomScrollClearance, 112)
+    }
+
+    func testPaletteContrastRatiosMeetWCAGAA() {
+        func relativeLuminance(_ hex: UInt32) -> Double {
+            func channel(_ shift: UInt32) -> Double {
+                let srgb = Double((hex >> shift) & 0xFF) / 255.0
+                return srgb <= 0.03928 ? srgb / 12.92 : pow((srgb + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+            let l1 = relativeLuminance(a)
+            let l2 = relativeLuminance(b)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        // Light theme borders and ember accent
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.lightLineHex, 0xFFFFFF), 3.0)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.lightLineHex, 0xFAFBFC), 3.0)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.lightEmberHex, 0xFFFFFF), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.lightEmberHex, 0xFAFBFC), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.lightEmberHex, 0xE9ECF0), 4.5)
+
+        // Dark theme borders, chip separation, muted text, and ember accent
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkLineHex, HearthPalette.darkCardHex), 3.0)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkLineHex, HearthPalette.darkPaperHex), 3.0)
+        XCTAssertGreaterThan(contrast(HearthPalette.darkChipHex, HearthPalette.darkCardHex), 1.3)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkMutedHex, HearthPalette.darkSelectedHex), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkMutedHex, HearthPalette.darkChipHex), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkMutedHex, HearthPalette.darkCardHex), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkMutedHex, HearthPalette.darkPaperHex), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkEmberHex, HearthPalette.darkSelectedHex), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkEmberHex, HearthPalette.darkCardHex), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkEmberHex, HearthPalette.darkPaperHex), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkInkHex, HearthPalette.darkChipHex), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(HearthPalette.darkInkHex, HearthPalette.darkSelectedHex), 4.5)
+    }
+
+    func testConstrainedSplitPaneAndOverflowThresholdMath() {
+        XCTAssertEqual(HearthLayoutMetrics.overflowReaderPaneThreshold, 260)
+        XCTAssertEqual(HearthLayoutMetrics.compactReaderPaneThreshold, 360)
+        XCTAssertLessThan(
+            HearthLayoutMetrics.overflowReaderPaneThreshold,
+            HearthLayoutMetrics.compactReaderPaneThreshold
+        )
+
+        // Minimum Duo container (600pt) with an 84pt trailing status rail.
+        let constrained = HearthLayoutMetrics(
+            mode: .duo,
+            containerSize: CGSize(width: 600, height: 800),
+            safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
+        )
+        XCTAssertEqual(constrained.workspaceWidth, 516)
+        XCTAssertEqual(
+            constrained.splitLeftPaneWidth + constrained.paneDividerWidth + constrained.splitRightPaneWidth,
+            constrained.workspaceWidth
+        )
+        XCTAssertEqual(constrained.splitLeftPaneWidth, HearthLayoutMetrics.inboxSplitMinListWidth)
+        XCTAssertEqual(constrained.splitRightPaneWidth, 259)
+        XCTAssertLessThan(constrained.splitRightPaneWidth, HearthLayoutMetrics.overflowReaderPaneThreshold)
+        XCTAssertEqual(constrained.inboxReaderPaneWidth, 259)
+        XCTAssertLessThan(constrained.inboxReaderPaneWidth, HearthLayoutMetrics.overflowReaderPaneThreshold)
+
+        // Minimum Duo container without a trailing rail stays above the overflow threshold.
+        let noRail = HearthLayoutMetrics(
+            mode: .duo,
+            containerSize: CGSize(width: 600, height: 800)
+        )
+        XCTAssertEqual(noRail.workspaceWidth, 600)
+        XCTAssertGreaterThanOrEqual(noRail.splitRightPaneWidth, 280)
+        XCTAssertGreaterThanOrEqual(noRail.splitRightPaneWidth, HearthLayoutMetrics.overflowReaderPaneThreshold)
+        XCTAssertLessThan(noRail.splitRightPaneWidth, HearthLayoutMetrics.compactReaderPaneThreshold)
+    }
 }

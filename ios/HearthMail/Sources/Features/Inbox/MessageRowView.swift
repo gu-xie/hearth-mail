@@ -12,6 +12,9 @@ public struct MessageRowView: View {
     public let onInspectClassification: () -> Void
     public let onArchive: () -> Void
     public let onSnooze: () -> Void
+    public let onToggleStar: (() -> Void)?
+    public let onToggleRead: (() -> Void)?
+    public let onRestoreToInbox: (() -> Void)?
 
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMetrics) private var metrics
@@ -34,7 +37,10 @@ public struct MessageRowView: View {
         onTap: @escaping () -> Void,
         onInspectClassification: @escaping () -> Void,
         onArchive: @escaping () -> Void,
-        onSnooze: @escaping () -> Void
+        onSnooze: @escaping () -> Void,
+        onToggleStar: (() -> Void)? = nil,
+        onToggleRead: (() -> Void)? = nil,
+        onRestoreToInbox: (() -> Void)? = nil
     ) {
         self.thread = thread
         self.swipeDirection = swipeDirection
@@ -43,6 +49,9 @@ public struct MessageRowView: View {
         self.onInspectClassification = onInspectClassification
         self.onArchive = onArchive
         self.onSnooze = onSnooze
+        self.onToggleStar = onToggleStar
+        self.onToggleRead = onToggleRead
+        self.onRestoreToInbox = onRestoreToInbox
     }
 
     private var isArchiveGesture: Bool {
@@ -144,7 +153,32 @@ public struct MessageRowView: View {
         .accessibilityAction { onTap() }
         .accessibilityAction(named: "Archive") { onArchive() }
         .accessibilityAction(named: "Snooze") { onSnooze() }
+        .accessibilityAction(named: thread.isStarred ? "Remove star" : "Star") { onToggleStar?() }
+        .accessibilityAction(named: thread.isUnread ? "Mark read" : "Mark unread") { onToggleRead?() }
         .accessibilityAction(named: "Change category") { onInspectClassification() }
+        .contextMenu {
+            if thread.isInInbox {
+                Button { onArchive() } label: { Label("Archive", systemImage: "archivebox") }
+                Button { onSnooze() } label: { Label("Snooze", systemImage: "clock") }
+            } else if let onRestoreToInbox {
+                Button { onRestoreToInbox() } label: { Label("Move to Inbox", systemImage: "tray.and.arrow.down") }
+            }
+            if let onToggleStar {
+                Button { onToggleStar() } label: {
+                    Label(thread.isStarred ? "Remove star" : "Star", systemImage: thread.isStarred ? "star.slash" : "star")
+                }
+            }
+            if let onToggleRead {
+                Button { onToggleRead() } label: {
+                    Label(thread.isUnread ? "Mark read" : "Mark unread",
+                          systemImage: thread.isUnread ? "envelope.open" : "envelope.badge")
+                }
+            }
+            Divider()
+            Button { onInspectClassification() } label: {
+                Label("Change category", systemImage: "tag")
+            }
+        }
     }
 
     private var voiceOverSummary: String {

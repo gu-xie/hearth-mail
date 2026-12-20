@@ -55,18 +55,31 @@ public struct HearthPalette: Sendable, Equatable {
         return isDark ? .dark : .light
     }
 
+    // Retain raw sRGB hex values for deterministic contrast verification tests.
+    static let lightEmberHex: UInt32 = 0xA64915
+    static let lightLineHex: UInt32 = 0x8A919C
+    static let darkPaperHex: UInt32 = 0x24262A
+    static let darkCardHex: UInt32 = 0x31343A
+    static let darkInkHex: UInt32 = 0xF5F6F8
+    static let darkMutedHex: UInt32 = 0xC8CCD4
+    static let darkLineHex: UInt32 = 0x787E89
+    static let darkChipHex: UInt32 = 0x474C55
+    static let darkTrackHex: UInt32 = 0x1C1E22
+    static let darkSelectedHex: UInt32 = 0x40454E
+    static let darkEmberHex: UInt32 = 0xFFB370
+
     public static let light = HearthPalette(
         paper: Color(hex: 0xFAFBFC),
         card: Color(hex: 0xFFFFFF),
         ink: Color(hex: 0x20232A),
         muted: Color(hex: 0x58606C),
-        line: Color(hex: 0xDFE3E8),
+        line: Color(hex: lightLineHex),
         chip: Color(hex: 0xE9ECF0),
         track: Color(hex: 0xE5E8ED),
         selected: Color(hex: 0xFFFFFF),
         replyBackground: Color(hex: 0xF9EAD3),
         replyText: Color(hex: 0x814606),
-        ember: Color(hex: 0xBD5B23),
+        ember: Color(hex: lightEmberHex),
         fabTop: Color(hex: 0xFFFFFF),
         fabBottom: Color(hex: 0xE9EDF2),
         fabInk: Color(hex: 0x475364),
@@ -81,20 +94,20 @@ public struct HearthPalette: Sendable, Equatable {
     )
 
     public static let dark = HearthPalette(
-        paper: Color(hex: 0x323438),
-        card: Color(hex: 0x474A50),
-        ink: Color(hex: 0xFAFAFA),
-        muted: Color(hex: 0xC5C9CF),
-        line: Color(hex: 0x4B4E54),
-        chip: Color(hex: 0x46494F),
-        track: Color(hex: 0x25272B),
-        selected: Color(hex: 0x565B63),
-        replyBackground: Color(hex: 0x59452C),
+        paper: Color(hex: darkPaperHex),
+        card: Color(hex: darkCardHex),
+        ink: Color(hex: darkInkHex),
+        muted: Color(hex: darkMutedHex),
+        line: Color(hex: darkLineHex),
+        chip: Color(hex: darkChipHex),
+        track: Color(hex: darkTrackHex),
+        selected: Color(hex: darkSelectedHex),
+        replyBackground: Color(hex: 0x4E3B25),
         replyText: Color(hex: 0xFFDB9E),
-        ember: Color(hex: 0xFFAC68),
-        fabTop: Color(hex: 0x5B5F66),
-        fabBottom: Color(hex: 0x414449),
-        fabInk: Color(hex: 0xDCE2EA),
+        ember: Color(hex: darkEmberHex),
+        fabTop: Color(hex: 0x555961),
+        fabBottom: Color(hex: 0x3B3E44),
+        fabInk: Color(hex: 0xE2E7EE),
         sendEmerald: Color(hex: 0x087653),
         archiveGreen: Color(hex: 0x24755E),
         snoozeSlate: Color(hex: 0x58658D),

@@ -13,11 +13,16 @@ struct GmailReply: Codable, Equatable, Sendable {
         var address = replyTo.trimmingCharacters(in: .whitespaces)
         if let open = address.firstIndex(of: "<"), address.hasSuffix(">"), !address[..<open].contains("@") {
             address = String(address[address.index(after: open)..<address.index(before: address.endIndex)])
+                .trimmingCharacters(in: .whitespaces)
         }
         self.address = GmailOutbound.isAddress(address) ? address : nil
-        parent = Self.validID(messageID) ? messageID : nil
-        self.references = Array(references.split(whereSeparator: \.isWhitespace)
-            .map(String.init).filter { Self.validID($0) && $0 != messageID }.suffix(20))
+        // Trim surrounding spaces/tabs (common on folded MIME headers) while still
+        // rejecting embedded CR/LF/control chars inside validID.
+        let trimmedID = messageID.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+        parent = Self.validID(trimmedID) ? trimmedID : nil
+        self.references = Array(references.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" })
+            .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: " \t")) }
+            .filter { Self.validID($0) && $0 != trimmedID }.suffix(20))
     }
 
     var replySubject: String { subject.lowercased().hasPrefix("re:") ? subject : "Re: \(subject)" }
@@ -34,6 +39,11 @@ struct GmailReply: Codable, Equatable, Sendable {
 struct GmailOutbound: Encodable, Sendable {
     let raw: String
     let threadId: String?
+    let messageID: String
+
+    enum CodingKeys: String, CodingKey {
+        case raw, threadId
+    }
 
     static func isAddress(_ value: String) -> Bool {
         guard value.utf8.count <= 254, value.utf8.allSatisfy({ (33...126).contains($0) }) else { return false }
@@ -50,11 +60,79 @@ struct GmailOutbound: Encodable, Sendable {
             }
     }
 
+    static func splitAddressList(_ value: String) -> [String]? {
+        var result: [String] = []
+        var current = ""
+        var inQuotes = false
+        var escaped = false
+        var angleDepth = 0
+        for ch in value {
+            if escaped {
+                current.append(ch)
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inQuotes {
+                current.append(ch)
+                escaped = true
+                continue
+            }
+            if ch == "\"" {
+                inQuotes.toggle()
+                current.append(ch)
+                continue
+            }
+            if !inQuotes {
+                if ch == "<" { angleDepth += 1 }
+                else if ch == ">" {
+                    angleDepth -= 1
+                    if angleDepth < 0 { return nil }
+                } else if ch == "," && angleDepth == 0 {
+                    result.append(current.trimmingCharacters(in: .whitespaces))
+                    current = ""
+                    continue
+                }
+            }
+            current.append(ch)
+        }
+        if inQuotes || escaped || angleDepth != 0 { return nil }
+        result.append(current.trimmingCharacters(in: .whitespaces))
+        return result
+    }
+
+    static func parseMailbox(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        if isAddress(trimmed) { return trimmed }
+        guard let open = trimmed.lastIndex(of: "<"), trimmed.hasSuffix(">") else { return nil }
+        let displayPart = trimmed[..<open].trimmingCharacters(in: .whitespaces)
+        guard !displayPart.contains("<"), !displayPart.contains(">") else { return nil }
+        let addrPart = String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)])
+            .trimmingCharacters(in: .whitespaces)
+        guard isAddress(addrPart) else { return nil }
+        return addrPart
+    }
+
+    /// Parses comma-separated recipients accepting both `addr@example.com` and
+    /// `"Display Name <addr@example.com>"`, returning normalized safe email addresses.
     static func addresses(_ value: String) -> [String]? {
-        guard value.utf8.count <= 64_000, !value.contains(where: \.isNewline) else { return nil }
-        let items = value.split(separator: ",", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-        return !items.isEmpty && items.allSatisfy(isAddress) ? items : nil
+        guard value.utf8.count <= 64_000, !value.contains(where: \.isNewline),
+              value.rangeOfCharacter(from: .controlCharacters) == nil,
+              let items = splitAddressList(value), !items.isEmpty else { return nil }
+        var parsed: [String] = []
+        parsed.reserveCapacity(items.count)
+        for item in items {
+            guard let email = parseMailbox(item) else { return nil }
+            parsed.append(email)
+        }
+        return parsed
+    }
+
+    /// Best-effort extractor for Reply All / incoming headers that may contain
+    /// multiple named or plain addresses.
+    static func extractEmails(_ value: String) -> [String] {
+        guard !value.isEmpty, let items = splitAddressList(value) else { return [] }
+        return items.compactMap { parseMailbox($0) }
     }
 
     static func validate(_ draft: DraftMessage) -> String? {
@@ -89,7 +167,9 @@ struct GmailOutbound: Encodable, Sendable {
         date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
         let id = attempt.uuidString.lowercased()
         let senderDomain = account.email.split(separator: "@").last!
-        var lines = ["From: \(account.email)", "Date: \(date.string(from: now))", "Message-ID: <\(id)@\(senderDomain)>"]
+        let generatedMessageID = "<\(id)@\(senderDomain)>"
+        self.messageID = generatedMessageID
+        var lines = ["From: \(account.email)", "Date: \(date.string(from: now))", "Message-ID: \(generatedMessageID)"]
         for (key, value) in [("To", draft.to), ("Cc", draft.cc), ("Bcc", draft.bcc)] {
             if let addresses = Self.addresses(value) { lines.append("\(key): " + addresses.joined(separator: ",\r\n ")) }
         }

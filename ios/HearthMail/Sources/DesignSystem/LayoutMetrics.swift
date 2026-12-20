@@ -49,7 +49,11 @@ public struct HearthLayoutMetrics: Equatable, Sendable {
     public static let inboxSplitMinListWidth: CGFloat = 256
     public static let inboxSplitMaxListWidth: CGFloat = 390
 
-    public static let dualWorkspaceSplitRatio: CGFloat = 0.50
+    public static let dualWorkspaceSplitRatio: CGFloat = 0.48
+    /// Reader widths below this threshold switch to compact horizontal padding and icon-first pills.
+    public static let compactReaderPaneThreshold: CGFloat = 360
+    /// Ultra-constrained reader widths below this threshold collapse secondary actions into an overflow menu.
+    public static let overflowReaderPaneThreshold: CGFloat = 260
     public static let calendarInspectorMinWidth: CGFloat = 272
     public static let calendarInspectorMaxWidth: CGFloat = 340
     public static let calendarInspectorRatio: CGFloat = 0.36
@@ -130,10 +134,29 @@ public struct HearthLayoutMetrics: Equatable, Sendable {
         return max(Self.inboxSplitMinListWidth, min(proportional, upperCap))
     }
 
-    /// Left Inbox list width in Duo Split workspace (~50% Mail / ~50% Calendar).
+    /// Left Inbox list width in Duo Split workspace (~48% Mail / ~52% Calendar or Reader,
+    /// giving the Split reader enough breathing room alongside a trailing status rail).
     public var splitLeftPaneWidth: CGFloat {
         guard mode == .duo, containerSize.width > 0 else { return containerSize.width }
-        return floor(workspaceWidth * Self.dualWorkspaceSplitRatio)
+        let proportional = floor(workspaceWidth * Self.dualWorkspaceSplitRatio)
+        return max(Self.inboxSplitMinListWidth, min(proportional, workspaceWidth - 280))
+    }
+
+    /// Trailing pane width in Duo Split workspace (Calendar or Conversation reader).
+    public var splitRightPaneWidth: CGFloat {
+        guard mode == .duo, containerSize.width > 0 else { return containerSize.width }
+        return max(0, workspaceWidth - splitLeftPaneWidth - paneDividerWidth)
+    }
+
+    /// Trailing pane width in Duo Inbox split (live Conversation reader).
+    public var inboxReaderPaneWidth: CGFloat {
+        guard mode == .duo, containerSize.width > 0 else { return containerSize.width }
+        return max(0, workspaceWidth - inboxListPaneWidth - paneDividerWidth)
+    }
+
+    /// Bottom scroll clearance for lists/readers: slim when the flame docks in the trailing rail.
+    public var bottomScrollClearance: CGFloat {
+        hasStatusRail ? 24 : 112
     }
 
     /// Trailing inline Event Inspector pane width in Duo Calendar workspace.

@@ -52,8 +52,15 @@ public struct HearthMailApp: App {
                 GIDSignIn.sharedInstance.handle(url)
             }
             .onChange(of: phase) { _, newPhase in
-                if newPhase != .active, let pending = store.delivery {
-                    store.undoGmailSend(attempt: pending.id)
+                switch newPhase {
+                case .inactive:
+                    store.pauseQueuedSend()
+                case .background:
+                    store.cancelQueuedSend()
+                case .active:
+                    store.resumeQueuedSend()
+                @unknown default:
+                    break
                 }
                 guard newPhase == .active, initialized, !isPreviewRoute, !store.signingIn, !isHostedTest else { return }
                 if store.storageBlocked { store.restoreAccount() }

@@ -12,7 +12,7 @@ struct CalendarSyncButton: View {
         Button { showing = true } label: {
             if compact {
                 if store.calendarLink == nil && store.connection?.calendarProblem == nil && !store.calendarBusy &&
-                    store.calendarEvents.isEmpty && Calendar.current.isDateInToday(store.selectedDate) {
+                    store.calendarEvents.isEmpty && store.activeCalendar.isDate(store.selectedDate, inSameDayAs: store.today) {
                     HStack(spacing: 5) {
                         icon
                         Text("Connect").font(.subheadline.weight(.medium)).lineLimit(1)
@@ -56,6 +56,9 @@ struct CalendarSyncButton: View {
     }
 
     private var subtitle: String {
+        if let failed = store.calendarLink?.failedSourceIDs, !failed.isEmpty {
+            return "Some calendars couldn’t refresh"
+        }
         if store.connection?.calendarProblem != nil { return "Sync needs attention" }
         guard let link = store.calendarLink else { return "Optional · Connect your schedule" }
         if link.selectedIDs.isEmpty { return "Choose calendars to sync" }
@@ -80,7 +83,13 @@ struct CalendarSyncSheet: View {
                             .font(.subheadline).lineLimit(1).truncationMode(.middle)
                     }
                     if let problem = store.connection?.calendarProblem {
-                        Label(problem.localizedDescription, systemImage: "exclamationmark.triangle")
+                        let failedNames = store.calendarLink?.sources
+                            .filter { store.calendarLink?.failedSourceIDs?.contains($0.id) == true }
+                            .map(\.name) ?? []
+                        let message = failedNames.isEmpty
+                            ? problem.localizedDescription
+                            : "Couldn’t refresh \(failedNames.joined(separator: ", ")). Showing saved events for it. \(problem.localizedDescription)"
+                        Label(message, systemImage: "exclamationmark.triangle")
                             .font(.subheadline).foregroundStyle(palette.danger)
                     }
                     if let link = store.calendarLink {
@@ -153,8 +162,9 @@ struct CalendarSyncSheet: View {
                             Circle().fill(palette.eventColors(for: source.tone).edge).frame(width: 10, height: 10)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(source.name).font(.body.weight(.medium)).lineLimit(2)
-                                Text((source.primary ? "Primary · " : "") + (source.writable ? "Can edit" : "Read only"))
-                                    .font(.caption).foregroundStyle(palette.muted)
+                                let didFail = link.failedSourceIDs?.contains(source.id) == true
+                                Text((source.primary ? "Primary · " : "") + (source.writable ? "Can edit" : "Read only") + (didFail ? " · Couldn’t refresh" : ""))
+                                    .font(.caption).foregroundStyle(didFail ? palette.danger : palette.muted)
                             }
                             Spacer()
                             Image(systemName: selection.contains(source.id) ? "checkmark.circle.fill" : "circle")

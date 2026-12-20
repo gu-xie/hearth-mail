@@ -6,6 +6,7 @@ import SwiftUI
 struct EventInspectorPane: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.hearthLayoutMetrics) private var metrics
 
     private var selectedEvent: CalendarEvent? {
         guard let id = store.selectedEventId else { return nil }
@@ -31,7 +32,7 @@ struct EventInspectorPane: View {
             }
             .padding(.horizontal, 18)
             .padding(.top, 14)
-            .padding(.bottom, 112)
+            .padding(.bottom, metrics.hasStatusRail ? 24 : 112)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.paper)
@@ -83,11 +84,11 @@ struct EventInspectorPane: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(CalendarDateFormatters.detailDate.string(from: event.startDate))
+                Text(CalendarDateFormatters.formatDetailDate(event.startDate, calendar: store.activeCalendar))
                     .font(HearthTypography.control)
                     .foregroundStyle(palette.ink)
 
-                Text(event.timeDescription)
+                Text(event.timeDescription(in: store.activeCalendar))
                 .font(HearthTypography.rowPreview)
                 .foregroundStyle(palette.muted)
             }
@@ -101,7 +102,7 @@ struct EventInspectorPane: View {
                 }
                 detailRow(title: "Reminder", value: event.reminderLabel)
                 if let relatedSubject = event.relatedEmailSubject, !relatedSubject.isEmpty {
-                    detailRow(title: "Notes", value: relatedSubject)
+                    relatedEmailRow(subject: relatedSubject)
                 }
             }
 
@@ -121,7 +122,7 @@ struct EventInspectorPane: View {
                     .tracking(1.1)
                     .foregroundStyle(palette.muted)
 
-                Text(CalendarDateFormatters.fullDayHeading.string(from: store.selectedDate))
+                Text(CalendarDateFormatters.formatFullDayHeading(store.selectedDate, calendar: store.activeCalendar))
                     .font(HearthTypography.sectionHeading)
                     .foregroundStyle(palette.ink)
 
@@ -174,7 +175,7 @@ struct EventInspectorPane: View {
                         .foregroundStyle(palette.ink)
                         .lineLimit(1)
 
-                    Text(event.timeDescription)
+                    Text(event.timeDescription(in: store.activeCalendar))
                         .font(HearthTypography.timestamp)
                         .foregroundStyle(palette.muted)
                         .lineLimit(1)
@@ -199,6 +200,46 @@ struct EventInspectorPane: View {
     }
 
     // MARK: - Shared Inspector Controls
+
+    private func relatedEmailRow(subject: String) -> some View {
+        let match = store.relatedThread(for: subject)
+        return Group {
+            if let match {
+                Button {
+                    store.selectedThreadId = match.id
+                    store.selectPrimaryTab(.inbox)
+                } label: {
+                    VStack(spacing: 0) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text("Related email")
+                                .font(HearthTypography.control)
+                                .foregroundStyle(palette.ink)
+                            Spacer(minLength: 8)
+                            HStack(spacing: 4) {
+                                Text(subject)
+                                    .font(HearthTypography.rowPreview)
+                                    .foregroundStyle(palette.ink)
+                                    .multilineTextAlignment(.trailing)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.muted)
+                            }
+                        }
+                        .padding(.vertical, 11)
+                        .contentShape(Rectangle())
+
+                        Rectangle()
+                            .fill(palette.line)
+                            .frame(height: 1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("inspectorRelatedEmailLink")
+            } else {
+                detailRow(title: "Related email", value: subject)
+            }
+        }
+    }
 
     private func detailRow(title: String, value: String) -> some View {
         VStack(spacing: 0) {

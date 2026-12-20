@@ -9,6 +9,7 @@ public struct ComposeView: View {
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMode) private var layoutMode
     @Environment(\.hearthLayoutMetrics) private var metrics
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: DraftMessage
@@ -35,11 +36,13 @@ public struct ComposeView: View {
     @State private var editingModel = false
     @State private var assistantRange: NSRange?
     @State private var proposedBody: String?
-    private let initialDraft: DraftMessage
+    @State private var proposedSelectionRange: NSRange?
+    @State private var proposedProvenance: String = "ON DEVICE"
+    @State private var lastSavedSnapshot: DraftMessage
 
     public init(draft: DraftMessage) {
-        initialDraft = draft
         _draft = State(initialValue: draft)
+        _lastSavedSnapshot = State(initialValue: draft)
         _showCcBcc = State(initialValue: !draft.cc.isEmpty || !draft.bcc.isEmpty)
     }
 
@@ -85,7 +88,12 @@ public struct ComposeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.paper.ignoresSafeArea())
-        .interactiveDismissDisabled(draft != initialDraft)
+        .interactiveDismissDisabled(draft != lastSavedSnapshot)
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background {
+                autoSaveDraftOnBackground()
+            }
+        }
         .onDisappear { cancelRequest() }
         .alert("Send this message again?", isPresented: $confirmResend) {
             Button("Cancel", role: .cancel) {}
@@ -99,6 +107,16 @@ public struct ComposeView: View {
                 activeProposal = nil
                 aiNotice = nil
                 assistantRange = nil
+                proposedBody = nil
+                proposedSelectionRange = nil
+                proposedProvenance = "ON DEVICE"
+            }
+        }
+        .onChange(of: editorController.selectedRange) { _, newRange in
+            guard !showingAssistant, activeProposal != nil else { return }
+            let current = newRange.length > 0 ? newRange : nil
+            if current != proposedSelectionRange {
+                aiNotice = "Your selection changed. Ask again to update this suggestion."
             }
         }
         .sheet(isPresented: $showingAssistant) {
@@ -112,7 +130,7 @@ public struct ComposeView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 28)
+                .padding(.top, 20)
                 .padding(.bottom, 18)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -121,14 +139,23 @@ public struct ComposeView: View {
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showLinkSheet) {
-            insertLinkSheet
-                .presentationDetents([.height(270)])
-                .presentationDragIndicator(.visible)
+            ScrollView {
+                insertLinkSheet
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+            .background(palette.paper.ignoresSafeArea())
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showAttachSheet) {
-            sampleAttachmentsSheet
-                .presentationDetents([.height(300)])
-                .presentationDragIndicator(.visible)
+            ScrollView {
+                sampleAttachmentsSheet
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .background(palette.paper.ignoresSafeArea())
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSendLaterSheet) {
             ScrollView { sendLaterSheet }
@@ -215,7 +242,7 @@ public struct ComposeView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(palette.paper)
-                    .overlay(alignment: .top) { Divider() }
+                    .overlay(alignment: .top) { Divider().overlay(palette.line) }
             }
             .frame(width: editorColumnWidth)
             .frame(maxHeight: .infinity)
@@ -302,15 +329,24 @@ public struct ComposeView: View {
                     showingAssistant = true
                 }
                 if !store.connected {
-                    toolPill(title: "Send later", systemName: "clock") {
+                    toolPill(title: "Later", systemName: "clock") {
                         if validateBeforeSending() { showSendLaterSheet = true }
                     }
+                    .accessibilityLabel("Send later")
+                    .accessibilityIdentifier("sendLaterButton")
                 }
+                toolPill(title: store.connected ? "Save draft" : "Save", systemName: "tray.and.arrow.down") {
+                    saveAndClose()
+                }
+                .accessibilityLabel("Save draft")
             }
             .padding(.horizontal, contentHorizontalPadding)
-            .padding(.vertical, 10)
-            .background(palette.paper)
-            .overlay(alignment: .top) { Divider() }
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(palette.paper.ignoresSafeArea(edges: .horizontal))
+            .overlay(alignment: .top) {
+                Divider().overlay(palette.line).ignoresSafeArea(edges: .horizontal)
+            }
         }
     }
 
@@ -363,13 +399,18 @@ public struct ComposeView: View {
             noticeMessage: aiNotice,
             isDuoStudio: studio,
             isSample: !store.connected,
+            provenanceLabel: proposedProvenance,
             onSelectAction: handleAIRequest,
             onApplyProposal: applyAIProposal,
             onKeepOriginal: {
                 activeProposal = nil
                 aiNotice = nil
+                proposedBody = nil
+                proposedSelectionRange = nil
+                proposedProvenance = "ON DEVICE"
                 showingAssistant = false
-            }
+            },
+            onDismiss: studio ? nil : { showingAssistant = false }
         )
     }
 
@@ -379,7 +420,7 @@ public struct ComposeView: View {
         HStack(spacing: 6) {
             Button {
                 syncDraftFromEditor()
-                if draft != initialDraft && (hasUnsavedContent || store.drafts.contains(where: { $0.id == draft.id })) {
+                if draft != lastSavedSnapshot && (hasUnsavedContent || store.drafts.contains(where: { $0.id == draft.id })) {
                     guard persistDraftState() else { return }
                     store.showToast(savedMessage, actionLabel: nil)
                 }
@@ -496,6 +537,8 @@ public struct ComposeView: View {
                 .font(HearthTypography.timestamp)
                 .foregroundStyle(palette.muted)
                 .fixedSize()
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .frame(minHeight: 42)
 
@@ -634,10 +677,10 @@ public struct ComposeView: View {
                     .minimumScaleFactor(0.85)
             }
             .foregroundStyle(palette.ink)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .padding(.horizontal, metrics.isNarrowCover ? 6 : 10)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .padding(.horizontal, metrics.isNarrowCover ? 6 : 8)
             .background(palette.chip, in: Capsule())
+            .contentShape(Capsule())
             .overlay {
                 if palette.isHighContrast {
                     Capsule().strokeBorder(palette.ink, lineWidth: 1)
@@ -884,7 +927,24 @@ public struct ComposeView: View {
             validationError = ConnectionError.storage.localizedDescription
             return false
         }
+        lastSavedSnapshot = draft
         return true
+    }
+
+    private func autoSaveDraftOnBackground() {
+        syncDraftFromEditor()
+        guard draft != lastSavedSnapshot,
+              hasUnsavedContent || store.drafts.contains(where: { $0.id == draft.id }),
+              store.delivery?.draftID != draft.id,
+              !store.sentDrafts.contains(where: { $0.id == draft.id }),
+              !store.scheduledDrafts.contains(where: { $0.id == draft.id }) else {
+            return
+        }
+        if store.saveDraft(draft) {
+            lastSavedSnapshot = draft
+        } else {
+            validationError = ConnectionError.storage.localizedDescription
+        }
     }
 
     private func validateBeforeSending() -> Bool {
@@ -940,6 +1000,8 @@ public struct ComposeView: View {
         if store.connected {
             cancelRequest()
             let id = requestID
+            let profile = store.profile(.drafting)
+            let provenance = profile.provider.network ? profile.provider.name.uppercased() : "ON DEVICE"
             activeProposal = nil
             aiNotice = nil
             request = Task {
@@ -948,11 +1010,15 @@ public struct ComposeView: View {
                     let proposal = try await store.modelRewrite(action, text: fullText, selection: selectedRange)
                     try Task.checkCancellation()
                     guard requestID == id else { return }
-                    guard editorController.currentPlainText() == fullText else {
-                        aiNotice = "The draft changed. Ask again to preview a new suggestion."
+                    let currentSelection = editorController.hasSelection ? editorController.selectedRange : nil
+                    guard editorController.currentPlainText() == fullText,
+                          showingAssistant || currentSelection == selectedRange else {
+                        aiNotice = "The selection or draft changed. Ask again to preview a new suggestion."
                         return
                     }
                     proposedBody = fullText
+                    proposedSelectionRange = selectedRange
+                    proposedProvenance = provenance
                     activeProposal = proposal
                 } catch is CancellationError { return }
                 catch { if requestID == id { aiNotice = ConnectionError.describe(error) } }
@@ -968,9 +1034,13 @@ public struct ComposeView: View {
         ) {
             aiNotice = nil
             proposedBody = fullText
+            proposedSelectionRange = selectedRange
+            proposedProvenance = "ON DEVICE"
             activeProposal = proposal
         } else {
             activeProposal = nil
+            proposedBody = nil
+            proposedSelectionRange = nil
             if fullText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 aiNotice = "Write a message first, or try Follow-up / Decline politely."
             } else {
@@ -980,15 +1050,21 @@ public struct ComposeView: View {
     }
 
     private func applyAIProposal(_ proposal: RewriteProposal) {
-        guard editorController.currentPlainText() == proposedBody else {
+        let currentSelection = editorController.hasSelection ? editorController.selectedRange : nil
+        guard editorController.currentPlainText() == proposedBody,
+              showingAssistant || currentSelection == proposedSelectionRange else {
             activeProposal = nil
-            aiNotice = "The draft changed. Preview the suggestion again."
+            proposedBody = nil
+            proposedSelectionRange = nil
+            aiNotice = "Your selection or draft changed. Ask again to preview a new suggestion."
             return
         }
         editorController.replaceText(in: proposal.selectionRange, with: proposal.proposedText)
         showingAssistant = false
         syncDraftFromEditor()
         activeProposal = nil
+        proposedBody = nil
+        proposedSelectionRange = nil
         aiNotice = nil
     }
 

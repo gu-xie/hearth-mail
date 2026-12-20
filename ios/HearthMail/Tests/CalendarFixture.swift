@@ -11,7 +11,7 @@ struct CalendarFixture {
         return cal.date(bySettingHour: hour, minute: minute, second: 0, of: date)!
     }
 
-    enum Fault { case clean, pageTwo, tokenCycle, conflict, lostInsert, empty, malformed }
+    enum Fault { case clean, pageTwo, tokenCycle, conflict, lostInsert, empty, malformed, forbiddenSecondary }
     var fault: Fault = .clean
     var inserts: [String: Data] = [:]
     var removed: Set<String> = []
@@ -58,6 +58,7 @@ struct CalendarFixture {
         let page = params.first { $0.name == "pageToken" }?.value
         if path.hasSuffix("/calendarList") { return Self.sources }
         if path.hasSuffix("/studio/events") {
+            if fault == .forbiddenSecondary { throw ConnectionError.calendarForbidden }
             return try JSONSerialization.data(withJSONObject: ["items": [
                 Self.item("notes", name: "Studio showcase", start: Self.at(14), end: Self.at(15))]])
         }

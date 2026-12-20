@@ -15,11 +15,12 @@ struct CalendarLink: Codable, Equatable, Sendable {
     var selectedIDs: Set<String>
     var window: DateInterval
     var lastSync: Date
+    var failedSourceIDs: Set<String>?
 
     var enabled: [GoogleCalendarSource] { sources.filter { selectedIDs.contains($0.id) } }
     var writable: [GoogleCalendarSource] { enabled.filter(\.writable) }
 
-    static func window(around date: Date, calendar: Calendar = SampleData.referenceCalendar) -> DateInterval {
+    static func window(around date: Date, calendar: Calendar = .autoupdatingCurrent) -> DateInterval {
         let day = calendar.startOfDay(for: date)
         return DateInterval(start: calendar.date(byAdding: .day, value: -30, to: day)!,
                             end: calendar.date(byAdding: .day, value: 91, to: day)!)
@@ -41,6 +42,53 @@ struct GoogleEventReference: Codable, Equatable, Sendable {
     let responseEmail: String?
     let meeting: URL?
     let recurring: Bool
+    var rawSummary: String?
+    var rawLocation: String?
+    var originalStart: GoogleEventDate?
+    var originalEnd: GoogleEventDate?
+    var originalTimeZone: String?
+    var originalStartInstant: Date?
+    var originalEndInstant: Date?
+
+    init(
+        sourceID: String,
+        eventID: String,
+        etag: String?,
+        allDay: Bool,
+        free: Bool,
+        editable: Bool,
+        responseEmail: String?,
+        meeting: URL?,
+        recurring: Bool,
+        rawSummary: String? = nil,
+        rawLocation: String? = nil,
+        originalStart: GoogleEventDate? = nil,
+        originalEnd: GoogleEventDate? = nil,
+        originalTimeZone: String? = nil,
+        originalStartInstant: Date? = nil,
+        originalEndInstant: Date? = nil
+    ) {
+        self.sourceID = sourceID
+        self.eventID = eventID
+        self.etag = etag
+        self.allDay = allDay
+        self.free = free
+        self.editable = editable
+        self.responseEmail = responseEmail
+        self.meeting = meeting
+        self.recurring = recurring
+        self.rawSummary = rawSummary
+        self.rawLocation = rawLocation
+        self.originalStart = originalStart
+        self.originalEnd = originalEnd
+        self.originalTimeZone = originalTimeZone
+        self.originalStartInstant = originalStartInstant
+        self.originalEndInstant = originalEndInstant
+    }
+}
+
+enum GoogleEventField: String, Hashable, Sendable {
+    case summary, location, start, end
 }
 
 struct GoogleEventInput: Sendable, Equatable {
@@ -49,45 +97,81 @@ struct GoogleEventInput: Sendable, Equatable {
     let end: Date
     let location: String
     let allDay: Bool
+    var dirtyFields: Set<GoogleEventField>?
+
+    init(
+        title: String,
+        start: Date,
+        end: Date,
+        location: String,
+        allDay: Bool,
+        dirtyFields: Set<GoogleEventField>? = nil
+    ) {
+        self.title = title
+        self.start = start
+        self.end = end
+        self.location = location
+        self.allDay = allDay
+        self.dirtyFields = dirtyFields
+    }
 }
 
 extension CalendarEvent {
-    var isAllDay: Bool { google?.allDay == true }
+    var isAllDay: Bool {
+        if let google { return google.allDay }
+        return durationMinutes >= 1440
+    }
     var blocksTime: Bool { !isAllDay && google?.free != true && invitationStatus != .declined }
 
-    func intersects(day: Date, calendar: Calendar = SampleData.referenceCalendar) -> Bool {
+    func intersects(day: Date, calendar: Calendar = .autoupdatingCurrent) -> Bool {
         guard let range = calendar.dateInterval(of: .day, for: day) else { return false }
         return startDate < range.end && endDate > range.start
     }
 }
 
 /// The API uses absolute instants for timed events and floating dates with
-/// exclusive end dates for all-day events. Never assume a day lasts 24 hours.
-struct GoogleEventDate: Codable, Sendable {
+/// exclusive end dates for all-day events. Always encode/decode wire dates with
+/// the Gregorian calendar in the supplied time zone.
+struct GoogleEventDate: Codable, Equatable, Sendable {
     let date: String?
     let dateTime: String?
     let timeZone: String?
 
-    init(_ value: Date, allDay: Bool, calendar: Calendar = SampleData.referenceCalendar) {
-        let parts = calendar.dateComponents([.year, .month, .day], from: value)
+    private static func gregorian(from calendar: Calendar) -> Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = calendar.timeZone
+        return cal
+    }
+
+    init(_ value: Date, allDay: Bool, calendar: Calendar = .autoupdatingCurrent) {
+        let greg = Self.gregorian(from: calendar)
+        let parts = greg.dateComponents([.year, .month, .day], from: value)
         date = allDay ? String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!) : nil
         dateTime = allDay ? nil : value.ISO8601Format()
         timeZone = allDay ? nil : calendar.timeZone.identifier
     }
 
+    init(date: String?, dateTime: String?, timeZone: String?) {
+        self.date = date
+        self.dateTime = dateTime
+        self.timeZone = timeZone
+    }
+
     func instant(calendar: Calendar) -> Date? {
+        let greg = Self.gregorian(from: calendar)
         if let date {
             let fields = date.split(separator: "-").compactMap { Int($0) }
             guard fields.count == 3, date.count == 10,
-                  let value = calendar.date(from: DateComponents(year: fields[0], month: fields[1], day: fields[2])),
-                  GoogleEventDate(value, allDay: true, calendar: calendar).date == date else { return nil }
-            return calendar.startOfDay(for: value)
+                  let value = greg.date(from: DateComponents(year: fields[0], month: fields[1], day: fields[2])),
+                  GoogleEventDate(value, allDay: true, calendar: greg).date == date else { return nil }
+            return greg.startOfDay(for: value)
         }
         guard let dateTime else { return nil }
         if let parsed = try? Date(dateTime, strategy: .iso8601) { return parsed }
         if let parsed = try? Date(dateTime, strategy: .iso8601.time(includingFractionalSeconds: true)) { return parsed }
         guard let timeZone, let zone = TimeZone(identifier: timeZone) else { return nil }
         let local = DateFormatter()
+        local.calendar = Calendar(identifier: .gregorian)
         local.locale = Locale(identifier: "en_US_POSIX")
         local.timeZone = zone
         local.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
@@ -122,7 +206,7 @@ struct GoogleEvent: Decodable, Sendable {
     let recurringEventId: String?
     let hangoutLink: String?
 
-    func event(in source: GoogleCalendarSource, calendar: Calendar = SampleData.referenceCalendar) throws -> CalendarEvent? {
+    func event(in source: GoogleCalendarSource, calendar: Calendar = .autoupdatingCurrent) throws -> CalendarEvent? {
         if status == "cancelled" { return nil }
         guard !id.isEmpty, let start, let end, (start.date == nil) == (end.date == nil),
               let begins = start.instant(calendar: calendar), let finishes = end.instant(calendar: calendar),
@@ -152,10 +236,24 @@ struct GoogleEvent: Decodable, Sendable {
             location: location, organizer: owner ? "You" : (organizer?.displayName ?? organizer?.email),
             calendarName: source.name, reminderLabel: "Managed in Google Calendar", invitationStatus: response, tone: source.tone
         )
-        event.google = GoogleEventReference(sourceID: source.id, eventID: id, etag: etag,
-            allDay: start.date != nil, free: transparency == "transparent", editable: mutable && owner && !hasGuests,
+        event.google = GoogleEventReference(
+            sourceID: source.id,
+            eventID: id,
+            etag: etag,
+            allDay: start.date != nil,
+            free: transparency == "transparent",
+            editable: mutable && owner && !hasGuests,
             responseEmail: mutable && response != .none && source.primary ? attendee?.email : nil,
-            meeting: meet, recurring: recurringEventId != nil)
+            meeting: meet,
+            recurring: recurringEventId != nil,
+            rawSummary: summary,
+            rawLocation: location,
+            originalStart: start,
+            originalEnd: end,
+            originalTimeZone: start.timeZone ?? end.timeZone,
+            originalStartInstant: begins,
+            originalEndInstant: finishes
+        )
         return event
     }
 }

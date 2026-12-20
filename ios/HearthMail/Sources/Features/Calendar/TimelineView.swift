@@ -39,13 +39,14 @@ public struct TimelineView: View {
     }
 
     public var body: some View {
-        let layout = ScheduleLayout(day: store.selectedDate, events: dayEvents)
+        let calendar = store.activeCalendar
+        let layout = ScheduleLayout(day: store.selectedDate, events: dayEvents, calendar: calendar)
         let bounds = ScheduleLayout.bounds([layout])
         let totalHours = bounds.endHour - bounds.startHour
         let totalHeight = CGFloat(totalHours) * hourHeight + topPadding + 24
 
         VStack(alignment: .leading, spacing: 0) {
-            Text(CalendarDateFormatters.fullDayHeading.string(from: store.selectedDate))
+            Text(CalendarDateFormatters.formatFullDayHeading(store.selectedDate, calendar: calendar))
                 .font(isSplitPartner ? Font.system(size: 19, weight: .regular, design: .serif) : HearthTypography.sectionHeading)
                 .foregroundStyle(palette.ink)
                 .lineLimit(1)
@@ -88,7 +89,7 @@ public struct TimelineView: View {
                 }
                 .frame(height: totalHeight)
                 .padding(.horizontal, horizontalPadding)
-                .padding(.bottom, metrics.hasTrailingCoverCutout ? 24 : 112)
+                .padding(.bottom, metrics.hasStatusRail ? 24 : 112)
             }
             .coordinateSpace(name: scrollSpace)
         }
@@ -103,6 +104,7 @@ struct TimelineEventBlock: View {
     var compactPadding: Bool = false
     let onTap: () -> Void
 
+    @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
 
     var body: some View {
@@ -148,14 +150,14 @@ struct TimelineEventBlock: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(event.title), \(event.timeDescription)")
+        .accessibilityLabel("\(event.title), \(event.timeDescription(in: store.activeCalendar))")
         .accessibilityIdentifier("calendarBlock_\(event.id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var blockTitle: String {
         if showTimePrefix {
-            return "\(CalendarDateFormatters.timeShort.string(from: event.startDate)) · \(event.title)"
+            return "\(CalendarDateFormatters.formatTimeShort(event.startDate, calendar: store.activeCalendar)) · \(event.title)"
         }
         return event.title
     }

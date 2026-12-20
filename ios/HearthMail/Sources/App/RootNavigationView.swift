@@ -12,6 +12,7 @@ public struct RootNavigationView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var rawSafeAreaInsets: EdgeInsets = EdgeInsets()
 
     public init() {}
@@ -357,8 +358,11 @@ public struct RootNavigationView: View {
         let visibleTabs: [RootTab] = layoutMode == .duo
             ? [.inbox, .calendar, .split]
             : [.inbox, .calendar]
+        let isA11ySize = dynamicTypeSize.isAccessibilitySize
+        let tabSpacing: CGFloat = isA11ySize ? min(metrics.headerTabSpacing, 8) : metrics.headerTabSpacing
+        let showAccountPill = !isA11ySize && activeAccountName != nil
 
-        return HStack(alignment: .firstTextBaseline, spacing: metrics.headerTabSpacing) {
+        return HStack(alignment: .firstTextBaseline, spacing: tabSpacing) {
             ForEach(visibleTabs) { tab in
                 let isSelected = (layoutMode == .compact && store.activeTab == .split)
                     ? (tab == .inbox)
@@ -371,19 +375,20 @@ public struct RootNavigationView: View {
                         .font(
                             isSelected
                                 ? (metrics.isNarrowCover
-                                    ? Font.system(size: 30, weight: .regular, design: .serif)
+                                    ? Font.system(.title, design: .serif)
                                     : HearthTypography.navTitleActive)
                                 : (metrics.isNarrowCover
-                                    ? Font.system(size: 19, weight: .regular, design: .serif)
+                                    ? Font.system(.title3, design: .serif)
                                     : HearthTypography.navTitleInactive)
                         )
                         .foregroundStyle(isSelected ? palette.ink : palette.muted)
                         .tracking(isSelected ? -1.0 : -0.4)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .minimumScaleFactor(isA11ySize ? 0.55 : 0.75)
+                        .fixedSize(horizontal: !isA11ySize, vertical: false)
                 }
                 .buttonStyle(.plain)
+                .layoutPriority(isSelected ? 1 : 0)
                 .accessibilityIdentifier("rootTab_\(tab.rawValue)")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
@@ -391,7 +396,7 @@ public struct RootNavigationView: View {
             Spacer(minLength: 6)
 
             if !metrics.hasStatusRail {
-                HStack(spacing: metrics.isNarrowCover ? 4 : 6) {
+                HStack(spacing: metrics.isNarrowCover || isA11ySize ? 2 : 6) {
                     Button {
                         store.isActionMenuOpen = false
                         store.presentedSheet = .mailboxes
@@ -399,17 +404,17 @@ public struct RootNavigationView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "tray.2")
                                 .font(.system(size: 16, weight: .medium))
-                            if let accountName = activeAccountName {
+                            if showAccountPill, let accountName = activeAccountName {
                                 Text(accountName)
                                     .font(HearthTypography.tag)
                                     .lineLimit(1)
                             }
                         }
                         .foregroundStyle(palette.ink)
-                        .padding(.horizontal, activeAccountName == nil ? 0 : 9)
+                        .padding(.horizontal, showAccountPill ? 9 : 0)
                         .frame(minWidth: 44, minHeight: 44)
                         .background(
-                            activeAccountName == nil ? Color.clear : palette.chip,
+                            showAccountPill ? palette.chip : Color.clear,
                             in: Capsule()
                         )
                         .contentShape(Rectangle())
@@ -432,6 +437,7 @@ public struct RootNavigationView: View {
                     .accessibilityIdentifier("headerSettingsButton")
                     .accessibilityLabel("Settings")
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .alignmentGuide(.firstTextBaseline) { d in
                     d[VerticalAlignment.center] + 6
                 }
@@ -514,7 +520,8 @@ private struct UndoBanner: View {
         let reader = metrics.mode == .compact && store.selectedThreadId != nil && store.activeTab != .calendar
         let toastInset: CGFloat = metrics.hasStatusRail ? (reader ? 78 : 20) : 88
         let sendInset: CGFloat = reader ? 78 : HearthActionButton.bottomInset + 4
-        let flameInset: CGFloat = reader || metrics.hasStatusRail || metrics.mode == .duo ? 0 : HearthActionButton.buttonSize
+        let flameOverlapsSend = !reader && !metrics.hasStatusRail
+        let flameInset: CGFloat = flameOverlapsSend ? HearthActionButton.buttonSize + 8 : 0
         ZStack(alignment: .bottom) {
             if let toast = store.undoToast, toast.confirmationIcon == nil, !store.isActionMenuOpen {
                 undoToastBanner(toast)

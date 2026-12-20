@@ -41,14 +41,20 @@ extension HearthAppStore {
     /// The first request is always an explicit opt-in. Sync never opens OAuth
     /// or inherits new subscriptions from Google without the user's selection.
     func refreshCalendar(requestAccess: Bool = false, selecting selection: Set<String>? = nil) {
-        guard let session = connection, session.calendarLink != nil || requestAccess,
+        guard let session = connection else { return }
+        if session.disconnectPending {
+            connection?.calendarProblem = .storage
+            return
+        }
+        guard session.calendarLink != nil || requestAccess,
               !session.calendarWriting, calendarWorker == nil,
               !requestAccess || !signingIn else { return }
         let account = session.account
         let generation = UUID()
         calendarGeneration = generation
         let date = selectedDate
-        let window = CalendarLink.window(around: date)
+        let calendar = activeCalendar
+        let window = CalendarLink.window(around: date, calendar: calendar)
         connection?.calendarProblem = nil
         connection?.calendarBusy = true
         connection?.calendarAuthorizing = requestAccess
@@ -77,17 +83,46 @@ extension HearthAppStore {
                 let requested = selection ?? session.calendarLink?.selectedIDs ?? initial
                 let selected = requested.intersection(sources.map(\.id))
                 var fresh: [CalendarEvent] = []
+                var failedSources: Set<String> = []
+                var firstFailure: ConnectionError?
+                var succeededCount = 0
                 for source in sources where selected.contains(source.id) {
                     try Task.checkCancellation()
-                    fresh += try await client.events(in: source, window: window, token: token)
+                    do {
+                        fresh += try await client.events(in: source, window: window, token: token, calendar: calendar)
+                        succeededCount += 1
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        let reason = error as? ConnectionError ?? .unavailable
+                        if reason == .expired || reason == .wrongAccount || reason == .calendarPermission {
+                            throw reason
+                        }
+                        failedSources.insert(source.id)
+                        if firstFailure == nil { firstFailure = reason }
+                    }
                 }
                 try Task.checkCancellation()
                 guard generation == self.calendarGeneration, self.connection?.account.id == account.id else { return }
-                // Never mix pages from two refreshes, and never remove local
-                // events created while a network request was in flight.
-                self.calendarEvents = self.calendarEvents.filter { $0.google == nil } + fresh
-                self.connection?.calendarLink = CalendarLink(sources: sources, selectedIDs: selected,
-                                                             window: window, lastSync: Date())
+                // If every selected calendar failed, keep the prior snapshot untouched.
+                if !selected.isEmpty && succeededCount == 0, let firstFailure {
+                    throw firstFailure
+                }
+                // Keep local events and any cached events for individually failed
+                // calendars so one revoked/unreachable secondary never hides healthy ones.
+                let preservedFailed = self.calendarEvents.filter { event in
+                    guard let sourceID = event.google?.sourceID else { return false }
+                    return failedSources.contains(sourceID)
+                }
+                self.calendarEvents = self.calendarEvents.filter { $0.google == nil } + preservedFailed + fresh
+                self.connection?.calendarLink = CalendarLink(
+                    sources: sources,
+                    selectedIDs: selected,
+                    window: window,
+                    lastSync: Date(),
+                    failedSourceIDs: failedSources.isEmpty ? nil : failedSources
+                )
+                self.connection?.calendarProblem = firstFailure
                 guard self.persistMailbox() else { throw ConnectionError.storage }
                 self.validateSelectedEvent()
             } catch is CancellationError { return }
@@ -121,7 +156,14 @@ extension HearthAppStore {
     /// Require an explicit edit from a visible event or editor. Reads can be
     /// superseded by writes, never the reverse. No offline write queue.
     func applyCalendarEdit(_ edit: CalendarEdit, sourceID: String) async -> String? {
-        guard let current = connection, !current.calendarWriting, !current.calendarAuthorizing, !signingIn,
+        guard let current = connection else {
+            return ConnectionError.calendarForbidden.localizedDescription
+        }
+        if current.disconnectPending {
+            connection?.calendarProblem = .storage
+            return ConnectionError.storage.localizedDescription
+        }
+        guard !current.calendarWriting, !current.calendarAuthorizing, !signingIn,
               let source = calendarLink?.writable.first(where: { $0.id == sourceID }) else {
             return ConnectionError.calendarForbidden.localizedDescription
         }
@@ -149,16 +191,18 @@ extension HearthAppStore {
             let client = services.calendars
             let updated: CalendarEvent?
             noteRequest("Google Calendar", edit.description)
+            let calendar = activeCalendar
             switch edit {
             case .save(let input, let id, let old):
-                updated = try await client.save(input, in: source, creationID: id, replacing: old?.google, token: token)
+                updated = try await client.save(input, in: source, creationID: id, replacing: old?.google,
+                                                token: token, calendar: calendar)
             case .delete(let event):
                 guard let ref = event.google else { throw ConnectionError.calendarForbidden }
                 try await client.delete(ref, in: source, token: token)
                 updated = nil
             case .respond(let event, let status):
                 guard let ref = event.google else { throw ConnectionError.calendarForbidden }
-                updated = try await client.respond(status, to: ref, in: source, token: token)
+                updated = try await client.respond(status, to: ref, in: source, token: token, calendar: calendar)
             }
             guard generation == syncGeneration else { throw ConnectionError.wrongAccount }
             calendarEvents.removeAll { $0.id == edit.original?.id || $0.id == updated?.id }

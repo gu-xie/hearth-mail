@@ -272,6 +272,7 @@ private struct QuickShortcutPill: View {
                     .font(HearthTypography.control)
                     .foregroundStyle(palette.ink)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.82)
 
                 Spacer(minLength: 4)
 
@@ -279,10 +280,11 @@ private struct QuickShortcutPill: View {
                     Text(detail)
                         .font(HearthTypography.timestamp)
                         .foregroundStyle(palette.muted)
+                        .lineLimit(1)
                 }
             }
             .padding(.horizontal, 16)
-            .frame(width: 194, height: 44)
+            .frame(width: 200, height: 44)
             .background(palette.card, in: Capsule())
             .overlay {
                 Capsule()

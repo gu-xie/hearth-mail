@@ -41,6 +41,28 @@ public struct ReviewSweepSheet: View {
                         .padding(20)
                         .hearthCard(cornerRadius: 16)
                     } else {
+                        if eligible.count > 1 {
+                            let allSelected = eligible.allSatisfy { selectedIds.contains($0.id) }
+                            HStack {
+                                Text("\(selectedIds.intersection(eligible.map(\.id)).count) OF \(eligible.count) SELECTED")
+                                    .font(HearthTypography.caption)
+                                    .foregroundStyle(palette.muted)
+                                    .tracking(1.0)
+                                Spacer()
+                                Button(allSelected ? "Clear all" : "Select all") {
+                                    if allSelected {
+                                        selectedIds.removeAll()
+                                    } else {
+                                        selectedIds = Set(eligible.map(\.id))
+                                    }
+                                }
+                                .font(HearthTypography.chip)
+                                .foregroundStyle(palette.ink)
+                                .accessibilityIdentifier("sweepSelectAllToggle")
+                            }
+                            .padding(.horizontal, 4)
+                        }
+
                         VStack(spacing: 0) {
                             ForEach(Array(eligible.enumerated()), id: \.element.id) { idx, thread in
                                 let isChecked = selectedIds.contains(thread.id)
@@ -70,6 +92,12 @@ public struct ReviewSweepSheet: View {
                                                 .font(HearthTypography.rowSubject)
                                                 .foregroundStyle(palette.muted)
                                                 .lineLimit(1)
+                                            if let rule = matchingRule(for: thread) {
+                                                Text("Matched: \(rule.title)")
+                                                    .font(HearthTypography.tag)
+                                                    .foregroundStyle(palette.muted)
+                                                    .lineLimit(1)
+                                            }
                                         }
                                         Spacer()
                                         HearthTagView(thread.category.displayName)
@@ -191,6 +219,12 @@ public struct ReviewSweepSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+    }
+
+    private func matchingRule(for thread: MailThread) -> SweepRule? {
+        store.sweepRules.first {
+            $0.isEnabled && $0.targetCategory == thread.category && thread.ageDays >= $0.minAgeDays
+        }
     }
 }
 
@@ -316,7 +350,7 @@ public struct AutoSweepSheet: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 8) {
                     Button {
-                        if store.sweepMode == .automatic {
+                        if !store.connected && store.sweepMode == .automatic {
                             store.simulateNextDayAutoSweep()
                             dismiss()
                         } else {
@@ -324,10 +358,14 @@ public struct AutoSweepSheet: View {
                         }
                     } label: {
                         HStack {
-                            switch store.sweepMode {
-                            case .suggest: Text("Review matches")
-                            case .assist: Text("Preview a sample day")
-                            case .automatic: Text("Run a sample day")
+                            if store.connected {
+                                Text("Review matches")
+                            } else {
+                                switch store.sweepMode {
+                                case .suggest: Text("Review matches")
+                                case .assist: Text("Preview a sample day")
+                                case .automatic: Text("Run a sample day")
+                                }
                             }
                             Image(systemName: "arrow.right")
                         }
@@ -352,6 +390,12 @@ public struct AutoSweepSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+    }
+
+    private func matchingRule(for thread: MailThread) -> SweepRule? {
+        store.sweepRules.first {
+            $0.isEnabled && $0.targetCategory == thread.category && thread.ageDays >= $0.minAgeDays
+        }
     }
 }
 
@@ -397,9 +441,9 @@ public struct HistoryUndoSheet: View {
                                             .font(HearthTypography.timestamp)
                                             .foregroundStyle(palette.muted)
                                             .lineLimit(2)
-                                        Text(record.timestamp.formatted(date: .omitted, time: .shortened))
+                                        Text(record.timestamp.formatted(date: .abbreviated, time: .shortened))
                                             .font(HearthTypography.tag)
-                                            .foregroundStyle(palette.muted.opacity(0.8))
+                                            .foregroundStyle(palette.muted)
                                     }
 
                                     Spacer()

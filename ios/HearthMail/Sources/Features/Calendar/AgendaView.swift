@@ -28,9 +28,14 @@ public struct AgendaView: View {
         store.events(on: store.selectedDate)
     }
 
+    private var isDateOutsideSyncedWindow: Bool {
+        guard store.connected, let link = store.calendarLink else { return false }
+        return !link.window.contains(store.selectedDate)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(CalendarDateFormatters.fullDayHeading.string(from: store.selectedDate))
+            Text(CalendarDateFormatters.formatFullDayHeading(store.selectedDate, calendar: store.activeCalendar))
                 .font(isSplitPartner ? Font.system(size: 19, weight: .regular, design: .serif) : HearthTypography.sectionHeading)
                 .foregroundStyle(palette.ink)
                 .lineLimit(1)
@@ -67,7 +72,7 @@ public struct AgendaView: View {
                     }
                 }
                 .padding(.horizontal, horizontalInset)
-                .padding(.bottom, metrics.hasTrailingCoverCutout ? 24 : 112)
+                .padding(.bottom, metrics.hasStatusRail ? 24 : 112)
             }
             .coordinateSpace(name: scrollSpace)
         }
@@ -75,12 +80,34 @@ public struct AgendaView: View {
     }
 
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             Divider().overlay(palette.line)
-            Text("No events scheduled.")
-                .font(HearthTypography.body)
-                .foregroundStyle(palette.muted)
-                .padding(.top, 20)
+            if isDateOutsideSyncedWindow {
+                if store.calendarBusy {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading schedule for this date…")
+                            .font(HearthTypography.body)
+                            .foregroundStyle(palette.muted)
+                    }
+                    .padding(.top, 20)
+                } else {
+                    Text("This date hasn’t synced from Google Calendar yet.")
+                        .font(HearthTypography.body)
+                        .foregroundStyle(palette.muted)
+                        .padding(.top, 20)
+                    Button("Load schedule") {
+                        store.refreshCalendar()
+                    }
+                    .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
+                    .accessibilityIdentifier("loadUnsyncedDate")
+                }
+            } else {
+                Text("No events scheduled.")
+                    .font(HearthTypography.body)
+                    .foregroundStyle(palette.muted)
+                    .padding(.top, 20)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -92,6 +119,7 @@ private struct AgendaEventRow: View {
     let compactLayout: Bool
     let onTap: () -> Void
 
+    @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
 
     var body: some View {
@@ -104,7 +132,7 @@ private struct AgendaEventRow: View {
                     .frame(height: 1)
 
                 HStack(alignment: .center, spacing: compactLayout ? 9 : 12) {
-                    Text(event.isAllDay ? "All day" : CalendarDateFormatters.timeShort.string(from: event.startDate))
+                    Text(event.isAllDay ? "All day" : CalendarDateFormatters.formatTimeShort(event.startDate, calendar: store.activeCalendar))
                         .font(.system(size: compactLayout ? 12 : 13, weight: .regular))
                         .foregroundStyle(palette.muted)
                         .frame(width: compactLayout ? 58 : 66, alignment: .leading)
@@ -161,13 +189,14 @@ private struct AgendaEventRow: View {
     }
 
     private var subtitleText: String {
+        let duration = event.isAllDay ? nil : "\(event.durationMinutes) min"
         if event.google != nil {
-            return [event.isAllDay ? nil : "\(event.durationMinutes) min", event.calendarName, event.location]
-                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            let parts = [duration, event.calendarName, event.location]
+                .compactMap { $0 }.filter { !$0.isEmpty }
+            return parts.isEmpty ? "All day" : parts.joined(separator: " · ")
         }
-        if let location = event.location, !location.isEmpty {
-            return "\(event.durationMinutes) min · \(location)"
-        }
-        return "\(event.durationMinutes) min"
+        let parts = [duration, event.isAllDay ? event.calendarName : nil, event.location]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? "All day" : parts.joined(separator: " · ")
     }
 }

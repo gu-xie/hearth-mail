@@ -12,8 +12,8 @@ public struct SettingsView: View {
     @State private var confirmReset = false
     @State private var showGuide = false
     @State private var reviewDownloaded = false
-    @State private var pendingSort = Set<String>()
-    @State private var pendingProfile = UUID()
+    @State private var confirmTargets: Set<PendingModelConsentTarget> = []
+    @State private var confirmProfileID = UUID()
 
     public init() {}
 
@@ -25,20 +25,24 @@ public struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         sectionCaption(store.connected ? "AI MODELS" : "PREVIEW AI MODELS")
                         ModelLinks()
-                        let downloaded = store.unclassifiedForCurrentModel
-                        if !downloaded.isEmpty {
-                            Button("Sort downloaded mail (\(downloaded.count))") {
-                                pendingSort = Set(downloaded)
-                                pendingProfile = store.profile(.decision).revision
+                        let targets = store.unclassifiedTargetsForCurrentModel
+                        if !targets.isEmpty {
+                            let conversationCount = Set(targets.map(\.threadID)).count
+                            Button("Sort downloaded mail (\(conversationCount))") {
+                                confirmTargets = Set(targets)
+                                confirmProfileID = store.profile(.decision).revision
                                 reviewDownloaded = true
                             }
                             .font(.subheadline.weight(.medium))
                             .frame(minHeight: 44)
                             .accessibilityIdentifier("sortDownloaded")
-                            .confirmationDialog("Sort \(pendingSort.count) conversations?", isPresented: $reviewDownloaded,
-                                                titleVisibility: .visible) {
+                            .confirmationDialog(
+                                "Sort \(Set(confirmTargets.map(\.threadID)).count) conversations?",
+                                isPresented: $reviewDownloaded,
+                                titleVisibility: .visible
+                            ) {
                                 Button("Sort with \(store.profile(.decision).model)") {
-                                    store.classifyDownloaded(pendingSort, profileID: pendingProfile)
+                                    store.classifyDownloaded(confirmTargets, profileID: confirmProfileID)
                                 }
                             } message: {
                                 Text("Send each subject and up to 1,200 characters of message text to \(store.profile(.decision).host). Your provider may charge for these requests.")
@@ -46,7 +50,7 @@ public struct SettingsView: View {
                         }
                         if let issue = store.connection?.modelProblem {
                             Text(issue).font(.footnote).foregroundStyle(palette.danger)
-                            Button("Retry sorting") { store.startDecisions() }
+                            Button("Retry sorting") { store.retryDecisions() }
                         }
                     }
                     appearanceSection

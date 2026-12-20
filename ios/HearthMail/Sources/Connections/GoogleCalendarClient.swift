@@ -84,7 +84,8 @@ struct GoogleCalendarClient: Sendable {
         }
     }
 
-    func events(in source: GoogleCalendarSource, window: DateInterval, token: String) async throws -> [CalendarEvent] {
+    func events(in source: GoogleCalendarSource, window: DateInterval, token: String,
+                calendar: Calendar = .autoupdatingCurrent) async throws -> [CalendarEvent] {
         let items = try await list(GoogleEvent.self, path: ["calendars", source.id, "events"], token: token, query: [
             URLQueryItem(name: "timeMin", value: window.start.ISO8601Format()),
             URLQueryItem(name: "timeMax", value: window.end.ISO8601Format()),
@@ -95,16 +96,16 @@ struct GoogleCalendarClient: Sendable {
             URLQueryItem(name: "fields", value: "nextPageToken,items(\(eventFields))")
         ])
         var events: [String: CalendarEvent] = [:]
-        for item in items { events[item.id] = try item.event(in: source) }
+        for item in items { events[item.id] = try item.event(in: source, calendar: calendar) }
         return events.values.sorted { $0.startDate == $1.startDate ? $0.id < $1.id : $0.startDate < $1.startDate }
     }
 
     private struct EventBody: Encodable {
         let id: String?
-        let summary: String
-        let location: String
-        let start: GoogleEventDate
-        let end: GoogleEventDate
+        let summary: String?
+        let location: String?
+        let start: GoogleEventDate?
+        let end: GoogleEventDate?
     }
 
     private struct ResponseBody: Encodable {
@@ -116,39 +117,165 @@ struct GoogleCalendarClient: Sendable {
         let attendeesOmitted = true
     }
 
-    private func receipt(_ req: URLRequest, source: GoogleCalendarSource, id: String) async throws -> CalendarEvent {
+    private func rawReceipt(_ req: URLRequest, source: GoogleCalendarSource, id: String,
+                            calendar: Calendar) async throws -> (GoogleEvent, CalendarEvent) {
         let data = try await transport.data(for: req)
         guard let item = try? JSONDecoder().decode(GoogleEvent.self, from: data), item.id == id,
-              let event = try item.event(in: source) else { throw ConnectionError.invalidResponse }
-        return event
+              let event = try item.event(in: source, calendar: calendar) else { throw ConnectionError.invalidResponse }
+        return (item, event)
+    }
+
+    private func receipt(_ req: URLRequest, source: GoogleCalendarSource, id: String,
+                         calendar: Calendar) async throws -> CalendarEvent {
+        try await rawReceipt(req, source: source, id: id, calendar: calendar).1
+    }
+
+    private func timedDate(_ value: Date, timeZone: String?) -> GoogleEventDate {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone.flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent
+        return GoogleEventDate(value, allDay: false, calendar: cal)
+    }
+
+    private func datesMatch(_ lhs: Date, _ rhs: Date) -> Bool {
+        // Tight serialization-precision tolerance for sub-second ISO 8601 rounding only.
+        abs(lhs.timeIntervalSince(rhs)) < 2
     }
 
     /// Reuse the same UUID for the lifetime of the editor. A network loss
     /// after insertion can be reconciled without creating another event.
     func save(_ input: GoogleEventInput, in source: GoogleCalendarSource, creationID: UUID,
-              replacing old: GoogleEventReference?, token: String) async throws -> CalendarEvent {
-        guard source.writable, input.start < input.end, !input.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              input.title.utf8.count <= 8_000, input.location.utf8.count <= 8_000 else { throw ConnectionError.calendarRejected }
+              replacing old: GoogleEventReference?, token: String,
+              calendar: Calendar = .autoupdatingCurrent) async throws -> CalendarEvent {
+        let trimmedTitle = input.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard source.writable, input.start < input.end,
+              input.title.utf8.count <= 8_000, input.location.utf8.count <= 8_000 else {
+            throw ConnectionError.calendarRejected
+        }
         var path = ["calendars", source.id, "events"]
+        let body: EventBody
+        let id: String
+        let method: String
         if let old {
             guard old.sourceID == source.id, old.editable, old.etag != nil, old.allDay == input.allDay else {
                 throw ConnectionError.calendarForbidden
             }
-            path.append(old.eventID)
+            id = old.eventID
+            path.append(id)
+            method = "PATCH"
+
+            let explicitDirty = input.dirtyFields
+            let hasOriginalTimes = old.originalStart != nil && old.originalEnd != nil
+
+            let summaryPatch: String?
+            if let explicitDirty {
+                if explicitDirty.contains(.summary) {
+                    if trimmedTitle.isEmpty { throw ConnectionError.calendarRejected }
+                    summaryPatch = input.title
+                } else {
+                    summaryPatch = nil
+                }
+            } else {
+                let priorRawSummary = old.rawSummary
+                let priorTrimmed = priorRawSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let wasUntitled = priorTrimmed.isEmpty
+                let summaryUnchanged: Bool
+                if let priorRawSummary {
+                    summaryUnchanged = wasUntitled
+                        ? (trimmedTitle.isEmpty || input.title == "(No title)" || input.title == priorRawSummary)
+                        : (input.title == priorRawSummary || input.title == priorTrimmed)
+                } else {
+                    summaryUnchanged = trimmedTitle.isEmpty || input.title == "(No title)"
+                }
+                if !summaryUnchanged && trimmedTitle.isEmpty {
+                    throw ConnectionError.calendarRejected
+                }
+                summaryPatch = summaryUnchanged ? nil : input.title
+            }
+
+            let locationPatch: String?
+            if let explicitDirty {
+                locationPatch = explicitDirty.contains(.location) ? input.location : nil
+            } else {
+                locationPatch = input.location == (old.rawLocation ?? "") ? nil : input.location
+            }
+
+            let startUnchanged: Bool
+            let endUnchanged: Bool
+            if let explicitDirty {
+                if (explicitDirty.contains(.start) || explicitDirty.contains(.end)) && !hasOriginalTimes {
+                    throw ConnectionError.calendarConflict
+                }
+                startUnchanged = !explicitDirty.contains(.start)
+                endUnchanged = !explicitDirty.contains(.end)
+            } else {
+                guard hasOriginalTimes else { throw ConnectionError.calendarConflict }
+                if input.allDay {
+                    let nextStart = GoogleEventDate(input.start, allDay: true, calendar: calendar).date
+                    let nextEnd = GoogleEventDate(input.end, allDay: true, calendar: calendar).date
+                    startUnchanged = old.originalStart?.date != nil && old.originalStart?.date == nextStart
+                    endUnchanged = old.originalEnd?.date != nil && old.originalEnd?.date == nextEnd
+                } else {
+                    if let origStart = old.originalStartInstant ?? old.originalStart?.instant(calendar: calendar) {
+                        startUnchanged = abs(origStart.timeIntervalSince(input.start)) < 1
+                    } else {
+                        startUnchanged = false
+                    }
+                    if let origEnd = old.originalEndInstant ?? old.originalEnd?.instant(calendar: calendar) {
+                        endUnchanged = abs(origEnd.timeIntervalSince(input.end)) < 1
+                    } else {
+                        endUnchanged = false
+                    }
+                }
+            }
+            let startPatch: GoogleEventDate? = startUnchanged ? nil : (
+                input.allDay
+                    ? GoogleEventDate(input.start, allDay: true, calendar: calendar)
+                    : timedDate(input.start, timeZone: old.originalStart?.timeZone ?? old.originalTimeZone ?? calendar.timeZone.identifier)
+            )
+            let endPatch: GoogleEventDate? = endUnchanged ? nil : (
+                input.allDay
+                    ? GoogleEventDate(input.end, allDay: true, calendar: calendar)
+                    : timedDate(input.end, timeZone: old.originalEnd?.timeZone ?? old.originalTimeZone ?? calendar.timeZone.identifier)
+            )
+            if summaryPatch == nil && locationPatch == nil && startPatch == nil && endPatch == nil {
+                let get = try request(path, token: token, query: [URLQueryItem(name: "fields", value: eventFields)])
+                return try await receipt(get, source: source, id: id, calendar: calendar)
+            }
+            body = EventBody(id: nil, summary: summaryPatch, location: locationPatch, start: startPatch, end: endPatch)
+        } else {
+            guard !trimmedTitle.isEmpty else { throw ConnectionError.calendarRejected }
+            id = creationID.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            method = "POST"
+            body = EventBody(
+                id: id,
+                summary: input.title,
+                location: input.location,
+                start: GoogleEventDate(input.start, allDay: input.allDay, calendar: calendar),
+                end: GoogleEventDate(input.end, allDay: input.allDay, calendar: calendar)
+            )
         }
-        let id = old?.eventID ?? creationID.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let params = [URLQueryItem(name: "fields", value: eventFields)]
-        var req = try request(path, token: token, query: params, method: old == nil ? "POST" : "PATCH", etag: old?.etag)
-        req.httpBody = try JSONEncoder().encode(EventBody(id: old == nil ? id : nil, summary: input.title,
-            location: input.location, start: GoogleEventDate(input.start, allDay: input.allDay),
-            end: GoogleEventDate(input.end, allDay: input.allDay)))
-        do { return try await receipt(req, source: source, id: id) }
+        var req = try request(path, token: token, query: params, method: method, etag: old?.etag)
+        req.httpBody = try JSONEncoder().encode(body)
+        do { return try await receipt(req, source: source, id: id, calendar: calendar) }
         catch ConnectionError.duplicateEvent where old == nil {
             let get = try request(path + [id], token: token, query: params)
-            let found = try await receipt(get, source: source, id: id)
+            let (raw, found) = try await rawReceipt(get, source: source, id: id, calendar: calendar)
+            let startOK: Bool
+            let endOK: Bool
+            if input.allDay {
+                let expectedStart = GoogleEventDate(input.start, allDay: true, calendar: calendar).date
+                let expectedEnd = GoogleEventDate(input.end, allDay: true, calendar: calendar).date
+                startOK = expectedStart != nil && raw.start?.date == expectedStart
+                endOK = expectedEnd != nil && raw.end?.date == expectedEnd
+            } else {
+                let exactStart = raw.start?.instant(calendar: calendar) ?? found.startDate
+                let exactEnd = raw.end?.instant(calendar: calendar) ?? found.endDate
+                startOK = datesMatch(exactStart, input.start)
+                endOK = datesMatch(exactEnd, input.end)
+            }
             guard found.title == input.title, (found.location ?? "") == input.location,
-                  found.isAllDay == input.allDay, abs(found.startDate.timeIntervalSince(input.start)) < 1,
-                  abs(found.endDate.timeIntervalSince(input.end)) < 1 else { throw ConnectionError.calendarConflict }
+                  found.isAllDay == input.allDay, startOK, endOK else { throw ConnectionError.calendarConflict }
             return found
         }
     }
@@ -162,7 +289,8 @@ struct GoogleCalendarClient: Sendable {
     }
 
     func respond(_ status: EventInvitationStatus, to event: GoogleEventReference,
-                 in source: GoogleCalendarSource, token: String) async throws -> CalendarEvent {
+                 in source: GoogleCalendarSource, token: String,
+                 calendar: Calendar = .autoupdatingCurrent) async throws -> CalendarEvent {
         guard let email = event.responseEmail, let etag = event.etag, source.primary, source.writable,
               event.sourceID == source.id else { throw ConnectionError.calendarForbidden }
         let answer: String
@@ -175,6 +303,6 @@ struct GoogleCalendarClient: Sendable {
         var req = try request(["calendars", source.id, "events", event.eventID], token: token,
             query: [URLQueryItem(name: "fields", value: eventFields)], method: "PATCH", etag: etag)
         req.httpBody = try JSONEncoder().encode(ResponseBody(attendees: [.init(email: email, responseStatus: answer)]))
-        return try await receipt(req, source: source, id: event.eventID)
+        return try await receipt(req, source: source, id: event.eventID, calendar: calendar)
     }
 }

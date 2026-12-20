@@ -24,18 +24,41 @@ public struct NewEventSheet: View {
     @State private var saving = false
     @State private var creationID = UUID()
     @State private var confirmOverlap = false
-    private var calendar: Calendar { SampleData.referenceCalendar }
+    private let initialTitle: String
+    private let initialLocation: String
+    private let initialStartDate: Date
+    private let initialEndDate: Date
+    private var calendar: Calendar { store.activeCalendar }
 
     public init(prefillTitle: String? = nil, prefillDate: Date? = nil, editing: CalendarEvent? = nil) {
         self.prefillTitle = prefillTitle
         self.prefillDate = prefillDate
         original = editing
-        let date = editing?.startDate ?? prefillDate ?? Date()
-        _title = State(initialValue: editing?.title ?? prefillTitle ?? "")
-        _eventDate = State(initialValue: date)
-        let until = editing.map { $0.isAllDay ? SampleData.referenceCalendar.startOfDay(for: $0.lastDisplayedDay) : $0.endDate }
-        _endDate = State(initialValue: until ?? date.addingTimeInterval(1800))
-        _location = State(initialValue: editing?.location ?? "")
+        let exactStart = editing?.google?.originalStartInstant ?? editing?.startDate ?? prefillDate ?? Date()
+        let initialTitle: String
+        if let editing, let ref = editing.google {
+            initialTitle = ref.rawSummary ?? (editing.title == "(No title)" ? "" : editing.title)
+        } else {
+            initialTitle = editing?.title ?? prefillTitle ?? ""
+        }
+        let cal = editing?.google != nil ? Calendar.autoupdatingCurrent : SampleData.referenceCalendar
+        let exactEnd: Date
+        if let editing {
+            exactEnd = editing.isAllDay
+                ? cal.startOfDay(for: editing.lastDisplayedDay)
+                : (editing.google?.originalEndInstant ?? editing.endDate)
+        } else {
+            exactEnd = exactStart.addingTimeInterval(1800)
+        }
+        let initialLocation = editing?.google?.rawLocation ?? editing?.location ?? ""
+        self.initialTitle = initialTitle
+        self.initialLocation = initialLocation
+        self.initialStartDate = exactStart
+        self.initialEndDate = exactEnd
+        _title = State(initialValue: initialTitle)
+        _eventDate = State(initialValue: exactStart)
+        _endDate = State(initialValue: exactEnd)
+        _location = State(initialValue: initialLocation)
         _allDay = State(initialValue: editing?.isAllDay == true)
         _sourceID = State(initialValue: editing?.google?.sourceID)
     }
@@ -44,7 +67,7 @@ public struct NewEventSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    textField("Event title", text: $title)
+                    textField(allowsUntitledEdit ? "Event title (optional)" : "Event title", text: $title)
                         .accessibilityIdentifier("newEventTitleField")
                     if store.connected { destination }
                     dates
@@ -156,10 +179,15 @@ public struct NewEventSheet: View {
         .hearthCard(cornerRadius: 12)
     }
 
+    private var allowsUntitledEdit: Bool {
+        guard let ref = original?.google else { return false }
+        return (ref.rawSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+    }
+
     private var dates: some View {
         VStack(spacing: 0) {
             if sourceID != nil && original == nil {
-                Toggle("All day", isOn: $allDay).tint(palette.sendEmerald).padding(.vertical, 10)
+                Toggle("All day", isOn: $allDay).tint(palette.ember).padding(.vertical, 10)
                 Divider()
             }
             DatePicker("Date", selection: $eventDate, displayedComponents: .date)
@@ -175,7 +203,7 @@ public struct NewEventSheet: View {
                     DatePicker("Through", selection: $endDate, in: calendar.startOfDay(for: eventDate)...,
                                displayedComponents: .date).padding(.vertical, 10)
                 } else {
-                    DatePicker("Ends", selection: $endDate, displayedComponents: [.date, .hourAndMinute])
+                    DatePicker("Ends", selection: $endDate, in: eventDate..., displayedComponents: [.date, .hourAndMinute])
                         .padding(.vertical, 10)
                 }
             }
@@ -247,10 +275,24 @@ public struct NewEventSheet: View {
         guard !saving else { return }
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let place = location.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { validationError = "Enter an event title."; return }
+        guard !name.isEmpty || allowsUntitledEdit else { validationError = "Enter an event title."; return }
+
         guard let sourceID else {
-            validationError = store.addEvent(title: name, startDate: eventDate, durationMinutes: durationMinutes,
-                location: place.isEmpty ? nil : place, calendarName: store.connected ? "On this device" : calendarName)
+            let localEnd = eventDate.addingTimeInterval(TimeInterval(durationMinutes * 60))
+            if !allowOverlap && durationMinutes < 1440 && store.calendarEvents.contains(where: {
+                $0.id != original?.id && $0.blocksTime && $0.startDate < localEnd && $0.endDate > eventDate
+            }) {
+                confirmOverlap = true
+                return
+            }
+            validationError = store.addEvent(
+                title: name,
+                startDate: eventDate,
+                durationMinutes: durationMinutes,
+                location: place.isEmpty ? nil : place,
+                calendarName: store.connected ? "On this device" : calendarName,
+                allowOverlap: allowOverlap
+            )
             if validationError == nil { finish() }
             return
         }
@@ -263,7 +305,40 @@ public struct NewEventSheet: View {
             confirmOverlap = true
             return
         }
-        let input = GoogleEventInput(title: name, start: start, end: end, location: place, allDay: allDay)
+        let dirtyFields: Set<GoogleEventField>?
+        let submittedLocation: String
+        let submittedStart: Date
+        let submittedEnd: Date
+        if let ref = original?.google {
+            var dirty: Set<GoogleEventField> = []
+            if title != initialTitle { dirty.insert(.summary) }
+            if location != initialLocation { dirty.insert(.location) }
+            let startChanged = allDay
+                ? (calendar.startOfDay(for: eventDate) != calendar.startOfDay(for: initialStartDate))
+                : (abs(eventDate.timeIntervalSince(initialStartDate)) >= 0.001)
+            let endChanged = allDay
+                ? (calendar.startOfDay(for: endDate) != calendar.startOfDay(for: initialEndDate))
+                : (abs(endDate.timeIntervalSince(initialEndDate)) >= 0.001)
+            if startChanged { dirty.insert(.start) }
+            if endChanged { dirty.insert(.end) }
+            dirtyFields = dirty
+            submittedLocation = dirty.contains(.location) ? place : initialLocation
+            submittedStart = dirty.contains(.start) ? start : (ref.originalStartInstant ?? start)
+            submittedEnd = dirty.contains(.end) ? end : (ref.originalEndInstant ?? end)
+        } else {
+            dirtyFields = nil
+            submittedLocation = place
+            submittedStart = start
+            submittedEnd = end
+        }
+        let input = GoogleEventInput(
+            title: title == initialTitle && original?.google != nil ? initialTitle : name,
+            start: submittedStart,
+            end: submittedEnd,
+            location: submittedLocation,
+            allDay: allDay,
+            dirtyFields: dirtyFields
+        )
         saving = true
         Task {
             validationError = await store.applyCalendarEdit(.save(input, creationID: creationID, replacing: original),

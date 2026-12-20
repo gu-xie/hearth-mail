@@ -12,9 +12,11 @@ public struct AskAIPanelView: View {
     public let noticeMessage: String?
     public let isDuoStudio: Bool
     public let isSample: Bool
+    public let provenanceLabel: String
     public let onSelectAction: (RewriteAction) -> Void
     public let onApplyProposal: (RewriteProposal) -> Void
     public let onKeepOriginal: () -> Void
+    public let onDismiss: (() -> Void)?
 
     @State private var customInstruction: String = ""
     @Environment(\.hearthPalette) private var palette
@@ -26,9 +28,11 @@ public struct AskAIPanelView: View {
         noticeMessage: String?,
         isDuoStudio: Bool = false,
         isSample: Bool = true,
+        provenanceLabel: String = "ON DEVICE",
         onSelectAction: @escaping (RewriteAction) -> Void,
         onApplyProposal: @escaping (RewriteProposal) -> Void,
-        onKeepOriginal: @escaping () -> Void
+        onKeepOriginal: @escaping () -> Void,
+        onDismiss: (() -> Void)? = nil
     ) {
         self.hasSelection = hasSelection
         self.hasDraftBody = hasDraftBody
@@ -36,9 +40,11 @@ public struct AskAIPanelView: View {
         self.noticeMessage = noticeMessage
         self.isDuoStudio = isDuoStudio
         self.isSample = isSample
+        self.provenanceLabel = provenanceLabel
         self.onSelectAction = onSelectAction
         self.onApplyProposal = onApplyProposal
         self.onKeepOriginal = onKeepOriginal
+        self.onDismiss = onDismiss
     }
 
     private var scopeText: String {
@@ -196,6 +202,21 @@ public struct AskAIPanelView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(palette.chip, in: Capsule())
+
+            if !isDuoStudio, let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.muted)
+                        .frame(width: 28, height: 28)
+                        .background(palette.chip, in: Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close Ask AI")
+                .accessibilityIdentifier("closeAskAI")
+            }
         }
     }
 
@@ -221,7 +242,7 @@ public struct AskAIPanelView: View {
             )
             .font(HearthTypography.control)
             .foregroundStyle(palette.ink)
-            .submitLabel(.send)
+            .submitLabel(.go)
             .onSubmit {
                 submitCustom()
             }
@@ -236,6 +257,8 @@ public struct AskAIPanelView: View {
                     .frame(width: 30, height: 30)
                     .background(palette.ink, in: Circle())
                     .opacity(customInstruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.38 : 1.0)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(customInstruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -280,7 +303,7 @@ public struct AskAIPanelView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("SUGGESTION · ON DEVICE")
+                Text("SUGGESTION · \(provenanceLabel)")
                     .font(HearthTypography.caption)
                     .foregroundStyle(palette.muted)
                 Text(proposal.proposedText)

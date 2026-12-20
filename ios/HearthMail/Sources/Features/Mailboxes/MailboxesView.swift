@@ -3,14 +3,19 @@ import SwiftUI
 /// Mailboxes drawer/sheet: switch accounts (All, Personal, Studio),
 /// browse folders with live counts, live search, and resume saved drafts into Compose.
 public struct MailboxesView: View {
+    @MainActor static var requestSearchFocus: Bool = false
+
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchQuery: String = ""
+    @State private var searchUnreadOnly: Bool = false
+    @State private var searchStarredOnly: Bool = false
     @State private var selectedFolder: MailboxFolder? = nil
     @State private var previewDraft: DraftMessage? = nil
     @State private var previewIsScheduled: Bool = false
+    @FocusState private var searchFocused: Bool
 
     public init() {}
 
@@ -63,6 +68,12 @@ public struct MailboxesView: View {
                     store.unscheduleDraft(id: draft.id)
                 }
             }
+            .onAppear {
+                if Self.requestSearchFocus {
+                    Self.requestSearchFocus = false
+                    searchFocused = true
+                }
+            }
         }
     }
 
@@ -84,7 +95,8 @@ public struct MailboxesView: View {
                         }
                     }
                 }
-                if !trimmedQuery.isEmpty {
+                if !trimmedQuery.isEmpty || searchUnreadOnly || searchStarredOnly {
+                    searchFilterChips
                     globalSearchResults
                 } else {
                     foldersSection
@@ -157,8 +169,8 @@ public struct MailboxesView: View {
                             }
 
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.muted.opacity(0.7))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.muted)
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 13)
@@ -204,8 +216,8 @@ public struct MailboxesView: View {
                                 .font(HearthTypography.timestamp)
                                 .foregroundStyle(palette.muted)
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.muted.opacity(0.7))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.muted)
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
@@ -236,8 +248,8 @@ public struct MailboxesView: View {
                     .foregroundStyle(palette.ink)
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.muted.opacity(0.7))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.muted)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 13)
@@ -248,26 +260,80 @@ public struct MailboxesView: View {
 
     // MARK: - Live Global Search Results
 
+    private var searchFilterChips: some View {
+        HStack(spacing: 8) {
+            Button {
+                searchUnreadOnly.toggle()
+            } label: {
+                Label("Unread", systemImage: "envelope.badge")
+            }
+            .buttonStyle(HearthChipButtonStyle(isSelected: searchUnreadOnly, palette: palette))
+            .accessibilityIdentifier("searchFilterUnread")
+
+            Button {
+                searchStarredOnly.toggle()
+            } label: {
+                Label("Starred", systemImage: "star")
+            }
+            .buttonStyle(HearthChipButtonStyle(isSelected: searchStarredOnly, palette: palette))
+            .accessibilityIdentifier("searchFilterStarred")
+
+            Spacer()
+
+            if searchUnreadOnly || searchStarredOnly {
+                Button("Clear") {
+                    searchUnreadOnly = false
+                    searchStarredOnly = false
+                }
+                .font(HearthTypography.chip)
+                .foregroundStyle(palette.muted)
+            }
+        }
+    }
+
+    private func threadMatchesSearch(_ thread: MailThread, query q: String) -> Bool {
+        if searchUnreadOnly && !thread.isUnread { return false }
+        if searchStarredOnly && !thread.isStarred { return false }
+        guard !q.isEmpty else { return true }
+        if thread.senderName.lowercased().contains(q) ||
+            thread.senderEmail.lowercased().contains(q) ||
+            thread.subject.lowercased().contains(q) ||
+            thread.preview.lowercased().contains(q) ||
+            thread.category.displayName.lowercased().contains(q) {
+            return true
+        }
+        return thread.messages.contains { msg in
+            msg.senderName.lowercased().contains(q) ||
+            msg.senderEmail.lowercased().contains(q) ||
+            msg.body.lowercased().contains(q)
+        }
+    }
+
+    private func draftMatchesSearch(_ draft: DraftMessage, query q: String) -> Bool {
+        if searchUnreadOnly || searchStarredOnly { return false }
+        guard !q.isEmpty else { return true }
+        return draft.subject.lowercased().contains(q) ||
+            draft.to.lowercased().contains(q) ||
+            draft.cc.lowercased().contains(q) ||
+            draft.bcc.lowercased().contains(q) ||
+            draft.plainBody.lowercased().contains(q)
+    }
+
     private var globalSearchResults: some View {
         let q = trimmedQuery.lowercased()
         let matchingThreads = store.threads.filter { thread in
             (store.selectedAccountId == nil || thread.accountId == store.selectedAccountId) &&
-            (thread.senderName.lowercased().contains(q) ||
-             thread.subject.lowercased().contains(q) ||
-             thread.preview.lowercased().contains(q) ||
-             thread.category.displayName.lowercased().contains(q))
+            threadMatchesSearch(thread, query: q)
         }
         let matchingDrafts = store.drafts(in: .drafts, accountId: store.selectedAccountId).filter { draft in
-            draft.subject.lowercased().contains(q) ||
-            draft.to.lowercased().contains(q) ||
-            draft.plainBody.lowercased().contains(q)
+            draftMatchesSearch(draft, query: q)
         }
 
         return VStack(alignment: .leading, spacing: 14) {
             sectionCaption("\(matchingThreads.count) CONVERSATIONS")
 
             if matchingThreads.isEmpty && matchingDrafts.isEmpty {
-                Text("No matches for “\(trimmedQuery)”.")
+                Text(trimmedQuery.isEmpty ? "No matching conversations." : "No matches for “\(trimmedQuery)”.")
                     .font(HearthTypography.body)
                     .foregroundStyle(palette.muted)
                     .padding(.vertical, 16)
@@ -351,8 +417,10 @@ public struct MailboxesView: View {
         let q = trimmedQuery.lowercased()
         return base.filter {
             $0.senderName.lowercased().contains(q) ||
+            $0.senderEmail.lowercased().contains(q) ||
             $0.subject.lowercased().contains(q) ||
-            $0.preview.lowercased().contains(q)
+            $0.preview.lowercased().contains(q) ||
+            $0.messages.contains { $0.body.lowercased().contains(q) }
         }
     }
 
@@ -363,6 +431,8 @@ public struct MailboxesView: View {
         return base.filter {
             $0.subject.lowercased().contains(q) ||
             $0.to.lowercased().contains(q) ||
+            $0.cc.lowercased().contains(q) ||
+            $0.bcc.lowercased().contains(q) ||
             $0.plainBody.lowercased().contains(q)
         }
     }
@@ -468,8 +538,10 @@ public struct MailboxesView: View {
             TextField(placeholder, text: $searchQuery)
                 .font(HearthTypography.body)
                 .foregroundStyle(palette.ink)
+                .focused($searchFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .accessibilityIdentifier("mailboxSearchField")
             if !searchQuery.isEmpty {
                 Button {
                     searchQuery = ""

@@ -152,7 +152,8 @@ public struct SnoozeSheet: View {
     ]
 
     private func wakeTime(_ index: Int) -> Date {
-        let cal = Calendar.current
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
         let now = Date()
         var time = DateComponents()
         time.hour = [17, 9, 10, 9][index]
@@ -176,6 +177,22 @@ public struct SnoozeSheet: View {
                             .font(HearthTypography.rowSubject)
                             .foregroundStyle(palette.muted)
                             .lineLimit(1)
+
+                        if thread.snoozedUntil != nil {
+                            Button {
+                                store.restoreToInbox(threadId: threadId)
+                                dismiss()
+                            } label: {
+                                Label("Remove snooze", systemImage: "tray.and.arrow.down")
+                                    .font(HearthTypography.control)
+                                    .foregroundStyle(palette.ink)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(14)
+                                    .hearthCard(cornerRadius: 14)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("unsnoozeButton")
+                        }
                     }
 
                     if store.connected {

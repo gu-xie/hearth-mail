@@ -21,7 +21,7 @@ public struct FormatToolbarView: View {
 
     public var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
+            HStack(spacing: 0) {
                 glyphButton(
                     label: "B",
                     font: .system(size: 15, weight: .bold),
@@ -155,7 +155,7 @@ public struct FormatToolbarView: View {
                 .underline(underline)
                 .strikethrough(strikethrough)
                 .foregroundStyle(isActive ? palette.paper : palette.ink)
-                .frame(minWidth: 34, minHeight: 34)
+                .frame(width: 34, height: 34)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(isActive ? palette.ink : Color.clear)
@@ -166,6 +166,8 @@ public struct FormatToolbarView: View {
                             .strokeBorder(palette.ink.opacity(isActive ? 1 : 0.45), lineWidth: 1)
                     }
                 }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
@@ -184,7 +186,7 @@ public struct FormatToolbarView: View {
             Image(systemName: systemName)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(isActive ? palette.paper : palette.ink)
-                .frame(minWidth: 34, minHeight: 34)
+                .frame(width: 34, height: 34)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(isActive ? palette.ink : Color.clear)
@@ -196,6 +198,8 @@ public struct FormatToolbarView: View {
                     }
                 }
                 .opacity(isDisabled ? 0.35 : 1.0)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)

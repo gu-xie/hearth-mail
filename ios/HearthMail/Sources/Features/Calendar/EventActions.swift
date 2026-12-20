@@ -4,13 +4,34 @@ extension CalendarEvent {
     var lastDisplayedDay: Date { isAllDay ? endDate.addingTimeInterval(-1) : endDate }
 
     var timeDescription: String {
-        let calendar = SampleData.referenceCalendar
-        let day = CalendarDateFormatters.fullDayHeading
-        let time = CalendarDateFormatters.timeShort
+        timeDescription(in: .autoupdatingCurrent)
+    }
+
+    func timeDescription(in calendar: Calendar) -> String {
         let single = calendar.isDate(startDate, inSameDayAs: lastDisplayedDay)
-        if isAllDay { return single ? "All day" : "All day through \(day.string(from: lastDisplayedDay))" }
-        if !single { return "\(time.string(from: startDate)) – \(day.string(from: endDate)) at \(time.string(from: endDate))" }
-        return "\(time.string(from: startDate)) – \(time.string(from: endDate)) · \(durationMinutes) min"
+        if isAllDay {
+            return single
+                ? "All day"
+                : "All day through \(CalendarDateFormatters.formatFullDayHeading(lastDisplayedDay, calendar: calendar))"
+        }
+        let startTime = CalendarDateFormatters.formatTimeShort(startDate, calendar: calendar)
+        let endTime = CalendarDateFormatters.formatTimeShort(endDate, calendar: calendar)
+        if !single {
+            let endDay = CalendarDateFormatters.formatFullDayHeading(endDate, calendar: calendar)
+            return "\(startTime) – \(endDay) at \(endTime)"
+        }
+        return "\(startTime) – \(endTime) · \(durationMinutes) min"
+    }
+}
+
+extension HearthAppStore {
+    func relatedThread(for subject: String) -> MailThread? {
+        let trimmed = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let exact = threads.first(where: { $0.subject.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return exact
+        }
+        return threads.first { $0.subject.localizedCaseInsensitiveContains(trimmed) }
     }
 }
 

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum ModelRole: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -65,11 +66,54 @@ struct ModelProfile: Codable, Equatable, Sendable {
     var isHTTP: Bool { URLComponents(string: baseURL)?.scheme?.lowercased() == "http" }
     var summary: String { provider.network ? model : provider.name }
 
+    private static func unwrapIPv6(_ host: String) -> String? {
+        guard host.hasPrefix("[") && host.hasSuffix("]") else { return nil }
+        let bare = String(host.dropFirst().dropLast())
+        var addr6 = in6_addr()
+        return inet_pton(AF_INET6, bare, &addr6) == 1 ? bare : nil
+    }
+
+    private static func matchesHost(_ urlHost: String, _ componentHost: String) -> Bool {
+        if urlHost == componentHost { return true }
+        // On Apple Foundation, URLComponents.host keeps brackets for IPv6 literals
+        // ("[::1]") while URL.host strips them ("::1").
+        if let bare = unwrapIPv6(componentHost) {
+            return urlHost.caseInsensitiveCompare(bare) == .orderedSame
+        }
+        return false
+    }
+
     private func isLAN(_ host: String) -> Bool {
-        let octets = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
-        guard octets.count == 4, octets.map(String.init).joined(separator: ".") == host else { return false }
-        return octets[0] == 10 || octets[0] == 127 || (octets[0] == 192 && octets[1] == 168)
-            || (octets[0] == 172 && (16...31).contains(octets[1]))
+        let lower = host.lowercased()
+        let bare: String
+        if lower.hasPrefix("[") || lower.hasSuffix("]") {
+            guard let unwrapped = Self.unwrapIPv6(lower) else { return false }
+            bare = unwrapped
+        } else {
+            bare = lower
+        }
+        if bare == "localhost" { return true }
+        let octets = bare.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
+        if octets.count == 4, octets.map(String.init).joined(separator: ".") == bare {
+            return octets[0] == 10 || octets[0] == 127 || (octets[0] == 192 && octets[1] == 168)
+                || (octets[0] == 172 && (16...31).contains(octets[1]))
+        }
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, bare, &addr6) == 1 {
+            return withUnsafeBytes(of: &addr6) { raw in
+                let isLoopback = raw.prefix(15).allSatisfy { $0 == 0 } && raw[15] == 1
+                let isULA = (raw[0] & 0xFE) == 0xFC
+                return isLoopback || isULA
+            }
+        }
+        return false
+    }
+
+    private static func hasExplicitVersionSegment(_ path: String) -> Bool {
+        let segments = path.split(separator: "/", omittingEmptySubsequences: true)
+        return segments.contains { segment in
+            segment.range(of: #"^v[0-9]+[a-z0-9]*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        }
     }
 
     func endpoint(for role: ModelRole, key: String) throws -> URL {
@@ -83,6 +127,9 @@ struct ModelProfile: Codable, Equatable, Sendable {
               let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil,
               (1...65535).contains(parts.port ?? 443) else { throw ConnectionError.invalidEndpoint }
+        if (host.hasPrefix("[") || host.hasSuffix("]")), Self.unwrapIPv6(host) == nil {
+            throw ConnectionError.invalidEndpoint
+        }
         guard parts.scheme?.lowercased() == "https" || (isHTTP && isLAN(host) && key.isEmpty)
         else { throw ConnectionError.insecure }
         if (!provider.customURL || host.lowercased() == "api.openai.com") && key.isEmpty {
@@ -100,11 +147,13 @@ struct ModelProfile: Codable, Equatable, Sendable {
         var path = parts.path
         while path.hasSuffix("/") { path.removeLast() }
         if !path.hasSuffix(suffix) {
-            if !path.hasSuffix("/v1") { path += "/v1" }
+            if !Self.hasExplicitVersionSegment(path) { path += "/v1" }
             path += suffix
         }
         parts.path = path
-        guard let url = parts.url, url.host == host else { throw ConnectionError.invalidEndpoint }
+        guard let url = parts.url, let urlHost = url.host, Self.matchesHost(urlHost, host) else {
+            throw ConnectionError.invalidEndpoint
+        }
         return url
     }
 }

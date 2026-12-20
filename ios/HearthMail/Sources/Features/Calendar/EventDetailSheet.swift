@@ -41,11 +41,11 @@ public struct EventDetailSheet: View {
                             .foregroundStyle(palette.ink)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(CalendarDateFormatters.detailDate.string(from: event.startDate))
+                            Text(CalendarDateFormatters.formatDetailDate(event.startDate, calendar: store.activeCalendar))
                                 .font(HearthTypography.letterBody(large: false))
                                 .foregroundStyle(palette.ink)
 
-                            Text(event.timeDescription)
+                            Text(event.timeDescription(in: store.activeCalendar))
                             .font(HearthTypography.body)
                             .foregroundStyle(palette.muted)
                         }
@@ -59,7 +59,7 @@ public struct EventDetailSheet: View {
                             }
                             detailRow(title: "Reminder", value: event.reminderLabel)
                             if let relatedSubject = event.relatedEmailSubject, !relatedSubject.isEmpty {
-                                detailRow(title: "Related email", value: relatedSubject)
+                                relatedEmailRow(subject: relatedSubject)
                             }
                         }
 
@@ -88,6 +88,47 @@ public struct EventDetailSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    private func relatedEmailRow(subject: String) -> some View {
+        let match = store.relatedThread(for: subject)
+        return Group {
+            if let match {
+                Button {
+                    store.selectedThreadId = match.id
+                    store.selectPrimaryTab(.inbox)
+                    dismiss()
+                } label: {
+                    VStack(spacing: 0) {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text("Related email")
+                                .font(HearthTypography.control)
+                                .foregroundStyle(palette.ink)
+                            Spacer()
+                            HStack(spacing: 4) {
+                                Text(subject)
+                                    .font(HearthTypography.body)
+                                    .foregroundStyle(palette.ink)
+                                    .multilineTextAlignment(.trailing)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.muted)
+                            }
+                        }
+                        .padding(.vertical, 13)
+                        .contentShape(Rectangle())
+
+                        Rectangle()
+                            .fill(palette.line)
+                            .frame(height: 1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("relatedEmailLink")
+            } else {
+                detailRow(title: "Related email", value: subject)
+            }
+        }
     }
 
     private func detailRow(title: String, value: String) -> some View {

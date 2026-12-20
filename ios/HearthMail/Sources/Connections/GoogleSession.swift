@@ -92,7 +92,12 @@ final class GoogleSession: GoogleAuthorizing {
             return refreshed
         } catch let error as ConnectionError { throw error }
         catch is CancellationError { throw CancellationError() }
-        catch let error as URLError where error.code == .notConnectedToInternet { throw ConnectionError.offline }
+        catch let error as URLError where [
+            .notConnectedToInternet, .networkConnectionLost, .timedOut,
+            .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed
+        ].contains(error.code) {
+            throw ConnectionError.offline
+        }
         catch { throw ConnectionError.expired }
     }
 

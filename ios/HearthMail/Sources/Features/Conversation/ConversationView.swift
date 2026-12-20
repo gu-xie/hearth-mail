@@ -12,9 +12,11 @@ public struct ConversationView: View {
     @Environment(\.hearthLayoutMode) private var layoutMode
     @Environment(\.hearthLayoutMetrics) private var metrics
     @Environment(\.hearthIsEmbeddedInSplit) private var envEmbeddedInSplit
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var manuallyExpandedIds: Set<String> = []
     @State private var manuallyCollapsedIds: Set<String> = []
     @State private var previewAttachment: MailAttachment? = nil
+    @State private var paneWidth: CGFloat = 0
 
     public init(threadId: String, isEmbeddedInSplit: Bool = false) {
         self.threadId = threadId
@@ -25,9 +27,14 @@ public struct ConversationView: View {
         isEmbeddedInSplit || envEmbeddedInSplit
     }
 
+    private var isCompactReaderPane: Bool {
+        let width = paneWidth > 0 ? paneWidth : metrics.containerSize.width
+        return width > 0 && width < HearthLayoutMetrics.compactReaderPaneThreshold
+    }
+
     private var readerHorizontalPadding: CGFloat {
         if isEmbedded {
-            return 28
+            return isCompactReaderPane ? 14 : 28
         }
         return metrics.isNarrowCover ? 14 : 18
     }
@@ -47,16 +54,23 @@ public struct ConversationView: View {
                         .frame(maxWidth: isEmbedded ? 680 : .infinity, alignment: .leading)
                         .padding(.horizontal, readerHorizontalPadding)
                         .padding(.top, isEmbedded ? 12 : 8)
-                        .padding(.bottom, isEmbedded ? 112 : 16)
+                        .padding(.bottom, isEmbedded ? metrics.bottomScrollClearance : 16)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
                     if !isEmbedded {
-                        Divider()
+                        Divider().overlay(palette.line)
                         actionsSection(thread)
                             .padding(.horizontal, readerHorizontalPadding)
                             .padding(.vertical, 8)
                     }
                 }
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { paneWidth = proxy.size.width }
+                            .onChange(of: proxy.size.width) { _, newWidth in paneWidth = newWidth }
+                    }
+                )
                 .background(palette.paper.ignoresSafeArea())
                 .onChange(of: threadId) { _, _ in
                     manuallyExpandedIds.removeAll()
@@ -118,17 +132,16 @@ public struct ConversationView: View {
 
             Spacer()
 
-            if store.connected {
-                Button {
-                    store.markRead(threadId: thread.id, isRead: thread.isUnread)
-                } label: {
-                    Image(systemName: thread.isUnread ? "envelope.open" : "envelope.badge")
-                        .frame(width: 44, height: 44).foregroundStyle(palette.ink)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(thread.isUnread ? "Mark read" : "Mark unread")
-                .accessibilityIdentifier("toggleRead")
+            Button {
+                store.markRead(threadId: thread.id, isRead: thread.isUnread)
+            } label: {
+                Image(systemName: thread.isUnread ? "envelope.open" : "envelope.badge")
+                    .frame(width: 44, height: 44)
+                    .foregroundStyle(palette.ink)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(thread.isUnread ? "Mark read" : "Mark unread")
+            .accessibilityIdentifier("toggleRead")
 
             Button {
                 store.toggleStar(threadId: thread.id)
@@ -136,18 +149,20 @@ public struct ConversationView: View {
                 HStack(spacing: 5) {
                     Image(systemName: thread.isStarred ? "star.fill" : "star")
                         .foregroundStyle(thread.isStarred ? palette.ember : palette.muted)
-                    Text(thread.isStarred ? "Starred" : "Star")
-                        .font(HearthTypography.control)
-                        .foregroundStyle(palette.ink)
+                    if !isCompactReaderPane {
+                        Text(thread.isStarred ? "Starred" : "Star")
+                            .font(HearthTypography.control)
+                            .foregroundStyle(palette.ink)
+                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, isCompactReaderPane ? 0 : 12)
+                .frame(minWidth: 44, minHeight: 36)
                 .background(palette.chip, in: Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(thread.isStarred ? "Remove star" : "Star conversation")
         }
-        .padding(.horizontal, isEmbedded ? 24 : (metrics.isNarrowCover ? 14 : 16))
+        .padding(.horizontal, isEmbedded ? (isCompactReaderPane ? 14 : 24) : (metrics.isNarrowCover ? 14 : 16))
         .padding(.vertical, 8)
         .background(palette.paper)
     }
@@ -224,17 +239,33 @@ public struct ConversationView: View {
                                 Text(message.senderName)
                                     .font(HearthTypography.senderName)
                                     .foregroundStyle(palette.ink)
+                                    .lineLimit(1)
+                                if isExpanded, !message.senderEmail.isEmpty,
+                                   message.senderEmail.caseInsensitiveCompare(message.senderName) != .orderedSame {
+                                    Text(message.senderEmail)
+                                        .font(HearthTypography.timestamp)
+                                        .foregroundStyle(palette.muted)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
                                 Text(isExpanded ? message.recipientSummary : message.body)
                                     .font(HearthTypography.rowPreview)
                                     .foregroundStyle(palette.muted)
                                     .lineLimit(1)
+                                if isExpanded, !message.ccRecipients.isEmpty {
+                                    Text("Cc: \(message.ccRecipients.joined(separator: ", "))")
+                                        .font(HearthTypography.timestamp)
+                                        .foregroundStyle(palette.muted)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
                             }
                             Spacer()
                             Text(message.timestampLabel)
                                 .font(HearthTypography.timestamp)
                                 .foregroundStyle(palette.muted)
                             Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.caption2.weight(.semibold))
                                 .foregroundStyle(palette.muted)
                         }
                         .padding(14)
@@ -325,6 +356,24 @@ public struct ConversationView: View {
                                 }
                                 .buttonStyle(.plain)
                             }
+
+                            if thread.messages.count > 1 {
+                                HStack(spacing: 8) {
+                                    Spacer()
+                                    Button {
+                                        store.presentedSheet = .compose(store.makeForwardDraft(for: thread, message: message))
+                                    } label: {
+                                        Label("Forward this message", systemImage: "arrowshape.turn.up.right")
+                                            .font(HearthTypography.chip)
+                                            .foregroundStyle(palette.muted)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(palette.chip, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("forwardMessage_\(message.id)")
+                                }
+                            }
                         }
                         .padding(14)
                     }
@@ -338,32 +387,141 @@ public struct ConversationView: View {
     // MARK: - Actions Bar
 
     private func actionsSection(_ thread: MailThread) -> some View {
-        HStack(spacing: 8) {
-            if thread.isInInbox {
-                tool("Archive", "archivebox") { store.archive(threadIds: [thread.id]) }
-                tool("Snooze", "clock") { store.presentedSheet = .snooze(threadId: thread.id) }
+        let showReplyAll = store.canReplyAll(for: thread)
+        let width = paneWidth > 0 ? paneWidth : metrics.containerSize.width
+        let prefersOverflow = dynamicTypeSize.isAccessibilitySize
+            || (width > 0 && width < HearthLayoutMetrics.overflowReaderPaneThreshold)
+        let spacing: CGFloat = isCompactReaderPane ? 6 : 8
+
+        return Group {
+            if prefersOverflow {
+                overflowActionRow(thread, showReplyAll: showReplyAll)
             } else {
-                tool("Move to Inbox", "tray.and.arrow.down") {
-                    store.restoreToInbox(threadId: thread.id)
-                    if !isEmbedded { store.selectedThreadId = nil }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: spacing) {
+                        leadingActionTools(thread)
+                        Spacer(minLength: 4)
+                        if showReplyAll {
+                            tool("Reply All", "arrowshape.turn.up.left.2") {
+                                store.presentedSheet = .compose(store.makeReplyAllDraft(for: thread))
+                            }
+                            .accessibilityIdentifier("readerReplyAll")
+                        }
+                        replyButton(thread, compact: false)
+                    }
+
+                    HStack(spacing: 6) {
+                        leadingActionTools(thread)
+                        Spacer(minLength: 2)
+                        if showReplyAll {
+                            tool("Reply All", "arrowshape.turn.up.left.2") {
+                                store.presentedSheet = .compose(store.makeReplyAllDraft(for: thread))
+                            }
+                            .accessibilityIdentifier("readerReplyAll")
+                        }
+                        replyButton(thread, compact: true)
+                    }
+
+                    overflowActionRow(thread, showReplyAll: showReplyAll)
                 }
             }
-            tool("Forward", "arrowshape.turn.up.right") { store.startForward(of: thread.id) }
-            Spacer(minLength: 0)
-            Button {
-                store.startReply(to: thread.id)
-            } label: {
-                Label("Reply", systemImage: "arrowshape.turn.up.left")
-                    .font(HearthTypography.controlBold)
-                    .lineLimit(1)
-                    .foregroundStyle(palette.paper)
-                    .frame(minWidth: 82, minHeight: 44)
-                    .padding(.horizontal, 10)
-                    .background(palette.ink, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("readerReply")
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("readerActionsBar")
+    }
+
+    private func overflowActionRow(_ thread: MailThread, showReplyAll: Bool) -> some View {
+        HStack(spacing: 8) {
+            Menu {
+                if showReplyAll {
+                    Button {
+                        store.presentedSheet = .compose(store.makeReplyAllDraft(for: thread))
+                    } label: {
+                        Label("Reply All", systemImage: "arrowshape.turn.up.left.2")
+                    }
+                }
+                Button {
+                    store.presentedSheet = .compose(store.makeForwardDraft(for: thread))
+                } label: {
+                    Label("Forward", systemImage: "arrowshape.turn.up.right")
+                }
+                if thread.isInInbox {
+                    Button {
+                        store.presentedSheet = .snooze(threadId: thread.id)
+                    } label: {
+                        Label("Snooze", systemImage: "clock")
+                    }
+                    Button {
+                        store.archive(threadIds: [thread.id])
+                    } label: {
+                        Label("Archive", systemImage: "archivebox")
+                    }
+                } else {
+                    Button {
+                        store.restoreToInbox(threadId: thread.id)
+                        if !isEmbedded { store.selectedThreadId = nil }
+                    } label: {
+                        Label("Move to Inbox", systemImage: "tray.and.arrow.down")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(palette.ink)
+                    .frame(width: 44, height: 44)
+                    .background(palette.chip, in: Circle())
+            }
+            .accessibilityLabel("More actions")
+            .accessibilityIdentifier("readerMoreActions")
+
+            Spacer(minLength: 4)
+
+            ViewThatFits(in: .horizontal) {
+                replyButton(thread, compact: false)
+                replyButton(thread, compact: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func leadingActionTools(_ thread: MailThread) -> some View {
+        if thread.isInInbox {
+            tool("Archive", "archivebox") { store.archive(threadIds: [thread.id]) }
+            tool("Snooze", "clock") { store.presentedSheet = .snooze(threadId: thread.id) }
+        } else {
+            tool("Move to Inbox", "tray.and.arrow.down") {
+                store.restoreToInbox(threadId: thread.id)
+                if !isEmbedded { store.selectedThreadId = nil }
+            }
+        }
+        tool("Forward", "arrowshape.turn.up.right") {
+            store.presentedSheet = .compose(store.makeForwardDraft(for: thread))
+        }
+    }
+
+    private func replyButton(_ thread: MailThread, compact: Bool) -> some View {
+        Button {
+            store.startReply(to: thread.id)
+        } label: {
+            Group {
+                if compact {
+                    Image(systemName: "arrowshape.turn.up.left")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                } else {
+                    Label("Reply", systemImage: "arrowshape.turn.up.left")
+                        .font(HearthTypography.controlBold)
+                        .lineLimit(1)
+                        .frame(minWidth: 82, minHeight: 44)
+                        .padding(.horizontal, 10)
+                }
+            }
+            .foregroundStyle(palette.paper)
+            .background(palette.ink, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reply")
+        .accessibilityIdentifier("readerReply")
     }
 
     private func tool(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
@@ -470,10 +628,11 @@ public struct ConversationEmptyPaneView: View {
     }
 }
 
-/// In-memory attachment preview sheet (matches the trail map / document preview study).
+/// Truthful attachment metadata sheet (avoids rendering placeholder artwork unrelated to the file).
 public struct AttachmentPreviewSheet: View {
     public let attachment: MailAttachment
 
+    @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
     @Environment(\.dismiss) private var dismiss
 
@@ -481,96 +640,97 @@ public struct AttachmentPreviewSheet: View {
         self.attachment = attachment
     }
 
+    private var typeSymbol: String {
+        let mime = attachment.mimeType.lowercased()
+        let name = attachment.filename.lowercased()
+        if mime.hasPrefix("image/") || name.hasSuffix(".png") || name.hasSuffix(".jpg") || name.hasSuffix(".jpeg") || name.hasSuffix(".heic") {
+            return "photo"
+        }
+        if mime == "application/pdf" || name.hasSuffix(".pdf") {
+            return "doc.richtext"
+        }
+        if mime.contains("spreadsheet") || name.hasSuffix(".csv") || name.hasSuffix(".xlsx") {
+            return "tablecells"
+        }
+        if mime.contains("zip") || name.hasSuffix(".zip") {
+            return "doc.zipper"
+        }
+        if mime.hasPrefix("text/") || name.hasSuffix(".txt") || name.hasSuffix(".md") {
+            return "doc.text"
+        }
+        return "paperclip"
+    }
+
+    private var fileExtensionBadge: String {
+        let ext = (attachment.filename as NSString).pathExtension.uppercased()
+        if !ext.isEmpty { return ext }
+        if let subtype = attachment.mimeType.split(separator: "/").last {
+            return String(subtype).uppercased()
+        }
+        return "FILE"
+    }
+
     public var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Stylised vector trail-map / document preview card
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color(hex: 0xE6E9DE))
-
-                        Canvas { context, size in
-                            var lake = Path()
-                            lake.move(to: CGPoint(x: size.width * 0.25, y: 0))
-                            lake.addQuadCurve(
-                                to: CGPoint(x: size.width * 0.42, y: size.height * 0.48),
-                                control: CGPoint(x: size.width * 0.68, y: size.height * 0.3)
-                            )
-                            lake.addQuadCurve(
-                                to: CGPoint(x: size.width * 0.65, y: size.height),
-                                control: CGPoint(x: size.width * 0.22, y: size.height * 0.72)
-                            )
-                            lake.addLine(to: CGPoint(x: size.width, y: size.height))
-                            lake.addLine(to: CGPoint(x: size.width, y: 0))
-                            lake.closeSubpath()
-                            context.fill(lake, with: .color(Color(hex: 0x92BACB)))
-
-                            var trail = Path()
-                            trail.move(to: CGPoint(x: size.width * 0.12, y: size.height * 0.88))
-                            trail.addQuadCurve(
-                                to: CGPoint(x: size.width * 0.24, y: size.height * 0.52),
-                                control: CGPoint(x: size.width * 0.36, y: size.height * 0.70)
-                            )
-                            trail.addQuadCurve(
-                                to: CGPoint(x: size.width * 0.32, y: size.height * 0.20),
-                                control: CGPoint(x: size.width * 0.14, y: size.height * 0.36)
-                            )
-                            context.stroke(
-                                trail,
-                                with: .color(Color(hex: 0x98613F)),
-                                style: StrokeStyle(lineWidth: 3.5, lineCap: .round, dash: [6, 5])
-                            )
-
-                            let markerRect = CGRect(
-                                x: size.width * 0.32 - 6,
-                                y: size.height * 0.20 - 6,
-                                width: 12,
-                                height: 12
-                            )
-                            context.fill(Path(ellipseIn: markerRect), with: .color(Color(hex: 0x20232A)))
+                    VStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(palette.chip)
+                                .frame(width: 72, height: 72)
+                            Image(systemName: typeSymbol)
+                                .font(.system(size: 32, weight: .light))
+                                .foregroundStyle(palette.ink)
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                        VStack {
-                            HStack {
-                                Text("North trail")
-                                    .font(HearthTypography.caption)
-                                    .foregroundStyle(Color(hex: 0x20232A))
-                                    .padding(14)
-                                Spacer()
-                            }
-                            Spacer()
-                            HStack {
-                                Spacer()
-                                Text("Lake")
-                                    .font(HearthTypography.caption)
-                                    .foregroundStyle(Color(hex: 0x20232A))
-                                    .padding(16)
+                        VStack(spacing: 6) {
+                            Text(attachment.filename)
+                                .font(HearthTypography.sectionHeading)
+                                .foregroundStyle(palette.ink)
+                                .multilineTextAlignment(.center)
+                            HStack(spacing: 8) {
+                                HearthTagView(fileExtensionBadge)
+                                Text(attachment.sizeDescription)
+                                    .font(HearthTypography.timestamp)
+                                    .foregroundStyle(palette.muted)
                             }
                         }
                     }
-                    .frame(height: 240)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                    .padding(.horizontal, 16)
+                    .hearthCard(cornerRadius: 16)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(attachment.filename)
-                            .font(HearthTypography.senderName)
-                            .foregroundStyle(palette.ink)
-                        Text("\(attachment.mimeType) · \(attachment.sizeDescription)")
-                            .font(HearthTypography.timestamp)
+                        Text("MIME type")
+                            .font(HearthTypography.caption)
                             .foregroundStyle(palette.muted)
-                        Text(attachment.previewSummary)
+                        Text(attachment.mimeType)
                             .font(HearthTypography.body)
                             .foregroundStyle(palette.ink)
-                            .padding(.top, 4)
+
+                        if !attachment.previewSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Divider().overlay(palette.line).padding(.vertical, 6)
+                            Text("Details")
+                                .font(HearthTypography.caption)
+                                .foregroundStyle(palette.muted)
+                            Text(attachment.previewSummary)
+                                .font(HearthTypography.body)
+                                .foregroundStyle(palette.ink)
+                        }
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .hearthCard(cornerRadius: 16)
 
-                    Text("Previewed locally in memory — never written to unencrypted temp storage.")
-                        .font(HearthTypography.timestamp)
-                        .foregroundStyle(palette.muted)
+                    Text(
+                        store.connected
+                            ? "Full attachment downloads open in Gmail. No remote file was written to this device."
+                            : "Sample attachment metadata only. Preview stays local in memory."
+                    )
+                    .font(HearthTypography.timestamp)
+                    .foregroundStyle(palette.muted)
                 }
                 .padding(18)
             }

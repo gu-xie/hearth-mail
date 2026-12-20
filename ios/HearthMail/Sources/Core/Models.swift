@@ -254,19 +254,40 @@ public struct MailAttachment: Identifiable, Equatable, Codable, Sendable {
     public let mimeType: String
     public let sizeDescription: String
     public let previewSummary: String
+    public let sizeBytes: Int?
+    public let isRemote: Bool
 
     public init(
         id: String,
         filename: String,
         mimeType: String,
         sizeDescription: String,
-        previewSummary: String
+        previewSummary: String,
+        sizeBytes: Int? = nil,
+        isRemote: Bool = false
     ) {
         self.id = id
         self.filename = filename
         self.mimeType = mimeType
         self.sizeDescription = sizeDescription
         self.previewSummary = previewSummary
+        self.sizeBytes = sizeBytes
+        self.isRemote = isRemote
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, filename, mimeType, sizeDescription, previewSummary, sizeBytes, isRemote
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        filename = try c.decode(String.self, forKey: .filename)
+        mimeType = try c.decode(String.self, forKey: .mimeType)
+        sizeDescription = try c.decode(String.self, forKey: .sizeDescription)
+        previewSummary = try c.decode(String.self, forKey: .previewSummary)
+        sizeBytes = try c.decodeIfPresent(Int.self, forKey: .sizeBytes)
+        isRemote = try c.decodeIfPresent(Bool.self, forKey: .isRemote) ?? false
     }
 }
 
@@ -284,11 +305,26 @@ public struct SuggestedCalendarEvent: Equatable, Codable, Sendable {
     }
 }
 
+public struct PendingModelConsentTarget: Hashable, Codable, Sendable {
+    public let threadID: String
+    public let messageID: String
+
+    public init(threadID: String, messageID: String) {
+        self.threadID = threadID
+        self.messageID = messageID
+    }
+}
+
 public struct ThreadMessage: Identifiable, Equatable, Codable, Sendable {
     public let id: String
     public let senderName: String
-    public let senderEmail: String
+    public var senderEmail: String
+    public var replyTo: String
     public let recipientSummary: String
+    public var toRecipients: [String]
+    public var ccRecipients: [String]
+    public var messageIDHeader: String?
+    public var referencesHeader: String?
     public let timestampLabel: String
     public let body: String
     public let isFromMe: Bool
@@ -298,8 +334,13 @@ public struct ThreadMessage: Identifiable, Equatable, Codable, Sendable {
     public init(
         id: String,
         senderName: String,
-        senderEmail: String,
+        senderEmail: String = "",
+        replyTo: String = "",
         recipientSummary: String,
+        toRecipients: [String] = [],
+        ccRecipients: [String] = [],
+        messageIDHeader: String? = nil,
+        referencesHeader: String? = nil,
         timestampLabel: String,
         body: String,
         isFromMe: Bool = false,
@@ -309,12 +350,40 @@ public struct ThreadMessage: Identifiable, Equatable, Codable, Sendable {
         self.id = id
         self.senderName = senderName
         self.senderEmail = senderEmail
+        self.replyTo = replyTo
         self.recipientSummary = recipientSummary
+        self.toRecipients = toRecipients
+        self.ccRecipients = ccRecipients
+        self.messageIDHeader = messageIDHeader
+        self.referencesHeader = referencesHeader
         self.timestampLabel = timestampLabel
         self.body = body
         self.isFromMe = isFromMe
         self.attachments = attachments
         self.suggestedEvent = suggestedEvent
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, senderName, senderEmail, replyTo, recipientSummary, toRecipients, ccRecipients
+        case messageIDHeader, referencesHeader, timestampLabel, body, isFromMe, attachments, suggestedEvent
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        senderName = try c.decode(String.self, forKey: .senderName)
+        senderEmail = try c.decodeIfPresent(String.self, forKey: .senderEmail) ?? ""
+        replyTo = try c.decodeIfPresent(String.self, forKey: .replyTo) ?? ""
+        recipientSummary = try c.decode(String.self, forKey: .recipientSummary)
+        toRecipients = try c.decodeIfPresent([String].self, forKey: .toRecipients) ?? []
+        ccRecipients = try c.decodeIfPresent([String].self, forKey: .ccRecipients) ?? []
+        messageIDHeader = try c.decodeIfPresent(String.self, forKey: .messageIDHeader)
+        referencesHeader = try c.decodeIfPresent(String.self, forKey: .referencesHeader)
+        timestampLabel = try c.decode(String.self, forKey: .timestampLabel)
+        body = try c.decode(String.self, forKey: .body)
+        isFromMe = try c.decodeIfPresent(Bool.self, forKey: .isFromMe) ?? false
+        attachments = try c.decodeIfPresent([MailAttachment].self, forKey: .attachments) ?? []
+        suggestedEvent = try c.decodeIfPresent(SuggestedCalendarEvent.self, forKey: .suggestedEvent)
     }
 }
 
@@ -336,11 +405,16 @@ public struct MailThread: Identifiable, Equatable, Codable, Sendable {
     public var needsReply: Bool
     public var hasDeadline: Bool
     public var isSuspicious: Bool
+    public var isSensitiveContent: Bool
     public var isUncertain: Bool
     public var isArchived: Bool
     public var snoozedUntil: String?
     public var messages: [ThreadMessage]
     var gmail: GmailThreadState?
+
+    public var blocksExternalModel: Bool {
+        isSuspicious || isSensitiveContent
+    }
 
     public var isInInbox: Bool {
         !isArchived && snoozedUntil == nil
@@ -364,6 +438,7 @@ public struct MailThread: Identifiable, Equatable, Codable, Sendable {
         needsReply: Bool = false,
         hasDeadline: Bool = false,
         isSuspicious: Bool = false,
+        isSensitiveContent: Bool = false,
         isUncertain: Bool = false,
         isArchived: Bool = false,
         snoozedUntil: String? = nil,
@@ -386,10 +461,45 @@ public struct MailThread: Identifiable, Equatable, Codable, Sendable {
         self.needsReply = needsReply
         self.hasDeadline = hasDeadline
         self.isSuspicious = isSuspicious
+        self.isSensitiveContent = isSensitiveContent
         self.isUncertain = isUncertain
         self.isArchived = isArchived
         self.snoozedUntil = snoozedUntil
         self.messages = messages
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, accountId, senderName, senderEmail, subject, preview, timestampLabel, ageDays
+        case category, defaultCategory, classificationReason, aiConfidence, isUnread, isStarred
+        case needsReply, hasDeadline, isSuspicious, isSensitiveContent, isUncertain, isArchived
+        case snoozedUntil, messages, gmail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        accountId = try c.decode(String.self, forKey: .accountId)
+        senderName = try c.decode(String.self, forKey: .senderName)
+        senderEmail = try c.decode(String.self, forKey: .senderEmail)
+        subject = try c.decode(String.self, forKey: .subject)
+        preview = try c.decode(String.self, forKey: .preview)
+        timestampLabel = try c.decode(String.self, forKey: .timestampLabel)
+        ageDays = try c.decode(Int.self, forKey: .ageDays)
+        category = try c.decode(MailCategory.self, forKey: .category)
+        defaultCategory = try c.decodeIfPresent(MailCategory.self, forKey: .defaultCategory) ?? category
+        classificationReason = try c.decode(String.self, forKey: .classificationReason)
+        aiConfidence = try c.decodeIfPresent(Double.self, forKey: .aiConfidence) ?? 0.94
+        isUnread = try c.decodeIfPresent(Bool.self, forKey: .isUnread) ?? false
+        isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
+        needsReply = try c.decodeIfPresent(Bool.self, forKey: .needsReply) ?? false
+        hasDeadline = try c.decodeIfPresent(Bool.self, forKey: .hasDeadline) ?? false
+        isSuspicious = try c.decodeIfPresent(Bool.self, forKey: .isSuspicious) ?? false
+        isSensitiveContent = try c.decodeIfPresent(Bool.self, forKey: .isSensitiveContent) ?? false
+        isUncertain = try c.decodeIfPresent(Bool.self, forKey: .isUncertain) ?? false
+        isArchived = try c.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
+        snoozedUntil = try c.decodeIfPresent(String.self, forKey: .snoozedUntil)
+        messages = try c.decodeIfPresent([ThreadMessage].self, forKey: .messages) ?? []
+        gmail = try c.decodeIfPresent(GmailThreadState.self, forKey: .gmail)
     }
 }
 
