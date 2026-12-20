@@ -890,7 +890,7 @@ fn run_plaintext_migration(
 #[allow(clippy::too_many_arguments)]
 fn export_verify_persist_swap(
     db_path: &Path,
-    source_conn: Connection,
+    mut source_conn: Connection,
     source_summary: &DbSummary,
     key_store: &dyn DbKeyStore,
     key: DbKey,
@@ -923,7 +923,7 @@ fn export_verify_persist_swap(
     }
     check_fault(MigrationFaultPoint::AfterStagingCreated)?;
 
-    let export_result = run_sqlcipher_export_with_hook(&source_conn, fault_hook);
+    let export_result = run_sqlcipher_export_with_hook(&mut source_conn, fault_hook);
     match export_result {
         Ok(()) => {}
         Err(ExportOutcome::InjectedFault(msg)) => {
@@ -988,7 +988,7 @@ enum ExportOutcome {
 }
 
 fn run_sqlcipher_export_with_hook(
-    conn: &Connection,
+    conn: &mut Connection,
     fault_hook: Option<&dyn Fn(MigrationFaultPoint) -> std::result::Result<(), String>>,
 ) -> std::result::Result<(), ExportOutcome> {
     if let Some(hook) = fault_hook {
@@ -1004,12 +1004,11 @@ fn run_sqlcipher_export_with_hook(
         // backed by a thread-local hook pointer scoped strictly to this function call with a
         // Drop guard that clears both the progress handler and the thread-local before returning.
         struct ScopedMidExportGuard<'a> {
-            conn: &'a Connection,
+            conn: &'a mut Connection,
         }
         impl Drop for ScopedMidExportGuard<'_> {
             fn drop(&mut self) {
-                self.conn
-                    .progress_handler(0, None::<fn() -> bool>);
+                let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
                 MID_EXPORT_HOOK.with(|cell| {
                     cell.set(None);
                 });
@@ -1017,10 +1016,10 @@ fn run_sqlcipher_export_with_hook(
         }
 
         // Store the trait-object pointer for the exact duration of this call only,
-        // guaranteed to be cleared by `_guard` on both normal return and unwind.
+        // guaranteed to be cleared by `guard` on both normal return and unwind.
         let hook_ptr: *const dyn Fn(MigrationFaultPoint) -> std::result::Result<(), String> = hook;
         // Transmute only the lifetime of the raw pointer for thread-local storage;
-        // `_guard` unconditionally clears it before `hook` borrows end.
+        // `guard` unconditionally clears it before `hook` borrows end.
         #[allow(clippy::type_complexity)]
         let static_ptr: *const (dyn Fn(MigrationFaultPoint) -> std::result::Result<(), String>
                     + 'static) = unsafe { std::mem::transmute(hook_ptr) };
@@ -1028,37 +1027,44 @@ fn run_sqlcipher_export_with_hook(
         MID_EXPORT_HOOK.with(|cell| {
             cell.set(Some(static_ptr));
         });
-        let _guard = ScopedMidExportGuard { conn };
+        let guard = ScopedMidExportGuard { conn };
 
         let fault_msg: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let fault_msg_cb = Arc::clone(&fault_msg);
         let fired = Arc::new(AtomicBool::new(false));
         let fired_cb = Arc::clone(&fired);
 
-        conn.progress_handler(
-            200,
-            Some(move || {
-                if fired_cb.swap(true, Ordering::SeqCst) {
-                    return false;
-                }
-                let ptr_opt = MID_EXPORT_HOOK.with(|cell| cell.get());
-                if let Some(ptr) = ptr_opt {
-                    // SAFETY: `_guard` keeps `hook` alive for the entire duration that
-                    // `MID_EXPORT_HOOK` holds `Some(ptr)` and clears both on drop.
-                    let hook_ref = unsafe { &*ptr };
-                    if let Err(msg) = hook_ref(MigrationFaultPoint::MidExport) {
-                        if let Ok(mut slot) = fault_msg_cb.lock() {
-                            *slot = Some(msg);
-                        }
-                        return true; // Interrupt SQLite mid-export!
+        guard
+            .conn
+            .progress_handler(
+                200,
+                Some(move || {
+                    if fired_cb.swap(true, Ordering::SeqCst) {
+                        return false;
                     }
-                }
-                false
-            }),
-        );
+                    let ptr_opt = MID_EXPORT_HOOK.with(|cell| cell.get());
+                    if let Some(ptr) = ptr_opt {
+                        // SAFETY: `guard` keeps `hook` alive for the entire duration that
+                        // `MID_EXPORT_HOOK` holds `Some(ptr)` and clears both on drop.
+                        let hook_ref = unsafe { &*ptr };
+                        if let Err(msg) = hook_ref(MigrationFaultPoint::MidExport) {
+                            if let Ok(mut slot) = fault_msg_cb.lock() {
+                                *slot = Some(msg);
+                            }
+                            return true; // Interrupt SQLite mid-export!
+                        }
+                    }
+                    false
+                }),
+            )
+            .map_err(|e| {
+                ExportOutcome::SqliteError(format!("failed installing progress handler: {e}"))
+            })?;
 
-        let res = conn.query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()));
-        drop(_guard);
+        let res = guard
+            .conn
+            .query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()));
+        drop(guard);
 
         if let Some(msg) = fault_msg.lock().ok().and_then(|mut g| g.take()) {
             return Err(ExportOutcome::InjectedFault(msg));
