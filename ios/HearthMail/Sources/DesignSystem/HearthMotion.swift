@@ -220,6 +220,86 @@ private struct HearthSheetChromeModifier: ViewModifier {
     }
 }
 
+/// Native UIKit directional horizontal pan recognizer for iOS 18+ that fails immediately
+/// on vertical movement (`gestureRecognizerShouldBegin`), so parent `ScrollView` scrolling
+/// is never blocked, delayed, or hijacked by row/reader swipe gestures.
+@available(iOS 18.0, *)
+public struct HearthHorizontalPanGesture: UIGestureRecognizerRepresentable {
+    public let horizontalBias: CGFloat
+    public let minimumVelocity: CGFloat
+    public let onChanged: (_ translationX: CGFloat, _ startX: CGFloat) -> Void
+    public let onEnded: (_ translationX: CGFloat, _ velocityX: CGFloat, _ startX: CGFloat) -> Void
+    public let onCancelled: () -> Void
+
+    public init(
+        horizontalBias: CGFloat = 1.35,
+        minimumVelocity: CGFloat = 12,
+        onChanged: @escaping (_ translationX: CGFloat, _ startX: CGFloat) -> Void,
+        onEnded: @escaping (_ translationX: CGFloat, _ velocityX: CGFloat, _ startX: CGFloat) -> Void,
+        onCancelled: @escaping () -> Void
+    ) {
+        self.horizontalBias = horizontalBias
+        self.minimumVelocity = minimumVelocity
+        self.onChanged = onChanged
+        self.onEnded = onEnded
+        self.onCancelled = onCancelled
+    }
+
+    public final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var horizontalBias: CGFloat
+        var minimumVelocity: CGFloat
+        var startX: CGFloat = 0
+
+        init(horizontalBias: CGFloat, minimumVelocity: CGFloat) {
+            self.horizontalBias = horizontalBias
+            self.minimumVelocity = minimumVelocity
+        }
+
+        public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            let isHorizontal = abs(v.x) > abs(v.y) * horizontalBias && abs(v.x) > minimumVelocity
+            if isHorizontal {
+                let loc = pan.location(in: pan.view)
+                let trans = pan.translation(in: pan.view)
+                startX = loc.x - trans.x
+            }
+            return isHorizontal
+        }
+    }
+
+    public func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator(horizontalBias: horizontalBias, minimumVelocity: minimumVelocity)
+    }
+
+    public func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        pan.maximumNumberOfTouches = 1
+        return pan
+    }
+
+    public func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.horizontalBias = horizontalBias
+        context.coordinator.minimumVelocity = minimumVelocity
+    }
+
+    public func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let tx = recognizer.translation(in: recognizer.view).x
+        let vx = recognizer.velocity(in: recognizer.view).x
+        switch recognizer.state {
+        case .began, .changed:
+            onChanged(tx, context.coordinator.startX)
+        case .ended:
+            onEnded(tx, vx, context.coordinator.startX)
+        case .cancelled, .failed:
+            onCancelled()
+        default:
+            break
+        }
+    }
+}
+
 public extension View {
     func hearthElevation(_ elevation: HearthElevation) -> some View {
         modifier(HearthElevationModifier(elevation: elevation))
