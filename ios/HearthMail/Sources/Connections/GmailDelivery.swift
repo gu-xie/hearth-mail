@@ -53,8 +53,10 @@ extension HearthAppStore {
     /// is possible until the single POST, including during token refresh.
     func beginGmailSend(_ intent: UserInitiatedSend, retryConfirmed: Bool = false) -> Task<GmailSendResult, Never>? {
         let draft = intent.draft
-        guard let session = connection, !session.requiresSetup, !session.disconnectPending, !signingIn, delivery == nil,
-              session.account.id == draft.googleOwnerID, intent.userConfirmedSend, validationError(for: draft) == nil,
+        guard let session = resolveGoogleConnection(forAccountID: draft.accountId, ownerID: draft.googleOwnerID),
+              !session.requiresSetup, !session.disconnectPending, !signingIn, delivery == nil,
+              (draft.googleOwnerID == nil || session.account.id == draft.googleOwnerID),
+              intent.userConfirmedSend, validationError(for: draft) == nil,
               !needsSendConfirmation(draft.id) || retryConfirmed, saveDraft(draft) else { return nil }
 
         let attempt = UUID()
@@ -113,23 +115,30 @@ extension HearthAppStore {
             let token = try await services.auth.accessToken(for: account)
             try Task.checkCancellation()
             try await waitWhileSendPaused(attempt: attempt)
-            guard delivery?.id == attempt, connection?.account.id == account.id,
-                  connection?.disconnectPending != true,
+            guard delivery?.id == attempt,
+                  let activeSession = connection(forGoogleID: account.id),
+                  !activeSession.disconnectPending,
                   let index = drafts.firstIndex(where: { $0.id == draft.id }) else {
-                return connection?.disconnectPending == true ? .failed(.storage) : .cancelled
+                return connection(forGoogleID: account.id)?.disconnectPending == true ? .failed(.storage) : .cancelled
             }
-            let message = try GmailOutbound(intent, account: account, attempt: attempt)
+            var sendDraft = draft
+            if let localThreadID = draft.replyToThreadId,
+               let remoteID = thread(byId: localThreadID)?.gmail?.remoteThreadID {
+                sendDraft.replyToThreadId = remoteID
+            }
+            let sendIntent = UserInitiatedSend(draft: sendDraft, userConfirmedSend: true) ?? intent
+            let message = try GmailOutbound(sendIntent, account: account, attempt: attempt)
             priorUncertain = drafts[index].unconfirmedSend
             // Crash safety. A lost response must never turn a manual send into
             // an automatic retry or silently invite a duplicate on relaunch.
             drafts[index].unconfirmedSend = attempt
             guard persistMailbox() else { return .failed(.storage) }
-            guard connection?.disconnectPending != true else { return .failed(.storage) }
+            guard connection(forGoogleID: account.id)?.disconnectPending != true else { return .failed(.storage) }
             delivery?.submitted = true
             noteRequest("Gmail", "Send one message at your request")
             let receipt = try await services.gmail.send(message, token: token)
-            guard delivery?.id == attempt, connection?.account.id == account.id else { return .uncertain }
-            recordSent(draft, receipt: receipt, parent: message.threadId, sentMessageID: message.messageID, account: account)
+            guard delivery?.id == attempt, connection(forGoogleID: account.id) != nil else { return .uncertain }
+            recordSent(draft, receipt: receipt, parent: draft.replyToThreadId ?? message.threadId, sentMessageID: message.messageID, account: account)
             return .sent
         } catch is CancellationError {
             guard delivery?.id == attempt else { return .cancelled }
@@ -138,7 +147,9 @@ extension HearthAppStore {
         } catch {
             guard delivery?.id == attempt else { return .cancelled }
             let failure = error as? ConnectionError ?? .unavailable
-            if failure == .expired || failure == .wrongAccount || failure == .permissions { connection?.problem = failure }
+            if failure == .expired || failure == .wrongAccount || failure == .permissions {
+                mutateConnection(forGoogleID: account.id) { $0.problem = failure }
+            }
             if delivery?.submitted == true {
                 // Only explicit rejections prove that Google did not accept the message.
                 guard [.expired, .forbidden, .limited, .rejectedMessage, .missing].contains(failure),
@@ -181,7 +192,10 @@ extension HearthAppStore {
         sent.unconfirmedSend = nil
         sent.updatedAt = Date()
         sentDrafts = [sent] + sentDrafts.prefix(99)
-        if let parent, parent == receipt.threadId, let index = threads.firstIndex(where: { $0.id == parent }) {
+        if let parent,
+           let index = threads.firstIndex(where: {
+               $0.id == parent || ($0.accountId == account.mailboxID && $0.gmail?.remoteThreadID == receipt.threadId)
+           }) {
             if !threads[index].messages.contains(where: { $0.id == receipt.id }) {
                 let references: String? = {
                     guard let reply = sent.gmailReply, let parentID = reply.parent else { return nil }

@@ -64,7 +64,7 @@ public struct HearthMailApp: App {
                 }
                 guard newPhase == .active, initialized, !isPreviewRoute, !store.signingIn, !isHostedTest else { return }
                 if store.storageBlocked { store.restoreAccount() }
-                else if store.connected && store.connection?.busy == false { store.refreshMailbox() }
+                else if store.connected && !store.anyConnectionBusy { store.refreshMailbox() }
             }
             .overlay {
                 if phase != .active && store.connected {

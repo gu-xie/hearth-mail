@@ -19,12 +19,27 @@ final class GoogleCalendarTests: XCTestCase {
         return await app.applyCalendarEdit(.save(input, creationID: id, replacing: old), sourceID: sourceID)
     }
 
-    func testConsentIsSeparateAndNoScopeEscalationOnRefresh() async throws {
+    func testUnifiedConnectSyncsCalendarAutomaticallyWithoutScopeEscalation() async throws {
         let f = ConnectionFixture()
         let app = await f.ready()
-        app.refreshCalendar()
-        XCTAssertNil(app.calendarWorker)
-        XCTAssertEqual(f.identity.calendarRequests, [])
+        await app.calendarWorker?.value
+        // Unified Gmail sign-in automatically syncs primary calendar without a second click
+        // and never escalates scopes (`requestAccess == false`) during automatic refresh.
+        XCTAssertEqual(f.identity.calendarRequests, [false])
+        XCTAssertEqual(app.calendarLink?.selectedIDs, ["home"])
+        XCTAssertEqual(app.calendarLink?.sources.map(\.id), ["home", "studio"])
+        XCTAssertEqual(app.calendarLink?.writable.map(\.id), ["home"])
+        XCTAssertNil(app.connection?.calendarProblem)
+        XCTAssertEqual(app.inboxThreads.count, 1)
+
+        // Turning off Calendar keeps it off across background refreshes until explicitly re-enabled.
+        app.turnOffCalendar()
+        XCTAssertNil(app.calendarLink)
+        await app.refreshAndWait()
+        XCTAssertEqual(f.identity.calendarRequests, [false])
+        XCTAssertNil(app.calendarLink)
+
+        // Explicit reconnect when user had declined Calendar permission reports calendarProblem without breaking Mail.
         f.identity.calendarFailure = .calendarPermission
         app.refreshCalendar(requestAccess: true)
         await app.calendarWorker?.value
@@ -32,21 +47,23 @@ final class GoogleCalendarTests: XCTestCase {
         XCTAssertEqual(app.connection?.calendarProblem, .calendarPermission)
         XCTAssertEqual(app.inboxThreads.count, 1)
         XCTAssertNil(app.connection?.problem)
+
+        // Restoring permission syncs cleanly, and later revoked permission on refresh preserves cached events without escalating.
         f.identity.calendarFailure = nil
         app.refreshCalendar(requestAccess: true)
         await app.calendarWorker?.value
         XCTAssertEqual(app.calendarLink?.selectedIDs, ["home"])
-        XCTAssertEqual(app.calendarLink?.sources.map(\.id), ["home", "studio"])
-        XCTAssertEqual(app.calendarLink?.writable.map(\.id), ["home"])
-        XCTAssertTrue(app.connection?.calendarProblem == nil)
         f.identity.calendarFailure = .calendarPermission
         await app.refreshAndWait()
-        XCTAssertEqual(f.identity.calendarRequests, [true, true, false])
+        XCTAssertEqual(f.identity.calendarRequests, [false, true, true, false])
         XCTAssertEqual(app.calendarEvents.count, 7)
         XCTAssertNil(app.connection?.problem)
         XCTAssertFalse(app.networkLog.contains { $0.detail.contains("Design review") || $0.detail.contains("example.com") })
         XCTAssertEqual(Set(GoogleSession.calendarScopes), Set(["https://www.googleapis.com/auth/calendar.calendarlist.readonly",
                                                                "https://www.googleapis.com/auth/calendar.events"]))
+        XCTAssertTrue(GoogleSession.unifiedScopes.contains(GoogleSession.mailScope))
+        XCTAssertTrue(GoogleSession.unifiedScopes.contains(GoogleSession.contactsScope))
+        XCTAssertTrue(GoogleSession.calendarScopes.allSatisfy { GoogleSession.unifiedScopes.contains($0) })
     }
 
     func testPaginatedWindowsMultipleCalendarsAndLocalEventIsolation() async throws {
@@ -54,7 +71,8 @@ final class GoogleCalendarTests: XCTestCase {
         let app = await ready(f)
         let link = try XCTUnwrap(app.calendarLink)
         XCTAssertTrue(link.covers(CalendarFixture.day))
-        let first = await f.transport.requests.filter { $0.url?.path.hasSuffix("/events") == true }
+        let allEvents = await f.transport.requests.filter { $0.url?.path.hasSuffix("/events") == true }
+        let first = Array(allEvents.suffix(2))
         XCTAssertEqual(first.count, 2)
         for request in first {
             let url = try XCTUnwrap(request.url)

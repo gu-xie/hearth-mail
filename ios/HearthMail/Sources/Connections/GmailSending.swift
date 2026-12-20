@@ -136,7 +136,7 @@ struct GmailOutbound: Encodable, Sendable {
     }
 
     static func validate(_ draft: DraftMessage) -> String? {
-        guard draft.accountId == "google", draft.scheduledFor == nil, draft.attachments.isEmpty else {
+        guard GoogleAccount.isGoogleMailboxID(draft.accountId), draft.scheduledFor == nil, draft.attachments.isEmpty else {
             return "Only immediate messages without attachments can be sent from Gmail here."
         }
         guard !draft.subject.contains(where: \.isNewline),

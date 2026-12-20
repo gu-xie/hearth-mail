@@ -13,7 +13,9 @@ public struct RootNavigationView: View {
     @Environment(\.hearthPalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var rawSafeAreaInsets: EdgeInsets = EdgeInsets()
+    @State private var readerDismissProgress: CGFloat = 0
 
     public init() {}
 
@@ -145,10 +147,21 @@ public struct RootNavigationView: View {
                         }
 
                         if layoutMode == .compact, store.activeTab != .calendar, let threadId = store.selectedThreadId {
-                            ConversationView(threadId: threadId)
-                                .environment(\.hearthIsEmbeddedInSplit, false)
-                                .transition(.move(edge: .trailing))
-                                .zIndex(2)
+                            Color.black
+                                .opacity(reduceMotion ? 0 : 0.14 * Double(max(0, 1 - readerDismissProgress)))
+                                .ignoresSafeArea()
+                                .allowsHitTesting(false)
+                                .zIndex(1.5)
+
+                            ConversationView(
+                                threadId: threadId,
+                                onInteractiveDismissProgress: { progress in
+                                    readerDismissProgress = progress
+                                }
+                            )
+                            .environment(\.hearthIsEmbeddedInSplit, false)
+                            .transition(.move(edge: .trailing))
+                            .zIndex(2)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -181,10 +194,21 @@ public struct RootNavigationView: View {
 
                 // Full-screen Conversation reader overlay in Compact mode only
                 if layoutMode == .compact, store.activeTab != .calendar, let threadId = store.selectedThreadId {
-                    ConversationView(threadId: threadId)
-                        .environment(\.hearthIsEmbeddedInSplit, false)
-                        .transition(.move(edge: .trailing))
-                        .zIndex(4)
+                    Color.black
+                        .opacity(reduceMotion ? 0 : 0.14 * Double(max(0, 1 - readerDismissProgress)))
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .zIndex(3.5)
+
+                    ConversationView(
+                        threadId: threadId,
+                        onInteractiveDismissProgress: { progress in
+                            readerDismissProgress = progress
+                        }
+                    )
+                    .environment(\.hearthIsEmbeddedInSplit, false)
+                    .transition(.move(edge: .trailing))
+                    .zIndex(4)
                 }
             }
 
@@ -193,19 +217,27 @@ public struct RootNavigationView: View {
                 .accessibilityHidden(store.presentedSheet != nil)
                 .zIndex(5)
         }
-        .animation(.easeOut(duration: 0.22), value: store.selectedThreadId)
+        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88), value: store.selectedThreadId)
+        .onChange(of: store.selectedThreadId) { _, newValue in
+            if newValue == nil { readerDismissProgress = 0 }
+        }
     }
 
     // MARK: - Compact Single-Pane Workspace (Preserved 100%)
 
     private var compactWorkspace: some View {
         let isInboxActive = store.activeTab != .calendar
+        let readerOpen = store.selectedThreadId != nil && isInboxActive
+        let inboxParallax: CGFloat = {
+            guard !reduceMotion, readerOpen else { return 0 }
+            return -28 * max(0, 1 - readerDismissProgress)
+        }()
         return ZStack {
             InboxView()
                 .opacity(isInboxActive ? 1 : 0)
-                .offset(x: isInboxActive ? 0 : -28)
-                .allowsHitTesting(isInboxActive)
-                .accessibilityHidden(!isInboxActive)
+                .offset(x: isInboxActive ? inboxParallax : -28)
+                .allowsHitTesting(isInboxActive && !readerOpen)
+                .accessibilityHidden(!isInboxActive || readerOpen)
 
             CalendarView()
                 .opacity(isInboxActive ? 0 : 1)
@@ -215,7 +247,7 @@ public struct RootNavigationView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .animation(.timingCurve(0.2, 0.8, 0.2, 1.0, duration: 0.24), value: store.activeTab)
+        .animation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1.0, duration: 0.24), value: store.activeTab)
     }
 
     // MARK: - Duo Adaptive Split Workspace

@@ -11,13 +11,15 @@ struct GmailChange: Codable, Equatable, Sendable, Identifiable {
     let label: Label
     let add: Bool
     var threadID: String?
+    var accountID: String?
 
-    init(_ label: Label, add: Bool, ids: [String], threadID: String? = nil) {
+    init(_ label: Label, add: Bool, ids: [String], threadID: String? = nil, accountID: String? = nil) {
         id = UUID()
         self.ids = ids
         self.label = label
         self.add = add
         self.threadID = threadID
+        self.accountID = accountID
     }
 }
 
@@ -119,6 +121,7 @@ struct GmailThreadState: Codable, Equatable, Sendable {
     var failedModelRevision: UUID?
     var wakeAt: Date?
     var reply: GmailReply?
+    var remoteThreadID: String?
 
     init(
         historyID: String? = nil,
@@ -135,7 +138,8 @@ struct GmailThreadState: Codable, Equatable, Sendable {
         permittedMessageIDs: Set<String> = [],
         failedModelRevision: UUID? = nil,
         wakeAt: Date? = nil,
-        reply: GmailReply? = nil
+        reply: GmailReply? = nil,
+        remoteThreadID: String? = nil
     ) {
         self.historyID = historyID
         self.received = received
@@ -152,12 +156,13 @@ struct GmailThreadState: Codable, Equatable, Sendable {
         self.failedModelRevision = failedModelRevision
         self.wakeAt = wakeAt
         self.reply = reply
+        self.remoteThreadID = remoteThreadID
     }
 
     enum CodingKeys: String, CodingKey {
         case historyID, received, inboxIDs, unreadIDs, starredIDs, allMessageIDs, restorableIDs, manuallySorted
         case replyOverride, classifiedBy, permittedModel, permittedMessageIDs
-        case failedModelRevision, wakeAt, reply
+        case failedModelRevision, wakeAt, reply, remoteThreadID
     }
 
     init(from decoder: Decoder) throws {
@@ -177,6 +182,7 @@ struct GmailThreadState: Codable, Equatable, Sendable {
         failedModelRevision = try c.decodeIfPresent(UUID.self, forKey: .failedModelRevision)
         wakeAt = try c.decodeIfPresent(Date.self, forKey: .wakeAt)
         reply = try c.decodeIfPresent(GmailReply.self, forKey: .reply)
+        remoteThreadID = try c.decodeIfPresent(String.self, forKey: .remoteThreadID)
     }
 }
 
@@ -289,7 +295,7 @@ struct GmailClient: Sendable {
         let resultSizeEstimate: Int?
     }
 
-    func fetch(token: String, limit: Int, cached: [MailThread], pageToken: String? = nil,
+    func fetch(token: String, accountID: String = "google", limit: Int, cached: [MailThread], pageToken: String? = nil,
                now: Date = Date(), calendar: Calendar = .autoupdatingCurrent) async throws -> GmailPage {
         var query = [URLQueryItem(name: "labelIds", value: "INBOX"),
                      URLQueryItem(name: "maxResults", value: String(min(max(1, limit), Self.maximum))),
@@ -300,7 +306,7 @@ struct GmailClient: Sendable {
         let data = try await transport.data(for: request("threads", token: token, query: query))
         guard let listing = try? JSONDecoder().decode(Inbox.self, from: data),
               listing.threads != nil || listing.resultSizeEstimate == 0 else { throw ConnectionError.invalidResponse }
-        let cache = Dictionary(cached.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let cache = Dictionary(cached.map { ($0.gmail?.remoteThreadID ?? $0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var seen = Set<String>()
         let refs = (listing.threads ?? []).filter { seen.insert($0.id).inserted }
         var results: [MailThread] = []
@@ -316,7 +322,7 @@ struct GmailClient: Sendable {
                             previous.timestampLabel = GmailThread.label(received, now, calendar: calendar)
                             return previous
                         }
-                        return try await conversation(ref.id, token: token, now: now, calendar: calendar)
+                        return try await conversation(ref.id, accountID: accountID, token: token, now: now, calendar: calendar)
                     }
                 }
                 var page: [MailThread] = []
@@ -326,12 +332,12 @@ struct GmailClient: Sendable {
             results.append(contentsOf: group)
         }
         let order = Dictionary(uniqueKeysWithValues: refs.enumerated().map { ($1.id, $0) })
-        results.sort { order[$0.id, default: 0] < order[$1.id, default: 0] }
+        results.sort { order[$0.gmail?.remoteThreadID ?? $0.id, default: 0] < order[$1.gmail?.remoteThreadID ?? $1.id, default: 0] }
         let next = listing.nextPageToken?.isEmpty == false ? listing.nextPageToken : nil
         return GmailPage(threads: results, hasMore: next != nil, nextPageToken: next)
     }
 
-    private func conversation(_ id: String, token: String, now: Date, calendar: Calendar) async throws -> MailThread? {
+    private func conversation(_ id: String, accountID: String, token: String, now: Date, calendar: Calendar) async throws -> MailThread? {
         guard !id.isEmpty, id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })
         else { throw ConnectionError.invalidResponse }
         let req = request("threads/\(id)", token: token, query: [URLQueryItem(name: "format", value: "full")])
@@ -340,6 +346,6 @@ struct GmailClient: Sendable {
         catch ConnectionError.missing { return nil } // Removed between list and get.
         guard let thread = try? JSONDecoder().decode(GmailThread.self, from: data), thread.id == id
         else { throw ConnectionError.invalidResponse }
-        return thread.mail(now: now, calendar: calendar)
+        return thread.mail(accountID: accountID, now: now, calendar: calendar)
     }
 }

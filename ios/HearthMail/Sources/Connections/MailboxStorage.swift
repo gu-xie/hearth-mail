@@ -1,15 +1,68 @@
 import Foundation
 import Security
 
-/// One account and its queue are committed together. An interrupted write
+/// Per-account sync state persisted inside `MailboxSnapshot` so multiple Gmail
+/// accounts commit atomically with their pending queues, calendars, and contacts.
+struct AccountSnapshot: Codable {
+    let account: GoogleAccount
+    var pending: [GmailChange] = []
+    var lastSync: Date?
+    var hasMore = false
+    var limit = GmailClient.pageSize
+    var calendarLink: CalendarLink?
+    var calendarDisabledByUser = false
+    var seenMessageIDs: Set<String> = []
+    var quarantined: [QuarantinedGmailChange]?
+    var triage: [String: ThreadTriageRecord]?
+    var nextPageToken: String?
+    var retryAfterDeadline: Date?
+    var disconnectPending = false
+    var contacts: [SyncedContact]?
+
+    init(
+        account: GoogleAccount,
+        pending: [GmailChange] = [],
+        lastSync: Date? = nil,
+        hasMore: Bool = false,
+        limit: Int = GmailClient.pageSize,
+        calendarLink: CalendarLink? = nil,
+        calendarDisabledByUser: Bool = false,
+        seenMessageIDs: Set<String> = [],
+        quarantined: [QuarantinedGmailChange]? = nil,
+        triage: [String: ThreadTriageRecord]? = nil,
+        nextPageToken: String? = nil,
+        retryAfterDeadline: Date? = nil,
+        disconnectPending: Bool = false,
+        contacts: [SyncedContact]? = nil
+    ) {
+        self.account = account
+        self.pending = pending
+        self.lastSync = lastSync
+        self.hasMore = hasMore
+        self.limit = limit
+        self.calendarLink = calendarLink
+        self.calendarDisabledByUser = calendarDisabledByUser
+        self.seenMessageIDs = seenMessageIDs
+        self.quarantined = quarantined
+        self.triage = triage
+        self.nextPageToken = nextPageToken
+        self.retryAfterDeadline = retryAfterDeadline
+        self.disconnectPending = disconnectPending
+        self.contacts = contacts
+    }
+}
+
+/// All connected Google accounts and their queues are committed together. An interrupted write
 /// cannot leave operations from a previous identity in another mailbox.
 struct MailboxSnapshot: Codable {
     let account: GoogleAccount
+    var additionalAccounts: [AccountSnapshot]?
     var threads: [MailThread] = []
     var pending: [GmailChange] = []
     var drafts: [DraftMessage] = []
     var history: [HistoryRecord] = []
     var calendar: [CalendarEvent] = []
+    var contacts: [SyncedContact]?
     var rules = SampleData.defaultSweepRules
     var requiresSetup = true
     var lastSync: Date?
@@ -17,6 +70,7 @@ struct MailboxSnapshot: Codable {
     var limit = GmailClient.pageSize
     var sent: [DraftMessage]?
     var calendarLink: CalendarLink?
+    var calendarDisabledByUser = false
     var seenMessageIDs: Set<String> = []
     var quarantined: [QuarantinedGmailChange]?
     var triage: [String: ThreadTriageRecord]?
@@ -27,11 +81,13 @@ struct MailboxSnapshot: Codable {
 
     init(
         account: GoogleAccount,
+        additionalAccounts: [AccountSnapshot]? = nil,
         threads: [MailThread] = [],
         pending: [GmailChange] = [],
         drafts: [DraftMessage] = [],
         history: [HistoryRecord] = [],
         calendar: [CalendarEvent] = [],
+        contacts: [SyncedContact]? = nil,
         rules: [SweepRule] = SampleData.defaultSweepRules,
         requiresSetup: Bool = true,
         lastSync: Date? = nil,
@@ -39,6 +95,7 @@ struct MailboxSnapshot: Codable {
         limit: Int = GmailClient.pageSize,
         sent: [DraftMessage]? = nil,
         calendarLink: CalendarLink? = nil,
+        calendarDisabledByUser: Bool = false,
         seenMessageIDs: Set<String> = [],
         quarantined: [QuarantinedGmailChange]? = nil,
         triage: [String: ThreadTriageRecord]? = nil,
@@ -48,11 +105,13 @@ struct MailboxSnapshot: Codable {
         sampleAutomaticSorting: Bool? = nil
     ) {
         self.account = account
+        self.additionalAccounts = additionalAccounts
         self.threads = threads
         self.pending = pending
         self.drafts = drafts
         self.history = history
         self.calendar = calendar
+        self.contacts = contacts
         self.rules = rules
         self.requiresSetup = requiresSetup
         self.lastSync = lastSync
@@ -60,6 +119,7 @@ struct MailboxSnapshot: Codable {
         self.limit = limit
         self.sent = sent
         self.calendarLink = calendarLink
+        self.calendarDisabledByUser = calendarDisabledByUser
         self.seenMessageIDs = seenMessageIDs
         self.quarantined = quarantined
         self.triage = triage
@@ -69,9 +129,29 @@ struct MailboxSnapshot: Codable {
         self.sampleAutomaticSorting = sampleAutomaticSorting
     }
 
+    var allAccountSnapshots: [AccountSnapshot] {
+        let primary = AccountSnapshot(
+            account: account,
+            pending: pending,
+            lastSync: lastSync,
+            hasMore: hasMore,
+            limit: limit,
+            calendarLink: calendarLink,
+            calendarDisabledByUser: calendarDisabledByUser,
+            seenMessageIDs: seenMessageIDs,
+            quarantined: quarantined,
+            triage: triage,
+            nextPageToken: nextPageToken,
+            retryAfterDeadline: retryAfterDeadline,
+            disconnectPending: disconnectPending,
+            contacts: contacts
+        )
+        return [primary] + (additionalAccounts ?? [])
+    }
+
     enum CodingKeys: String, CodingKey {
-        case account, threads, pending, drafts, history, calendar, rules
-        case requiresSetup, lastSync, hasMore, limit, sent, calendarLink
+        case account, additionalAccounts, threads, pending, drafts, history, calendar, contacts, rules
+        case requiresSetup, lastSync, hasMore, limit, sent, calendarLink, calendarDisabledByUser
         case seenMessageIDs, quarantined, triage, nextPageToken, retryAfterDeadline
         case disconnectPending, sampleAutomaticSorting
     }
@@ -79,11 +159,13 @@ struct MailboxSnapshot: Codable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         account = try c.decode(GoogleAccount.self, forKey: .account)
+        additionalAccounts = try c.decodeIfPresent([AccountSnapshot].self, forKey: .additionalAccounts)
         threads = try c.decodeIfPresent([MailThread].self, forKey: .threads) ?? []
         pending = try c.decodeIfPresent([GmailChange].self, forKey: .pending) ?? []
         drafts = try c.decodeIfPresent([DraftMessage].self, forKey: .drafts) ?? []
         history = try c.decodeIfPresent([HistoryRecord].self, forKey: .history) ?? []
         calendar = try c.decodeIfPresent([CalendarEvent].self, forKey: .calendar) ?? []
+        contacts = try c.decodeIfPresent([SyncedContact].self, forKey: .contacts)
         rules = try c.decodeIfPresent([SweepRule].self, forKey: .rules) ?? SampleData.defaultSweepRules
         requiresSetup = try c.decodeIfPresent(Bool.self, forKey: .requiresSetup) ?? true
         lastSync = try c.decodeIfPresent(Date.self, forKey: .lastSync)
@@ -91,6 +173,7 @@ struct MailboxSnapshot: Codable {
         limit = try c.decodeIfPresent(Int.self, forKey: .limit) ?? GmailClient.pageSize
         sent = try c.decodeIfPresent([DraftMessage].self, forKey: .sent)
         calendarLink = try c.decodeIfPresent(CalendarLink.self, forKey: .calendarLink)
+        calendarDisabledByUser = try c.decodeIfPresent(Bool.self, forKey: .calendarDisabledByUser) ?? false
         seenMessageIDs = try c.decodeIfPresent(Set<String>.self, forKey: .seenMessageIDs) ?? []
         quarantined = try c.decodeIfPresent([QuarantinedGmailChange].self, forKey: .quarantined)
         triage = try c.decodeIfPresent([String: ThreadTriageRecord].self, forKey: .triage)

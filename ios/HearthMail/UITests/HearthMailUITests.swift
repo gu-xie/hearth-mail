@@ -47,6 +47,29 @@ final class HearthMailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["hearthActionButton"].exists)
     }
 
+    func testConversationPrevNextAndLeftEdgeSwipeBack() {
+        start("inbox")
+        let first = app.buttons["thread_thread-maya"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        first.tap()
+        let nextBtn = app.buttons["conversationNextButton"].firstMatch
+        XCTAssertTrue(nextBtn.waitForExistence(timeout: 5))
+        nextBtn.tap()
+        let prevBtn = app.buttons["conversationPrevButton"].firstMatch
+        XCTAssertTrue(prevBtn.waitForExistence(timeout: 5))
+        XCTAssertTrue(prevBtn.isEnabled)
+        prevBtn.tap()
+
+        // Interactive left-edge swipe back to Inbox in compact mode.
+        let backBtn = app.buttons["conversationBackButton"].firstMatch
+        if backBtn.exists {
+            let startCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5))
+            let endCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5))
+            startCoord.press(forDuration: 0.02, thenDragTo: endCoord)
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+        }
+    }
+
     func testModelProfilesAndInsecureEndpoint() {
         start("settings", theme: "dark")
         tap("model_decision")

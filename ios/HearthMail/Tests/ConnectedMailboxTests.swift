@@ -40,12 +40,12 @@ final class ConnectedMailboxTests: XCTestCase {
         XCTAssertEqual(thread.senderEmail, "shop@example.com")
         XCTAssertEqual(thread.category, .receipts)
         XCTAssertTrue(thread.isUnread)
-        let requests = await f.transport.requests
+        let requests = await f.transport.requests.filter { $0.url?.host == "gmail.googleapis.com" }
         XCTAssertEqual(requests.count, 2)
         XCTAssertTrue(requests.allSatisfy { $0.url?.host == "gmail.googleapis.com" && $0.httpMethod == "GET" })
         XCTAssertTrue(requests.first?.url?.query?.contains("labelIds=INBOX") == true)
         await restored.refreshAndWait()
-        let all = await f.transport.requests
+        let all = await f.transport.requests.filter { $0.url?.host == "gmail.googleapis.com" }
         XCTAssertEqual(all.count, 3, "No full fetch for an unchanged history ID")
     }
 
@@ -94,7 +94,7 @@ final class ConnectedMailboxTests: XCTestCase {
         XCTAssertEqual(relaunched.connection?.problem, .wrongAccount)
         await relaunched.connectGoogle()
         XCTAssertEqual(relaunched.signInIssue, .wrongAccount)
-        let interrupted = await f.transport.requests.count
+        let interrupted = await f.transport.requests.filter { $0.url?.host == "gmail.googleapis.com" }.count
         XCTAssertEqual(interrupted, 3)
         f.identity.user = identity
         await f.transport.setFault(.clean)
@@ -144,7 +144,7 @@ final class ConnectedMailboxTests: XCTestCase {
         XCTAssertTrue(blocked.storageBlocked)
         await blocked.connectGoogle()
         XCTAssertFalse(blocked.connected)
-        let count = await f.transport.requests.count
+        let count = await f.transport.requests.filter { $0.url?.host == "gmail.googleapis.com" }.count
         XCTAssertEqual(count, 2)
     }
 
@@ -217,6 +217,8 @@ final class ConnectedMailboxTests: XCTestCase {
                 app.restoreAccount()
             }
             await app.syncWorker?.value
+            await app.calendarWorker?.value
+            await app.contactsWorker?.value
             let thread = try XCTUnwrap(app.threads.first)
             let snapshot = try XCTUnwrap(fixture.storage.mailbox)
             XCTAssertEqual(snapshot.account, fixture.identity.user)
@@ -878,7 +880,7 @@ final class ConnectedMailboxTests: XCTestCase {
         actor CooldownTransport: HTTPTransport {
             var hits = 0
             func data(for request: URLRequest) async throws -> Data {
-                hits += 1
+                if request.url?.host == "gmail.googleapis.com" { hits += 1 }
                 throw ConnectionError.limited
             }
             nonisolated func retryAfterSeconds(forHost host: String) -> TimeInterval? { 120 }

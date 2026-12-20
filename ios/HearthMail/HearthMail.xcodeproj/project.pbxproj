@@ -26,6 +26,7 @@
 		4755D9D7FB2AF4C84A8FC1A6 /* RootNavigationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DD548AD744473A03DAC469D /* RootNavigationView.swift */; };
 		9BB1409E64CBF79E74776479 /* CoverThumbRailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52BCEE88766EEA0A29E87371 /* CoverThumbRailView.swift */; };
 		6471120D46711803D384BCBD /* HearthActionButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = B123EE8F6EF31BB7C9CBF6A2 /* HearthActionButton.swift */; };
+		5057CCE874E5FC3E5420B516 /* SenderAvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50E035F191A6C71085DB8B3A /* SenderAvatarView.swift */; };
 		8CC626D5660DB4C33CAC9DDA /* CalendarSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 757817DFE3974C1A7B7EF4E8 /* CalendarSync.swift */; };
 		12C6B6613EEDEBB257E8674A /* GmailClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FDCEC54309227DFD869022C /* GmailClient.swift */; };
 		36087B2B619A637CC1AAB1D3 /* GmailDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F058461337B26D86AA76E85 /* GmailDelivery.swift */; };
@@ -33,6 +34,7 @@
 		9C1DC3268BC9D8DC097260E7 /* GmailSending.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE56C21948FCD3325088BB8D /* GmailSending.swift */; };
 		5248244546FE4FA70C4F32AF /* GoogleCalendarClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71127A5FDAAA105D8E28DE8B /* GoogleCalendarClient.swift */; };
 		3BFCC3B19FA81B788A3B5784 /* GoogleCalendarModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 315DD487F8F8AB3402EBFAFD /* GoogleCalendarModels.swift */; };
+		6C78462774625E4B869EEE75 /* GoogleContactsClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE006B1EEFAFF911CEDD58B5 /* GoogleContactsClient.swift */; };
 		9751B085772D50785C1B89C4 /* GoogleSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08824488DCB1306C9D3D2C2D /* GoogleSession.swift */; };
 		7E4EC0D55338A47301049DE3 /* MailConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FC1B53BCB22639416AFBCAC /* MailConnection.swift */; };
 		E9DC28547AB89AA55890AD1C /* MailTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2BC29B19FE8070ED414BA26 /* MailTransport.swift */; };
@@ -85,6 +87,7 @@
 		865F980785BA3C57CCB4830B /* HearthCoreUnitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADFCDDD973A5D90565C5705F /* HearthCoreUnitTests.swift */; };
 		CC530A9646193D9BB07B7991 /* MailLoopbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B54985A35795AF200C4643E5 /* MailLoopbackTests.swift */; };
 		085B562A924866E5EC5EFCC7 /* ModelRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA5D6E89CEEDC198C137384F /* ModelRoutingTests.swift */; };
+		C85780678C6513B6BE56618C /* MultiGmailAndNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE2BF63FB80641FA85E3CD32 /* MultiGmailAndNavigationTests.swift */; };
 		59211B1338BA75ECE47F816B /* PreviewSafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F6E80208567B30524A3ABD3 /* PreviewSafetyTests.swift */; };
 		BD066342C4EF678F91FE6EFA /* SweepAndStateDSTTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 890923D90DDFE236062C8114 /* SweepAndStateDSTTests.swift */; };
 		FD6C3A4BCCE757BBEB7DE299 /* HearthMailUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C073CB644BC12E873D2B58CF /* HearthMailUITests.swift */; };
@@ -113,6 +116,7 @@
 		9DD548AD744473A03DAC469D /* RootNavigationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/App/RootNavigationView.swift; sourceTree = SOURCE_ROOT; };
 		52BCEE88766EEA0A29E87371 /* CoverThumbRailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Components/CoverThumbRailView.swift; sourceTree = SOURCE_ROOT; };
 		B123EE8F6EF31BB7C9CBF6A2 /* HearthActionButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Components/HearthActionButton.swift; sourceTree = SOURCE_ROOT; };
+		50E035F191A6C71085DB8B3A /* SenderAvatarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Components/SenderAvatarView.swift; sourceTree = SOURCE_ROOT; };
 		757817DFE3974C1A7B7EF4E8 /* CalendarSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Connections/CalendarSync.swift; sourceTree = SOURCE_ROOT; };
 		9FDCEC54309227DFD869022C /* GmailClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Connections/GmailClient.swift; sourceTree = SOURCE_ROOT; };
 		9F058461337B26D86AA76E85 /* GmailDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Connections/GmailDelivery.swift; sourceTree = SOURCE_ROOT; };
@@ -120,6 +124,7 @@
 		EE56C21948FCD3325088BB8D /* GmailSending.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Connections/GmailSending.swift; sourceTree = SOURCE_ROOT; };
 		71127A5FDAAA105D8E28DE8B /* GoogleCalendarClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Connections/GoogleCalendarClient.swift; sourceTree = SOURCE_ROOT; };
 		315DD487F8F8AB3402EBFAFD /* GoogleCalendarModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Connections/GoogleCalendarModels.swift; sourceTree = SOURCE_ROOT; };
+		BE006B1EEFAFF911CEDD58B5 /* GoogleContactsClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Connections/GoogleContactsClient.swift; sourceTree = SOURCE_ROOT; };
 		08824488DCB1306C9D3D2C2D /* GoogleSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Connections/GoogleSession.swift; sourceTree = SOURCE_ROOT; };
 		1FC1B53BCB22639416AFBCAC /* MailConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Connections/MailConnection.swift; sourceTree = SOURCE_ROOT; };
 		D2BC29B19FE8070ED414BA26 /* MailTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Connections/MailTransport.swift; sourceTree = SOURCE_ROOT; };
@@ -172,6 +177,7 @@
 		ADFCDDD973A5D90565C5705F /* HearthCoreUnitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/HearthCoreUnitTests.swift; sourceTree = SOURCE_ROOT; };
 		B54985A35795AF200C4643E5 /* MailLoopbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MailLoopbackTests.swift; sourceTree = SOURCE_ROOT; };
 		FA5D6E89CEEDC198C137384F /* ModelRoutingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ModelRoutingTests.swift; sourceTree = SOURCE_ROOT; };
+		CE2BF63FB80641FA85E3CD32 /* MultiGmailAndNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MultiGmailAndNavigationTests.swift; sourceTree = SOURCE_ROOT; };
 		1F6E80208567B30524A3ABD3 /* PreviewSafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/PreviewSafetyTests.swift; sourceTree = SOURCE_ROOT; };
 		890923D90DDFE236062C8114 /* SweepAndStateDSTTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/SweepAndStateDSTTests.swift; sourceTree = SOURCE_ROOT; };
 		C073CB644BC12E873D2B58CF /* HearthMailUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITests/HearthMailUITests.swift; sourceTree = SOURCE_ROOT; };
@@ -238,6 +244,7 @@
 			children = (
 				52BCEE88766EEA0A29E87371 /* CoverThumbRailView.swift */,
 				B123EE8F6EF31BB7C9CBF6A2 /* HearthActionButton.swift */,
+				50E035F191A6C71085DB8B3A /* SenderAvatarView.swift */,
 			);
 			name = Components;
 			sourceTree = "<group>";
@@ -252,6 +259,7 @@
 				EE56C21948FCD3325088BB8D /* GmailSending.swift */,
 				71127A5FDAAA105D8E28DE8B /* GoogleCalendarClient.swift */,
 				315DD487F8F8AB3402EBFAFD /* GoogleCalendarModels.swift */,
+				BE006B1EEFAFF911CEDD58B5 /* GoogleContactsClient.swift */,
 				08824488DCB1306C9D3D2C2D /* GoogleSession.swift */,
 				1FC1B53BCB22639416AFBCAC /* MailConnection.swift */,
 				D2BC29B19FE8070ED414BA26 /* MailTransport.swift */,
@@ -401,6 +409,7 @@
 				ADFCDDD973A5D90565C5705F /* HearthCoreUnitTests.swift */,
 				B54985A35795AF200C4643E5 /* MailLoopbackTests.swift */,
 				FA5D6E89CEEDC198C137384F /* ModelRoutingTests.swift */,
+				CE2BF63FB80641FA85E3CD32 /* MultiGmailAndNavigationTests.swift */,
 				1F6E80208567B30524A3ABD3 /* PreviewSafetyTests.swift */,
 				890923D90DDFE236062C8114 /* SweepAndStateDSTTests.swift */,
 			);
@@ -539,6 +548,7 @@
 				4755D9D7FB2AF4C84A8FC1A6 /* RootNavigationView.swift in Sources */,
 				9BB1409E64CBF79E74776479 /* CoverThumbRailView.swift in Sources */,
 				6471120D46711803D384BCBD /* HearthActionButton.swift in Sources */,
+				5057CCE874E5FC3E5420B516 /* SenderAvatarView.swift in Sources */,
 				8CC626D5660DB4C33CAC9DDA /* CalendarSync.swift in Sources */,
 				12C6B6613EEDEBB257E8674A /* GmailClient.swift in Sources */,
 				36087B2B619A637CC1AAB1D3 /* GmailDelivery.swift in Sources */,
@@ -546,6 +556,7 @@
 				9C1DC3268BC9D8DC097260E7 /* GmailSending.swift in Sources */,
 				5248244546FE4FA70C4F32AF /* GoogleCalendarClient.swift in Sources */,
 				3BFCC3B19FA81B788A3B5784 /* GoogleCalendarModels.swift in Sources */,
+				6C78462774625E4B869EEE75 /* GoogleContactsClient.swift in Sources */,
 				9751B085772D50785C1B89C4 /* GoogleSession.swift in Sources */,
 				7E4EC0D55338A47301049DE3 /* MailConnection.swift in Sources */,
 				E9DC28547AB89AA55890AD1C /* MailTransport.swift in Sources */,
@@ -605,6 +616,7 @@
 				865F980785BA3C57CCB4830B /* HearthCoreUnitTests.swift in Sources */,
 				CC530A9646193D9BB07B7991 /* MailLoopbackTests.swift in Sources */,
 				085B562A924866E5EC5EFCC7 /* ModelRoutingTests.swift in Sources */,
+				C85780678C6513B6BE56618C /* MultiGmailAndNavigationTests.swift in Sources */,
 				59211B1338BA75ECE47F816B /* PreviewSafetyTests.swift in Sources */,
 				BD066342C4EF678F91FE6EFA /* SweepAndStateDSTTests.swift in Sources */,
 			);
@@ -671,7 +683,7 @@
 		55179AA4F211D1AE3BF13DEE /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
@@ -700,7 +712,7 @@
 		0CE4AE239F952701BF1BEF58 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
@@ -730,7 +742,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.hearthmail.ios.tests;
@@ -745,7 +757,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.hearthmail.ios.tests;

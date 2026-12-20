@@ -1,17 +1,18 @@
 # Hearth Mail internal TestFlight beta
 
-Open **Sign in with Google** to connect one Gmail or Google Workspace account. **Explore the sample inbox** opens a separate fictional mailbox. If you start there, open **Settings → Connect Gmail** at any time.
+Open **Sign in with Google** to connect one or more Gmail or Google Workspace accounts. Signing in once connects Gmail, your primary Google Calendar, and Google Contacts simultaneously. **Explore the sample inbox** opens a separate fictional mailbox. If you start there, open **Settings → Connect Gmail** at any time.
 
-## Connected account
+## Connected accounts
 
-1. Choose a test account you control and grant Gmail access. The existing Gmail permission includes sending. Calendar access is a separate choice. This beta cannot delete mail or access Google Contacts.
-2. Review **Choose your models**. The defaults keep sorting on this device and drafting assistance off. Tap **Sync my inbox** to load the most recent 25 inbox conversations. Pull down to refresh or use **Settings → Sync now**. Returning to the foreground also refreshes. **Load earlier mail** expands the window in groups of 25 up to 200.
-3. Use a low-stakes message for the first test. Opening a conversation marks it read. Star it, check Gmail, then unstar it and mark it unread. Swipe right to archive and tap **Undo**. Check Gmail again. Changes affect real messages. You can also change a star in Gmail and refresh Hearth Mail.
-4. Go offline, make one change, close and reopen the app, reconnect and refresh. The pending count should clear once Gmail accepts the change. Reauthorization must use the same Google account.
-5. Save a local draft and snooze a message. The reader shows text and may clip long messages. Use Gmail for attachments and full mailbox history. Review every sweep before archiving. Automatic sample-day sweeps are unavailable on connected mail.
-6. Test iPhone Duo with an active system status display. On the cover, check that Inbox, Calendar, Mailboxes and Settings sit below the status area. On the open display check the reader's star, Split and calendar inspector. The flame should stay in the same place when switching views.
+1. Choose a test account you control and grant Gmail, Calendar, and Contacts access in the single Google consent screen. You land straight in your live syncing inbox with no second Calendar setup step. Open **Settings → Add another Gmail account** (or **Mailboxes → Add another Gmail account**) to sync multiple Gmail accounts into the unified inbox.
+2. Pull down to refresh or use **Settings → Sync now**. Returning to the foreground also refreshes Mail, Calendar, and Contacts. **Load earlier mail** expands the window in groups of 25 up to 200 per account.
+3. Open a conversation and swipe from the left edge to glide back to the inbox, or swipe horizontally left/right inside an email to move directly between adjacent conversations.
+4. Use a low-stakes message for the first test. Opening a conversation marks it read. Star it, check Gmail, then unstar it and mark it unread. Swipe right to archive and tap **Undo**. Check Gmail again. Changes affect real messages. You can also change a star in Gmail and refresh Hearth Mail.
+5. Go offline, make one change, close and reopen the app, reconnect and refresh. The pending count should clear once Gmail accepts the change. Reauthorization must use the same Google account.
+6. Save a local draft and snooze a message. In **Compose**, use the **From** switcher when multiple Gmail accounts are connected and test recipient autocomplete powered by synced Google Contacts. Review every sweep before archiving. Automatic sample-day sweeps are unavailable on connected mail.
+7. Test iPhone Duo with an active system status display. On the cover, check that Inbox, Calendar, Mailboxes and Settings sit below the status area. On the open display check the reader's star, Split and calendar inspector. The flame should stay in the same place when switching views.
 
-The local mailbox uses iOS complete file protection and is excluded from backup. Google Sign-In maintains its session in Keychain. **Settings → Disconnect** removes cached mail, local drafts and events, pending edits and model credentials from this device. Changes already submitted to Google can still complete. To revoke the grant, use your Google Account.
+The local mailbox uses iOS complete file protection and is excluded from backup. Per-account OAuth tokens are stored in Keychain (`WhenUnlockedThisDeviceOnly`). **Settings → Disconnect** removes an individual account's cached mail, drafts, events, and contacts (or all device data when disconnecting the last account). Changes already submitted to Google can still complete. To revoke the grant, use your Google Account.
 
 ## Sending with Gmail
 
