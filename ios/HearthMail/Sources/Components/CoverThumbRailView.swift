@@ -1,13 +1,18 @@
 import SwiftUI
 
-/// Bottom-anchored controls leave room for the system clock and Live
-/// Activities. The open Duo keeps the three tabs in its header.
+/// Bottom-anchored frosted glass thumb rail leaving room for the system clock and
+/// Live Activities on iPhone Duo. Uses a gliding `matchedGeometryEffect` active pill
+/// and tactile haptics.
 public struct CoverThumbRailView: View {
     public let onSelectTab: (RootTab) -> Void
 
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMetrics) private var metrics
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var displayScale
+    @Namespace private var railPillNamespace
 
     public init(onSelectTab: @escaping (RootTab) -> Void) {
         self.onSelectTab = onSelectTab
@@ -39,11 +44,8 @@ public struct CoverThumbRailView: View {
         return false
     }
 
-    private var activePillFill: Color {
-        palette.isDark ? palette.selected : palette.chip
-    }
-
     public var body: some View {
+        let strokeWidth: CGFloat = palette.isHighContrast ? 1.5 : max(0.5, 1.0 / max(1.0, displayScale))
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             // The open shortcut menu replaces the rail buttons, including
@@ -60,15 +62,25 @@ public struct CoverThumbRailView: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background {
             ZStack {
-                palette.paper
-                palette.card.opacity(palette.isDark ? 0.42 : 0.88)
+                if palette.isHighContrast || reduceTransparency {
+                    palette.paper
+                    palette.card.opacity(palette.isDark ? 0.50 : 0.90)
+                } else {
+                    Rectangle().fill(.ultraThinMaterial)
+                    palette.glassTint
+                    LinearGradient(
+                        colors: [.clear, palette.hearthGlow],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
             }
             .ignoresSafeArea(edges: [.top, .bottom, .trailing])
         }
         .overlay(alignment: .leading) {
             Rectangle()
-                .fill(palette.line)
-                .frame(width: 1)
+                .fill(palette.isHighContrast ? palette.line : palette.hairline)
+                .frame(width: strokeWidth)
                 .ignoresSafeArea(edges: [.top, .bottom])
         }
         .accessibilityElement(children: .contain)
@@ -83,35 +95,41 @@ public struct CoverThumbRailView: View {
                     label: "Inbox",
                     identifier: "coverRailTab_inbox",
                     isActive: isInboxActive,
+                    isTabPill: true,
                     showBadgeDot: hasUnreadInbox
                 ) {
+                    HearthHaptics.selection()
                     onSelectTab(.inbox)
                 }
 
                 railButton(
-                    systemImage: "calendar",
+                    systemImage: isCalendarActive ? "calendar.circle.fill" : "calendar",
                     label: "Calendar",
                     identifier: "coverRailTab_calendar",
                     isActive: isCalendarActive,
+                    isTabPill: true,
                     showBadgeDot: false
                 ) {
+                    HearthHaptics.selection()
                     onSelectTab(.calendar)
                 }
 
                 Rectangle()
-                    .fill(palette.line)
+                    .fill(palette.isHighContrast ? palette.line : palette.hairline)
                     .frame(width: 24, height: 1)
                     .padding(.vertical, 4)
                     .accessibilityHidden(true)
             }
 
             railButton(
-                systemImage: "archivebox",
+                systemImage: "tray.2",
                 label: "Mailboxes",
                 identifier: metrics.mode == .compact ? "coverRailMailboxesButton" : "headerMailboxesButton",
                 isActive: isMailboxesOpen,
+                isTabPill: false,
                 showBadgeDot: store.selectedAccountId != nil
             ) {
+                HearthHaptics.tap()
                 store.isActionMenuOpen = false
                 store.presentedSheet = .mailboxes
             }
@@ -121,12 +139,15 @@ public struct CoverThumbRailView: View {
                 label: "Settings",
                 identifier: metrics.mode == .compact ? "coverRailSettingsButton" : "headerSettingsButton",
                 isActive: isSettingsOpen,
+                isTabPill: false,
                 showBadgeDot: false
             ) {
+                HearthHaptics.tap()
                 store.isActionMenuOpen = false
                 store.presentedSheet = .settings
             }
         }
+        .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: store.activeTab)
     }
 
     private func railButton(
@@ -134,19 +155,29 @@ public struct CoverThumbRailView: View {
         label: String,
         identifier: String,
         isActive: Bool,
+        isTabPill: Bool,
         showBadgeDot: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isActive ? activePillFill : Color.clear)
-                    .overlay {
-                        if isActive && palette.isHighContrast {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(palette.ink, lineWidth: 1.5)
+                if isActive {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(palette.isDark ? palette.selected : palette.glassElevatedTint)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(
+                                    palette.isHighContrast ? palette.ink : palette.specularTop,
+                                    lineWidth: palette.isHighContrast ? 1.5 : 0.75
+                                )
                         }
-                    }
+                        .shadow(
+                            color: palette.shadowColor.opacity(palette.isDark ? 0.36 : 0.10),
+                            radius: 6,
+                            y: 2
+                        )
+                        .modifier(OptionalRailMatchedGeometry(active: isTabPill, namespace: railPillNamespace))
+                }
 
                 Image(systemName: systemImage)
                     .font(.system(size: 18, weight: isActive ? .semibold : .regular))
@@ -155,17 +186,31 @@ public struct CoverThumbRailView: View {
                         if showBadgeDot {
                             Circle()
                                 .fill(palette.ember)
-                                .frame(width: 6, height: 6)
+                                .frame(width: 6.5, height: 6.5)
+                                .shadow(color: palette.emberHalo, radius: 3)
                                 .offset(x: 4, y: -3)
                         }
                     }
             }
             .frame(width: HearthLayoutMetrics.railButtonSize, height: HearthLayoutMetrics.railButtonSize)
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.90))
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(label)
         .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+}
+
+private struct OptionalRailMatchedGeometry: ViewModifier {
+    let active: Bool
+    let namespace: Namespace.ID
+
+    func body(content: Content) -> some View {
+        if active {
+            content.matchedGeometryEffect(id: "railActiveTabPill", in: namespace)
+        } else {
+            content
+        }
     }
 }

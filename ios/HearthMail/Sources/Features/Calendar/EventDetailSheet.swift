@@ -75,6 +75,7 @@ public struct EventDetailSheet: View {
                 }
             }
             .background(palette.paper)
+            .navigationTitle("Event")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -95,8 +96,17 @@ public struct EventDetailSheet: View {
         return Group {
             if let match {
                 Button {
-                    store.selectedThreadId = match.id
-                    store.selectPrimaryTab(.inbox)
+                    HearthHaptics.tap()
+                    if store.selectedAccountId != nil && store.selectedAccountId != match.accountId {
+                        store.selectedAccountId = nil
+                    }
+                    if !store.selectedInboxFilter.matches(match) {
+                        store.selectedInboxFilter = .all
+                    }
+                    store.openThread(match.id)
+                    if store.activeTab != .split {
+                        store.selectPrimaryTab(.inbox)
+                    }
                     dismiss()
                 } label: {
                     VStack(spacing: 0) {

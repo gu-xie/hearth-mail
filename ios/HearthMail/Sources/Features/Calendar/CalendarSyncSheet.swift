@@ -7,11 +7,15 @@ struct CalendarSyncButton: View {
     @Environment(\.hearthPalette) private var palette
     @State private var showing = false
     var compact = false
+    var iconOnly = false
 
     var body: some View {
-        Button { showing = true } label: {
+        Button {
+            HearthHaptics.tap()
+            showing = true
+        } label: {
             if compact {
-                if store.calendarLink == nil && store.calendarProblem == nil && !store.calendarBusy &&
+                if !iconOnly && store.calendarLink == nil && store.calendarProblem == nil && !store.calendarBusy &&
                     store.calendarEvents.isEmpty && store.activeCalendar.isDate(store.selectedDate, inSameDayAs: store.today) {
                     HStack(spacing: 5) {
                         icon
@@ -41,7 +45,10 @@ struct CalendarSyncButton: View {
         .accessibilityLabel("Google Calendar")
         .accessibilityValue(subtitle)
         .accessibilityIdentifier("googleCalendarSettings")
-        .sheet(isPresented: $showing) { CalendarSyncSheet() }
+        .sheet(isPresented: $showing) {
+            CalendarSyncSheet()
+                .hearthSheetChrome(store: store)
+        }
     }
 
     @ViewBuilder private var icon: some View {

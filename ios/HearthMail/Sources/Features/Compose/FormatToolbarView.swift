@@ -8,6 +8,7 @@ public struct FormatToolbarView: View {
     public let onRequestLink: () -> Void
 
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         formatState: RichTextFormatState,
@@ -127,6 +128,17 @@ public struct FormatToolbarView: View {
             .padding(.horizontal, 2)
             .padding(.vertical, 6)
         }
+        .mask(
+            HStack(spacing: 0) {
+                Color.black
+                LinearGradient(
+                    colors: [.black, .clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 18)
+            }
+        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Formatting toolbar")
     }
@@ -149,7 +161,10 @@ public struct FormatToolbarView: View {
         accessibilityLabel: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        Button {
+            HearthHaptics.selection()
+            action()
+        } label: {
             Text(label)
                 .font(font)
                 .underline(underline)
@@ -168,8 +183,9 @@ public struct FormatToolbarView: View {
                 }
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
+                .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: isActive)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.92))
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(isActive ? [.isSelected] : [])
     }
@@ -182,7 +198,10 @@ public struct FormatToolbarView: View {
         accessibilityLabel: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        Button {
+            HearthHaptics.selection()
+            action()
+        } label: {
             Image(systemName: systemName)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(isActive ? palette.paper : palette.ink)
@@ -200,8 +219,9 @@ public struct FormatToolbarView: View {
                 .opacity(isDisabled ? 0.35 : 1.0)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
+                .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: isActive)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.92))
         .disabled(isDisabled)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(isActive ? [.isSelected] : [])

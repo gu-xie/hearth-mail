@@ -11,6 +11,9 @@ public struct ComposeView: View {
     @Environment(\.hearthLayoutMetrics) private var metrics
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var displayScale
 
     @State private var draft: DraftMessage
     @StateObject private var editorController = RichTextEditorController()
@@ -139,6 +142,7 @@ public struct ComposeView: View {
             .background(palette.paper.ignoresSafeArea())
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+            .hearthSheetChrome(store: store)
         }
         .sheet(isPresented: $showLinkSheet) {
             ScrollView {
@@ -149,6 +153,7 @@ public struct ComposeView: View {
             .background(palette.paper.ignoresSafeArea())
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+            .hearthSheetChrome(store: store)
         }
         .sheet(isPresented: $showAttachSheet) {
             ScrollView {
@@ -158,12 +163,14 @@ public struct ComposeView: View {
             .background(palette.paper.ignoresSafeArea())
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+            .hearthSheetChrome(store: store)
         }
         .sheet(isPresented: $showSendLaterSheet) {
             ScrollView { sendLaterSheet }
                 .background(palette.paper.ignoresSafeArea())
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .hearthSheetChrome(store: store)
         }
         .confirmationDialog(
             "Discard this draft?",
@@ -181,7 +188,8 @@ public struct ComposeView: View {
     // MARK: - Duo Two-Column Studio Layout (~62% Editor / ~38% Ask AI Studio)
 
     private func duoComposeLayout(totalWidth: CGFloat) -> some View {
-        let editorColumnWidth = floor(totalWidth * 0.62)
+        let editorRatio: CGFloat = totalWidth < 640 ? 0.58 : 0.62
+        let editorColumnWidth = floor(totalWidth * editorRatio)
 
         return HStack(spacing: 0) {
             ScrollView {
@@ -243,15 +251,26 @@ public struct ComposeView: View {
                 bottomActionRow
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(palette.paper)
-                    .overlay(alignment: .top) { Divider().overlay(palette.line) }
+                    .background {
+                        if palette.isHighContrast || reduceTransparency {
+                            palette.paper
+                        } else {
+                            ZStack {
+                                Rectangle().fill(.ultraThinMaterial)
+                                palette.glassTint
+                            }
+                        }
+                    }
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(palette.hairline)
+                            .frame(height: 1 / displayScale)
+                    }
             }
             .frame(width: editorColumnWidth)
             .frame(maxHeight: .infinity)
 
-            Rectangle()
-                .fill(palette.line)
-                .frame(width: 1)
+            HearthPaneDivider()
                 .ignoresSafeArea(edges: .bottom)
 
             ScrollView {
@@ -345,9 +364,22 @@ public struct ComposeView: View {
             .padding(.horizontal, contentHorizontalPadding)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
-            .background(palette.paper.ignoresSafeArea(edges: .horizontal))
+            .background {
+                if palette.isHighContrast || reduceTransparency {
+                    palette.paper.ignoresSafeArea(edges: .horizontal)
+                } else {
+                    ZStack {
+                        Rectangle().fill(.ultraThinMaterial)
+                        palette.glassTint
+                    }
+                    .ignoresSafeArea(edges: .horizontal)
+                }
+            }
             .overlay(alignment: .top) {
-                Divider().overlay(palette.line).ignoresSafeArea(edges: .horizontal)
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 1 / displayScale)
+                    .ignoresSafeArea(edges: .horizontal)
             }
         }
     }
@@ -390,6 +422,7 @@ public struct ComposeView: View {
                         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editingModel = false } }
                     }
             }
+            .hearthSheetChrome(store: store)
         }
     }
 
@@ -594,39 +627,45 @@ public struct ComposeView: View {
     @ViewBuilder
     private func recipientSuggestionBar(for field: RecipientField, text: Binding<String>) -> some View {
         let suggestions = focusedRecipientField == field ? store.contactSuggestions(matching: text.wrappedValue) : []
-        if !suggestions.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(suggestions) { contact in
-                        Button {
-                            applyContactSuggestion(contact, to: text)
-                        } label: {
-                            HStack(spacing: 6) {
-                                SenderAvatarView(name: contact.name, email: contact.email, size: 22)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(contact.name)
-                                        .font(HearthTypography.chip)
-                                        .foregroundStyle(palette.ink)
-                                        .lineLimit(1)
-                                    if contact.name.caseInsensitiveCompare(contact.email) != .orderedSame {
-                                        Text(contact.email)
-                                            .font(.caption2)
-                                            .foregroundStyle(palette.muted)
+        Group {
+            if !suggestions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(suggestions) { contact in
+                            Button {
+                                HearthHaptics.selection()
+                                applyContactSuggestion(contact, to: text)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    SenderAvatarView(name: contact.name, email: contact.email, size: 22)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(contact.name)
+                                            .font(HearthTypography.chip)
+                                            .foregroundStyle(palette.ink)
                                             .lineLimit(1)
+                                        if contact.name.caseInsensitiveCompare(contact.email) != .orderedSame {
+                                            Text(contact.email)
+                                                .font(.caption2)
+                                                .foregroundStyle(palette.muted)
+                                                .lineLimit(1)
+                                        }
                                     }
                                 }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .frame(minHeight: 44)
+                                .hearthGlass(.ultraThinMaterial, in: Capsule(), elevation: .none)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(palette.chip, in: Capsule())
+                            .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.95))
+                            .accessibilityIdentifier("contactSuggestion_\(contact.email)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("contactSuggestion_\(contact.email)")
                     }
+                    .padding(.vertical, 4)
                 }
-                .padding(.vertical, 6)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: suggestions.map(\.email))
     }
 
     private func applyContactSuggestion(_ contact: SyncedContact, to text: Binding<String>) {
@@ -721,7 +760,12 @@ public struct ComposeView: View {
                 toolPill(title: "Save draft", systemName: "tray.and.arrow.down") { saveAndClose() }
             } else {
                 Label("Drafts stay on this device", systemImage: "lock")
-                    .font(.footnote).foregroundStyle(palette.muted)
+                    .font(.footnote)
+                    .foregroundStyle(palette.muted)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                toolPill(title: "Save draft", systemName: "tray.and.arrow.down") { saveAndClose() }
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
     }
@@ -747,12 +791,13 @@ public struct ComposeView: View {
             .background(palette.chip, in: Capsule())
             .contentShape(Capsule())
             .overlay {
-                if palette.isHighContrast {
-                    Capsule().strokeBorder(palette.ink, lineWidth: 1)
-                }
+                Capsule().strokeBorder(
+                    palette.isHighContrast ? palette.ink : palette.borderSubtle,
+                    lineWidth: palette.isHighContrast ? 1 : 0.65
+                )
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.96))
     }
 
     @ViewBuilder

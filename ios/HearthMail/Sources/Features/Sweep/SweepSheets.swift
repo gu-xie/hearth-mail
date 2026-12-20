@@ -19,7 +19,7 @@ public struct ReviewSweepSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     let account = store.accounts.first { $0.id == store.selectedAccountId }?.name ?? "All accounts"
-                    Text(store.connected ? "Only selected conversations will be archived in Gmail. Undo in History." : "\(account) · Only selected mail moves to Archive. Undo anytime in History during this session.")
+                    Text(store.connected ? "Tap conversations below to select them for archiving in Gmail. Undo anytime in History." : "\(account) · Only selected mail moves to Archive. Undo anytime in History during this session.")
                         .font(HearthTypography.body)
                         .foregroundStyle(palette.muted)
 
@@ -254,31 +254,12 @@ public struct AutoSweepSheet: View {
                                 .tracking(1.0)
                                 .padding(.leading, 4)
 
-                            HStack(spacing: 4) {
-                                ForEach(SweepMode.allCases) { mode in
-                                    let isSelected = store.sweepMode == mode
-                                    Button {
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            store.sweepMode = mode
-                                        }
-                                    } label: {
-                                        Text(mode.displayName)
-                                            .font(isSelected ? HearthTypography.controlBold : HearthTypography.control)
-                                            .foregroundStyle(palette.ink)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 9)
-                                            .background(
-                                                isSelected ? palette.selected : Color.clear,
-                                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityIdentifier("sweepMode_\(mode.rawValue)")
-                                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                                }
-                            }
-                            .padding(3)
-                            .background(palette.track, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            HearthSegmentedControl(
+                                items: SweepMode.allCases,
+                                selection: $store.sweepMode,
+                                accessibilityID: { "sweepMode_\($0.rawValue)" },
+                                label: \.displayName
+                            )
 
                             Text(store.sweepMode.summary)
                                 .font(HearthTypography.rowPreview)
@@ -391,12 +372,6 @@ public struct AutoSweepSheet: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
-
-    private func matchingRule(for thread: MailThread) -> SweepRule? {
-        store.sweepRules.first {
-            $0.isEnabled && $0.targetCategory == thread.category && thread.ageDays >= $0.minAgeDays
-        }
-    }
 }
 
 // MARK: - History & Undo Sheet
@@ -451,12 +426,18 @@ public struct HistoryUndoSheet: View {
                                     if record.isUndone {
                                         HearthTagView("Undone")
                                     } else {
-                                        Button("Undo") {
+                                        Button {
+                                            HearthHaptics.tap()
                                             withAnimation(.easeOut(duration: 0.2)) {
                                                 store.undoHistory(id: record.id)
                                             }
+                                        } label: {
+                                            Text("Undo")
+                                                .frame(minHeight: 32)
                                         }
                                         .buttonStyle(HearthChipButtonStyle(isSelected: true, palette: palette))
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
                                     }
                                 }
                                 .padding(.horizontal, 14)

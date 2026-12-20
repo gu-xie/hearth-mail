@@ -17,7 +17,7 @@ struct InboxSetup: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: compact ? 18 : 26) {
                         HStack(spacing: 10) {
-                            HearthFlameIcon(size: 30, palette: palette)
+                            HearthFlameIcon(size: 30, palette: palette, glowIntensity: 0.9)
                             Text("Hearth Mail").font(.headline)
                             Spacer()
                         }
@@ -39,7 +39,7 @@ struct InboxSetup: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .foregroundStyle(palette.ink)
-                .background(palette.paper.ignoresSafeArea())
+                .background(HearthAmbientBackdrop())
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: store.connected)
             }
             .navigationDestination(for: ModelRole.self) { ModelEditor(role: $0) }
@@ -126,7 +126,9 @@ struct InboxSetup: View {
     private func point(_ symbol: String, _ title: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: symbol).font(.body.weight(.medium))
-                .frame(width: 38, height: 38).background(palette.chip, in: Circle()).accessibilityHidden(true)
+                .frame(width: 38, height: 38)
+                .hearthGlass(.ultraThinMaterial, in: Circle(), elevation: .none)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
                 Text(detail).font(.subheadline).foregroundStyle(palette.muted).fixedSize(horizontal: false, vertical: true)

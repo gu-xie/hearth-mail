@@ -42,6 +42,72 @@ public struct HearthPalette: Sendable, Equatable {
         isDark ? Color(hex: isHighContrast ? 0xE0E7FF : 0xBDCFFF) : snoozeSlate
     }
 
+    // MARK: - Warm Glass & Hearthlight Depth Tokens
+
+    /// Subtle translucent hairline replacing harsh 1pt solid grey strokes on cards and chrome.
+    public var hairline: Color {
+        if isHighContrast { return line }
+        return isDark ? Color(hex: 0xEBF0F8, alpha: 0.10) : Color(hex: 0x161A22, alpha: 0.085)
+    }
+
+    /// Slightly stronger translucent border for interactive controls and elevated surfaces.
+    public var borderSubtle: Color {
+        if isHighContrast { return ink }
+        return isDark ? Color(hex: 0xEBF0F8, alpha: 0.15) : Color(hex: 0x161A22, alpha: 0.13)
+    }
+
+    /// Overhead specular edge catch for beveled glass and elevated cards.
+    public var specularTop: Color {
+        if isHighContrast { return ink }
+        return isDark ? Color.white.opacity(0.18) : Color.white.opacity(0.92)
+    }
+
+    /// Grounded lower edge rim complementing `specularTop`.
+    public var specularBottom: Color {
+        if isHighContrast { return ink }
+        return isDark ? Color.black.opacity(0.36) : Color(hex: 0x161A22, alpha: 0.09)
+    }
+
+    /// Tinted frost wash layered over SwiftUI `Material` for chrome surfaces.
+    public var glassTint: Color {
+        if isHighContrast { return card }
+        return isDark ? Color(hex: 0x1E2025, alpha: 0.56) : Color(hex: 0xF8F9FB, alpha: 0.58)
+    }
+
+    /// Brighter frosted glass wash for floating overlays, toolbars, and active segmented thumbs.
+    public var glassElevatedTint: Color {
+        if isHighContrast { return card }
+        return isDark ? Color(hex: 0x2F333B, alpha: 0.72) : Color.white.opacity(0.76)
+    }
+
+    /// Soft atmospheric scrim behind expanded FAB pills or modal overlays.
+    public var glassScrim: Color {
+        isDark ? Color.black.opacity(0.42) : Color(hex: 0x161C26, alpha: 0.16)
+    }
+
+    /// Restrained warm ember wash anchored subtly behind floating hearthlight focal points.
+    public var hearthGlow: Color {
+        if isHighContrast { return .clear }
+        return isDark ? Color(hex: 0xFFB370, alpha: 0.085) : Color(hex: 0xD97736, alpha: 0.065)
+    }
+
+    /// Soft cool mist upper atmospheric gradient wash giving translucent chrome depth to refract.
+    public var coolMistGlow: Color {
+        if isHighContrast { return .clear }
+        return isDark ? Color(hex: 0x8C9BB5, alpha: 0.075) : Color(hex: 0xB8C5D6, alpha: 0.14)
+    }
+
+    /// Focused warm halo around active Hearth flame and unread ember accents.
+    public var emberHalo: Color {
+        if isHighContrast { return .clear }
+        return isDark ? Color(hex: 0xFFB370, alpha: 0.30) : Color(hex: 0xD96B27, alpha: 0.24)
+    }
+
+    /// Neutral shadow base matching Hearth's cool graphite/ink tones.
+    public var shadowColor: Color {
+        isDark ? Color.black : Color(hex: 0x12161E)
+    }
+
     public static func resolve(
         colorScheme: ColorScheme,
         contrast: ColorSchemeContrast = .standard

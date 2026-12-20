@@ -73,6 +73,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     @Published public var presentedSheet: ActiveSheet? = nil
     @Published public var isActionMenuOpen: Bool = false
     @Published public var isScrolling: Bool = false
+    @Published public var isHeaderFrosted: Bool = false
     @Published public var undoToast: UndoToastState? = nil
 
     // MARK: - Core Data
@@ -93,6 +94,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     private var scrollFadeTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
     private var lastDuoTabBeforeFold: RootTab? = nil
+    private var userDidExplicitlyOpenThread: Bool = false
 
     public init(
         sweepEngine: SweepEngineProtocol = SweepEngine(),
@@ -156,6 +158,8 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         presentedSheet = nil
         selectedThreadId = nil
         selectedEventId = nil
+        userDidExplicitlyOpenThread = false
+        isHeaderFrosted = false
 
         switch demo {
         case .inbox:
@@ -181,6 +185,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
             presentedSheet = .compose(draft)
         case .conversation:
             activeTab = .inbox
+            userDidExplicitlyOpenThread = true
             selectedThreadId = "thread-maya"
         case .mailboxes:
             activeTab = .inbox
@@ -268,6 +273,20 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         }
     }
 
+    /// Explicitly opens a conversation from user interaction so fold/unfold
+    /// continuity preserves intentional reading while ignoring Duo auto-selection.
+    public func openThread(_ threadId: String) {
+        userDidExplicitlyOpenThread = true
+        markRead(threadId: threadId, isRead: true)
+        selectedThreadId = threadId
+    }
+
+    /// Explicitly closes the active conversation reader.
+    public func closeThread() {
+        userDidExplicitlyOpenThread = false
+        selectedThreadId = nil
+    }
+
     /// Selects a primary tab, guarding `.split` to `.duo` mode and clearing fold memory on manual navigation.
     public func selectPrimaryTab(_ tab: RootTab) {
         lastDuoTabBeforeFold = nil
@@ -333,15 +352,25 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     }
 
     /// Returns ranked recipient autocomplete suggestions combining synced Google Contacts
-    /// and recent correspondents from downloaded threads.
+    /// and recent correspondents from downloaded threads, excluding addresses already entered.
     public func contactSuggestions(matching query: String, limit: Int = 6) -> [SyncedContact] {
-        let fragment = query
-            .split(separator: ",", omittingEmptySubsequences: false)
-            .last
+        let segments = query.split(separator: ",", omittingEmptySubsequences: false)
+        let fragment = segments.last
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
         guard !fragment.isEmpty else { return [] }
 
         var seen = Set<String>()
+        if segments.count > 1 {
+            for prior in segments.dropLast() {
+                for address in GmailOutbound.extractEmails(String(prior)) {
+                    seen.insert(address.lowercased())
+                }
+                let trimmedPrior = String(prior).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !trimmedPrior.isEmpty {
+                    seen.insert(trimmedPrior)
+                }
+            }
+        }
         var matches: [(contact: SyncedContact, score: Int)] = []
 
         func consider(_ contact: SyncedContact, priorityBonus: Int) {
@@ -1100,9 +1129,11 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         return preferred
     }
 
-    private func hasConflict(start: Date, minutes: Int) -> Bool {
+    private func hasConflict(start: Date, minutes: Int, excluding eventId: String? = nil) -> Bool {
         let end = start.addingTimeInterval(TimeInterval(minutes * 60))
-        return calendarEvents.contains { $0.blocksTime && $0.startDate < end && $0.endDate > start }
+        return calendarEvents.contains {
+            $0.id != eventId && $0.blocksTime && $0.startDate < end && $0.endDate > start
+        }
     }
 
     @discardableResult
@@ -1168,6 +1199,47 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         guard let idx = calendarEvents.firstIndex(where: { $0.id == eventId }), calendarEvents[idx].google == nil else { return }
         calendarEvents[idx].invitationStatus = status
         persistMailbox()
+    }
+
+    @discardableResult
+    public func updateLocalEvent(
+        id: String,
+        title: String,
+        startDate: Date,
+        durationMinutes: Int,
+        location: String?,
+        calendarName: String,
+        allowOverlap: Bool = false
+    ) -> String? {
+        guard let idx = calendarEvents.firstIndex(where: { $0.id == id }), calendarEvents[idx].google == nil else {
+            return "Event cannot be edited here."
+        }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Enter an event title." }
+        guard (1...1440).contains(durationMinutes) else { return "Choose a valid duration." }
+        if !allowOverlap && durationMinutes < 1440 && hasConflict(start: startDate, minutes: durationMinutes, excluding: id) {
+            return "Time already booked. Choose another start."
+        }
+        calendarEvents[idx].title = trimmed
+        calendarEvents[idx].startDate = startDate
+        calendarEvents[idx].durationMinutes = durationMinutes
+        calendarEvents[idx].location = location
+        calendarEvents[idx].calendarName = calendarName
+        guard persistMailbox() else { return ConnectionError.storage.localizedDescription }
+        selectedDate = startDate
+        selectedEventId = id
+        showToast("Event updated", actionLabel: nil, action: .none)
+        return nil
+    }
+
+    public func deleteLocalEvent(id: String) {
+        guard let idx = calendarEvents.firstIndex(where: { $0.id == id }), calendarEvents[idx].google == nil else { return }
+        calendarEvents.remove(at: idx)
+        if selectedEventId == id {
+            selectedEventId = nil
+        }
+        persistMailbox()
+        showToast("Event deleted", actionLabel: nil, action: .none)
     }
 
     public func goToToday() {
@@ -1264,6 +1336,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         toastDismissTask?.cancel()
         scrollFadeTask?.cancel()
         isScrolling = false
+        isHeaderFrosted = false
         activeTab = .inbox
         calendarMode = settings.defaultCalendarMode
         threads = SampleData.initialThreads()
@@ -1283,6 +1356,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         selectedThreadId = nil
         selectedEventId = nil
         lastDuoTabBeforeFold = nil
+        userDidExplicitlyOpenThread = false
         if activeLayoutMode == .duo { selectNextAvailableThread() }
         presentedSheet = nil
         isActionMenuOpen = false

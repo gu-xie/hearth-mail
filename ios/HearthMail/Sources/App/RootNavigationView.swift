@@ -14,8 +14,11 @@ public struct RootNavigationView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var displayScale
     @State private var rawSafeAreaInsets: EdgeInsets = EdgeInsets()
     @State private var readerDismissProgress: CGFloat = 0
+    @Namespace private var headerTabNamespace
 
     public init() {}
 
@@ -81,6 +84,10 @@ public struct RootNavigationView: View {
                             } else if store.selectedThreadId == nil {
                                 store.selectNextAvailableThread(after: nil)
                             }
+                        } else if layoutMode == .duo && store.activeTab == .split,
+                                  let current = store.selectedThreadId,
+                                  !store.filteredInboxThreads.contains(where: { $0.id == current }) {
+                            store.selectedThreadId = nil
                         }
                     }
                     .sheet(item: $store.presentedSheet) { sheet in
@@ -130,7 +137,7 @@ public struct RootNavigationView: View {
     @ViewBuilder
     private func rootContent(layoutMode: HearthLayoutMode, metrics: HearthLayoutMetrics) -> some View {
         ZStack(alignment: .bottom) {
-            palette.paper.ignoresSafeArea()
+            HearthAmbientBackdrop()
 
             if metrics.hasStatusRail {
                 // Only the rail extends into the trailing inset, including in
@@ -148,7 +155,7 @@ public struct RootNavigationView: View {
 
                         if layoutMode == .compact, store.activeTab != .calendar, let threadId = store.selectedThreadId {
                             Color.black
-                                .opacity(reduceMotion ? 0 : 0.14 * Double(max(0, 1 - readerDismissProgress)))
+                                .opacity(reduceMotion ? 0 : 0.16 * Double(max(0, 1 - readerDismissProgress)))
                                 .ignoresSafeArea()
                                 .allowsHitTesting(false)
                                 .zIndex(1.5)
@@ -166,6 +173,12 @@ public struct RootNavigationView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
+                    .animation(
+                        layoutMode == .compact
+                            ? HearthMotion.resolved(HearthMotion.fluid, reduceMotion: reduceMotion)
+                            : nil,
+                        value: store.selectedThreadId
+                    )
 
                     CoverThumbRailView { tab in
                         switchCoverRailTab(to: tab)
@@ -176,40 +189,48 @@ public struct RootNavigationView: View {
                 HearthActionButton()
                     .zIndex(4)
             } else {
-                VStack(spacing: 0) {
-                    headerBar(layoutMode: layoutMode, metrics: metrics)
+                ZStack(alignment: .bottom) {
+                    VStack(spacing: 0) {
+                        headerBar(layoutMode: layoutMode, metrics: metrics)
 
-                    if layoutMode == .duo {
-                        duoWorkspace(metrics: metrics)
-                    } else {
-                        compactWorkspace
+                        if layoutMode == .duo {
+                            duoWorkspace(metrics: metrics)
+                        } else {
+                            compactWorkspace
+                        }
+                    }
+
+                    // Single persistent floating Hearth Action Button anchored at bottom-right
+                    if layoutMode == .duo || store.activeTab == .calendar || store.selectedThreadId == nil {
+                        HearthActionButton()
+                            .zIndex(3)
+                    }
+
+                    // Full-screen Conversation reader overlay in Compact mode only
+                    if layoutMode == .compact, store.activeTab != .calendar, let threadId = store.selectedThreadId {
+                        Color.black
+                            .opacity(reduceMotion ? 0 : 0.16 * Double(max(0, 1 - readerDismissProgress)))
+                            .ignoresSafeArea()
+                            .allowsHitTesting(false)
+                            .zIndex(3.5)
+
+                        ConversationView(
+                            threadId: threadId,
+                            onInteractiveDismissProgress: { progress in
+                                readerDismissProgress = progress
+                            }
+                        )
+                        .environment(\.hearthIsEmbeddedInSplit, false)
+                        .transition(.move(edge: .trailing))
+                        .zIndex(4)
                     }
                 }
-
-                // Single persistent floating Hearth Action Button anchored at bottom-right
-                if layoutMode == .duo || store.activeTab == .calendar || store.selectedThreadId == nil {
-                    HearthActionButton()
-                        .zIndex(3)
-                }
-
-                // Full-screen Conversation reader overlay in Compact mode only
-                if layoutMode == .compact, store.activeTab != .calendar, let threadId = store.selectedThreadId {
-                    Color.black
-                        .opacity(reduceMotion ? 0 : 0.14 * Double(max(0, 1 - readerDismissProgress)))
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                        .zIndex(3.5)
-
-                    ConversationView(
-                        threadId: threadId,
-                        onInteractiveDismissProgress: { progress in
-                            readerDismissProgress = progress
-                        }
-                    )
-                    .environment(\.hearthIsEmbeddedInSplit, false)
-                    .transition(.move(edge: .trailing))
-                    .zIndex(4)
-                }
+                .animation(
+                    layoutMode == .compact
+                        ? HearthMotion.resolved(HearthMotion.fluid, reduceMotion: reduceMotion)
+                        : nil,
+                    value: store.selectedThreadId
+                )
             }
 
             UndoBanner()
@@ -217,7 +238,6 @@ public struct RootNavigationView: View {
                 .accessibilityHidden(store.presentedSheet != nil)
                 .zIndex(5)
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88), value: store.selectedThreadId)
         .onChange(of: store.selectedThreadId) { _, newValue in
             if newValue == nil { readerDismissProgress = 0 }
         }
@@ -258,29 +278,28 @@ public struct RootNavigationView: View {
             switch store.activeTab {
             case .inbox:
                 duoInboxSplit(metrics: metrics)
+                    .background(HearthAmbientBackdrop())
             case .split:
                 duoMailCalendarSplit(metrics: metrics)
+                    .background(HearthAmbientBackdrop())
             case .calendar:
                 CalendarView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(HearthAmbientBackdrop())
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .animation(.timingCurve(0.2, 0.8, 0.2, 1.0, duration: 0.24), value: store.activeTab)
     }
 
-    /// Duo Inbox tab: ~38% Inbox list on left with hairline divider, ~62% live Conversation reader on right.
+    /// Duo Inbox tab: ~38% Inbox list on left with soft cast divider, ~62% live Conversation reader on right.
     private func duoInboxSplit(metrics: HearthLayoutMetrics) -> some View {
         HStack(spacing: 0) {
             InboxView()
                 .frame(width: metrics.inboxListPaneWidth)
                 .frame(maxHeight: .infinity)
 
-            Rectangle()
-                .fill(palette.line)
-                .frame(width: metrics.paneDividerWidth)
-                .ignoresSafeArea(edges: .bottom)
+            HearthPaneDivider()
 
             Group {
                 if let threadId = store.selectedThreadId ?? store.filteredInboxThreads.first?.id {
@@ -288,7 +307,8 @@ public struct RootNavigationView: View {
                         .id(threadId)
                         .environment(\.hearthIsEmbeddedInSplit, true)
                 } else {
-                    duoEmptyReaderPlaceholder
+                    ConversationEmptyPaneView()
+                        .accessibilityIdentifier("duoEmptyReaderPlaceholder")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -297,91 +317,32 @@ public struct RootNavigationView: View {
         .accessibilityIdentifier("duoInboxSplitContainer")
     }
 
-    /// Duo Split tab: ~50% live Inbox on left, ~50% live Calendar on right
-    /// (tapping a thread swaps the right pane to the Conversation reader with a one-tap return to Calendar).
+    /// Duo Split tab: ~48% live Inbox on left, ~52% live Calendar on right
+    /// (tapping a thread swaps the right pane to the Conversation reader with a top-bar return to Calendar).
     private func duoMailCalendarSplit(metrics: HearthLayoutMetrics) -> some View {
         HStack(spacing: 0) {
             InboxView()
                 .frame(width: metrics.splitLeftPaneWidth)
                 .frame(maxHeight: .infinity)
 
-            Rectangle()
-                .fill(palette.line)
-                .frame(width: metrics.paneDividerWidth)
-                .ignoresSafeArea(edges: .bottom)
+            HearthPaneDivider()
 
             Group {
                 if let threadId = store.selectedThreadId {
-                    VStack(spacing: 0) {
-                        splitReaderReturnBar
-                        ConversationView(threadId: threadId)
-                            .id(threadId)
-                            .environment(\.hearthIsEmbeddedInSplit, true)
-                    }
+                    ConversationView(threadId: threadId)
+                        .id(threadId)
+                        .environment(\.hearthIsEmbeddedInSplit, true)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .trailing)))
                 } else {
                     CalendarView()
+                        .transition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(HearthMotion.resolved(HearthMotion.fluid, reduceMotion: reduceMotion), value: store.selectedThreadId != nil)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("duoMailCalendarSplitContainer")
-    }
-
-    private var splitReaderReturnBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    store.selectedThreadId = nil
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "calendar")
-                        .font(.system(size: 13, weight: .medium))
-                    Text("Back to Calendar")
-                        .font(HearthTypography.chip)
-                }
-                .foregroundStyle(palette.ink)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(palette.chip, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("splitBackToCalendarButton")
-
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(palette.paper)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.line)
-                .frame(height: 1)
-        }
-    }
-
-    private var duoEmptyReaderPlaceholder: some View {
-        VStack(spacing: 10) {
-            HearthFlameIcon(size: 32, palette: palette)
-                .opacity(0.65)
-            Text(store.filteredInboxThreads.isEmpty ? "All caught up" : "Select a conversation")
-                .font(HearthTypography.sectionHeading)
-                .foregroundStyle(palette.ink)
-            Text(
-                store.filteredInboxThreads.isEmpty
-                    ? "Your inbox is clear. Switch filters or check Mailboxes to view archived mail."
-                    : "Choose any message from the list to read and reply."
-            )
-            .font(HearthTypography.rowPreview)
-            .foregroundStyle(palette.muted)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 280)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.paper)
-        .accessibilityIdentifier("duoEmptyReaderPlaceholder")
     }
 
     // MARK: - Top Header Switcher
@@ -401,25 +362,41 @@ public struct RootNavigationView: View {
                     : (store.activeTab == tab)
 
                 Button {
+                    HearthHaptics.selection()
                     switchTab(to: tab)
                 } label: {
-                    Text(tab.displayName)
-                        .font(
-                            isSelected
-                                ? (metrics.isNarrowCover
-                                    ? Font.system(.title, design: .serif)
-                                    : HearthTypography.navTitleActive)
-                                : (metrics.isNarrowCover
-                                    ? Font.system(.title3, design: .serif)
-                                    : HearthTypography.navTitleInactive)
-                        )
-                        .foregroundStyle(isSelected ? palette.ink : palette.muted)
-                        .tracking(isSelected ? -1.0 : -0.4)
-                        .lineLimit(1)
-                        .minimumScaleFactor(isA11ySize ? 0.55 : 0.75)
-                        .fixedSize(horizontal: !isA11ySize, vertical: false)
+                    VStack(spacing: 4) {
+                        Text(tab.displayName)
+                            .font(
+                                isSelected
+                                    ? (metrics.isNarrowCover
+                                        ? Font.system(.title, design: .serif)
+                                        : HearthTypography.navTitleActive)
+                                    : (metrics.isNarrowCover
+                                        ? Font.system(.title3, design: .serif)
+                                        : HearthTypography.navTitleInactive)
+                            )
+                            .foregroundStyle(isSelected ? palette.ink : palette.muted)
+                            .tracking(isSelected ? -1.0 : -0.4)
+                            .lineLimit(1)
+                            .minimumScaleFactor(isA11ySize ? 0.55 : 0.75)
+                            .fixedSize(horizontal: !isA11ySize, vertical: false)
+
+                        ZStack {
+                            Color.clear
+                                .frame(width: 20, height: 2.5)
+                            if isSelected {
+                                Capsule()
+                                    .fill(palette.ember)
+                                    .frame(width: 20, height: 2.5)
+                                    .shadow(color: palette.emberHalo, radius: 4, y: 1)
+                                    .matchedGeometryEffect(id: "headerTabIndicator", in: headerTabNamespace)
+                            }
+                        }
+                        .fixedSize()
+                    }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.96))
                 .layoutPriority(isSelected ? 1 : 0)
                 .accessibilityIdentifier("rootTab_\(tab.rawValue)")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -427,9 +404,31 @@ public struct RootNavigationView: View {
 
             Spacer(minLength: 6)
 
+            if metrics.hasStatusRail, showAccountPill, let accountName = activeAccountName {
+                Button {
+                    HearthHaptics.tap()
+                    store.isActionMenuOpen = false
+                    store.presentedSheet = .mailboxes
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle().fill(palette.ember).frame(width: 6, height: 6)
+                        Text(accountName)
+                            .font(HearthTypography.tag)
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .hearthGlass(.ultraThinMaterial, in: Capsule(), elevation: .none)
+                }
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.94))
+                .accessibilityLabel("Active account \(accountName)")
+            }
+
             if !metrics.hasStatusRail {
                 HStack(spacing: metrics.isNarrowCover || isA11ySize ? 2 : 6) {
                     Button {
+                        HearthHaptics.tap()
                         store.isActionMenuOpen = false
                         store.presentedSheet = .mailboxes
                     } label: {
@@ -443,29 +442,35 @@ public struct RootNavigationView: View {
                             }
                         }
                         .foregroundStyle(palette.ink)
-                        .padding(.horizontal, showAccountPill ? 9 : 0)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .background(
-                            showAccountPill ? palette.chip : Color.clear,
-                            in: Capsule()
-                        )
+                        .padding(.horizontal, showAccountPill ? 10 : 0)
+                        .frame(minWidth: 44, minHeight: 40)
+                        .background {
+                            if showAccountPill {
+                                Capsule()
+                                    .fill(palette.chip.opacity(palette.isDark ? 0.85 : 0.9))
+                                    .overlay {
+                                        Capsule().strokeBorder(palette.hairline, lineWidth: 0.75)
+                                    }
+                            }
+                        }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.92))
                     .accessibilityIdentifier("headerMailboxesButton")
                     .accessibilityLabel("Mailboxes")
 
                     Button {
+                        HearthHaptics.tap()
                         store.isActionMenuOpen = false
                         store.presentedSheet = .settings
                     } label: {
                         Image(systemName: "gearshape")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(palette.ink)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 44, height: 40)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.92))
                     .accessibilityIdentifier("headerSettingsButton")
                     .accessibilityLabel("Settings")
                 }
@@ -477,13 +482,32 @@ public struct RootNavigationView: View {
         }
         .padding(.horizontal, metrics.horizontalPadding)
         .padding(.top, 6)
-        .padding(.bottom, 6)
-        .animation(.easeOut(duration: 0.2), value: store.activeTab)
+        .padding(.bottom, 4)
+        .background {
+            if store.isHeaderFrosted && !palette.isHighContrast && !reduceTransparency {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    palette.glassTint
+                }
+                .ignoresSafeArea(edges: .top)
+                .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if store.isHeaderFrosted {
+                Rectangle()
+                    .fill(palette.isHighContrast ? palette.line : palette.hairline)
+                    .frame(height: max(0.5, 1.0 / max(1.0, displayScale)))
+                    .transition(.opacity)
+            }
+        }
+        .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: store.activeTab)
+        .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: store.isHeaderFrosted)
     }
 
     private func switchCoverRailTab(to tab: RootTab) {
         if store.selectedThreadId != nil {
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                 store.selectedThreadId = nil
             }
         }
@@ -492,13 +516,14 @@ public struct RootNavigationView: View {
 
     private func switchTab(to tab: RootTab) {
         if store.isActionMenuOpen {
-            withAnimation(.easeOut(duration: 0.16)) {
+            withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                 store.isActionMenuOpen = false
             }
         }
         store.isScrolling = false
+        store.isHeaderFrosted = false
         guard store.activeTab != tab else { return }
-        withAnimation(.timingCurve(0.2, 0.8, 0.2, 1.0, duration: 0.24)) {
+        withAnimation(HearthMotion.resolved(HearthMotion.fluid, reduceMotion: reduceMotion)) {
             if tab == .split {
                 // Entering Split opens Mail + Calendar side-by-side cleanly
                 store.selectedThreadId = nil
@@ -616,8 +641,17 @@ private struct UndoBanner: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, toast.actionLabel == nil ? 14 : 4)
-        .background(palette.ink, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .shadow(color: Color.black.opacity(palette.isDark ? 0.45 : 0.22), radius: 12, x: 0, y: 5)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(palette.ink.opacity(palette.isHighContrast ? 1.0 : 0.86))
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(palette.isDark ? 0.16 : 0.20), lineWidth: 0.75)
+        }
+        .hearthElevation(.overlay)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("undoToastBanner")
     }
@@ -673,8 +707,16 @@ private struct SendBanner: View {
         .padding(.leading, 16)
         .padding(.trailing, delivery.submitted ? 16 : 7)
         .frame(minHeight: 48)
-        .background(palette.ink, in: Capsule())
-        .shadow(color: Color.black.opacity(palette.isDark ? 0.45 : 0.20), radius: 10, y: 4)
+        .background {
+            ZStack {
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(palette.ink.opacity(palette.isHighContrast ? 1.0 : 0.88))
+            }
+        }
+        .overlay {
+            Capsule().strokeBorder(Color.white.opacity(palette.isDark ? 0.16 : 0.22), lineWidth: 0.75)
+        }
+        .hearthElevation(.overlay)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("gmailSendBanner")
     }

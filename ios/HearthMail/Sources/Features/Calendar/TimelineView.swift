@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Single-day proportional hourly timeline for `store.selectedDate`
-/// with consistent per-event tone colors, generous bottom scroll padding, and scroll activity reporting.
+/// with consistent per-event tone colors, glowing ember current-time indicator,
+/// generous bottom scroll padding, and scroll activity reporting.
 public struct TimelineView: View {
     public let isSplitPartner: Bool
 
@@ -9,6 +10,7 @@ public struct TimelineView: View {
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMode) private var layoutMode
     @Environment(\.hearthLayoutMetrics) private var metrics
+    @Environment(\.displayScale) private var displayScale
 
     private let scrollSpace = "calendarTimelineScroll"
     private let hourHeight: CGFloat = 76
@@ -38,6 +40,21 @@ public struct TimelineView: View {
         store.events(on: store.selectedDate)
     }
 
+    private func nowOffset(calendar: Calendar, startHour: Int, endHour: Int) -> CGFloat? {
+        guard calendar.isDate(store.selectedDate, inSameDayAs: store.today) else { return nil }
+        let comps: DateComponents
+        if store.connected {
+            comps = calendar.dateComponents([.hour, .minute], from: Date())
+        } else {
+            comps = DateComponents(hour: 10, minute: 15)
+        }
+        let hour = comps.hour ?? 10
+        let minute = comps.minute ?? 0
+        let fractionalHour = CGFloat(hour) + CGFloat(minute) / 60.0
+        guard fractionalHour >= CGFloat(startHour) && fractionalHour <= CGFloat(endHour) else { return nil }
+        return topPadding + (fractionalHour - CGFloat(startHour)) * hourHeight
+    }
+
     public var body: some View {
         let calendar = store.activeCalendar
         let layout = ScheduleLayout(day: store.selectedDate, events: dayEvents, calendar: calendar)
@@ -58,42 +75,67 @@ public struct TimelineView: View {
             AllDayStrip(days: [layout], gutter: gutterWidth, inline: usesInlineInspector)
                 .padding(.horizontal, horizontalPadding)
 
-            ScrollView(.vertical, showsIndicators: false) {
-                CalendarScrollTracker(coordinateSpaceName: scrollSpace) {
-                    store.reportScrollActivity()
-                }
-
-                ZStack(alignment: .topLeading) {
-                    // Hourly grid lines & labels
-                    ForEach(0...totalHours, id: \.self) { offset in
-                        let hour = bounds.startHour + offset
-                        let y = topPadding + CGFloat(offset) * hourHeight
-
-                        HStack(alignment: .center, spacing: 6) {
-                            Text(CalendarDateFormatters.compactHourLabel(hour))
-                                .font(HearthTypography.hourLabel)
-                                .foregroundStyle(palette.muted)
-                                .frame(width: gutterWidth - 6, alignment: .trailing)
-
-                            Rectangle()
-                                .fill(palette.line)
-                                .frame(height: 1)
-                        }
-                        .offset(y: y - 6)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    CalendarScrollTracker(coordinateSpaceName: scrollSpace) {
+                        store.reportScrollActivity()
                     }
 
-                    ScheduleColumn(layout: layout, startHour: bounds.startHour, topPadding: topPadding,
-                                   hourHeight: hourHeight, inline: usesInlineInspector, singleDay: true)
-                    .padding(.leading, gutterWidth)
+                    ZStack(alignment: .topLeading) {
+                        // Hourly grid lines & labels
+                        ForEach(0...totalHours, id: \.self) { offset in
+                            let hour = bounds.startHour + offset
+                            let y = topPadding + CGFloat(offset) * hourHeight
+
+                            HStack(alignment: .center, spacing: 6) {
+                                Text(CalendarDateFormatters.compactHourLabel(hour))
+                                    .font(HearthTypography.hourLabel)
+                                    .foregroundStyle(palette.muted)
+                                    .frame(width: gutterWidth - 6, alignment: .trailing)
+
+                                Rectangle()
+                                    .fill(palette.hairline)
+                                    .frame(height: 1 / displayScale)
+                            }
+                            .offset(y: y - 6)
+                            .id("hour_\(hour)")
+                        }
+
+                        ScheduleColumn(layout: layout, startHour: bounds.startHour, topPadding: topPadding,
+                                       hourHeight: hourHeight, inline: usesInlineInspector, singleDay: true)
+                            .padding(.leading, gutterWidth)
+                            .frame(height: totalHeight)
+
+                        if let nowY = nowOffset(calendar: calendar, startHour: bounds.startHour, endHour: bounds.endHour) {
+                            HStack(spacing: 0) {
+                                Spacer().frame(width: gutterWidth - 4)
+                                Circle()
+                                    .fill(palette.ember)
+                                    .frame(width: 8, height: 8)
+                                    .shadow(color: palette.isHighContrast ? .clear : palette.emberHalo, radius: 4)
+                                Rectangle()
+                                    .fill(palette.ember)
+                                    .frame(height: 1.5)
+                            }
+                            .offset(y: nowY - 4)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                        }
+                    }
                     .frame(height: totalHeight)
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.bottom, metrics.hasStatusRail ? 24 : 112)
                 }
-                .frame(height: totalHeight)
-                .padding(.horizontal, horizontalPadding)
-                .padding(.bottom, metrics.hasStatusRail ? 24 : 112)
+                .coordinateSpace(name: scrollSpace)
+                .onAppear {
+                    let targetHour = max(bounds.startHour, min(bounds.endHour - 1, 8))
+                    if targetHour > bounds.startHour {
+                        proxy.scrollTo("hour_\(targetHour)", anchor: .top)
+                    }
+                }
             }
-            .coordinateSpace(name: scrollSpace)
         }
-        .background(palette.paper)
+        .background(Color.clear)
     }
 }
 
@@ -110,11 +152,14 @@ struct TimelineEventBlock: View {
     var body: some View {
         let colors = palette.eventColors(for: event.tone)
 
-        Button(action: onTap) {
+        Button {
+            HearthHaptics.tap()
+            onTap()
+        } label: {
             HStack(spacing: 0) {
                 Rectangle()
                     .fill(colors.edge)
-                    .frame(width: 3)
+                    .frame(width: 3.5)
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(blockTitle)
@@ -137,19 +182,23 @@ struct TimelineEventBlock: View {
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(colors.fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(colors.fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay {
                 if isSelected {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(palette.isHighContrast ? palette.ink : colors.edge, lineWidth: 1.5)
-                } else if palette.isHighContrast {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.ink, lineWidth: 1)
+                } else {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(
+                            palette.isHighContrast ? palette.ink : palette.specularTop.opacity(0.75),
+                            lineWidth: palette.isHighContrast ? 1 : 0.5
+                        )
                 }
             }
+            .hearthElevation(isSelected ? .resting : .none)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.98))
         .accessibilityLabel("\(event.title), \(event.timeDescription(in: store.activeCalendar))")
         .accessibilityIdentifier("calendarBlock_\(event.id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])

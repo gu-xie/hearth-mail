@@ -7,6 +7,7 @@ struct EventInspectorPane: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMetrics) private var metrics
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var selectedEvent: CalendarEvent? {
         guard let id = store.selectedEventId else { return nil }
@@ -34,8 +35,9 @@ struct EventInspectorPane: View {
             .padding(.top, 14)
             .padding(.bottom, metrics.hasStatusRail ? 24 : 112)
         }
+        .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: store.selectedEventId)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.paper)
+        .background(Color.clear)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("duoCalendarInspectorPane")
     }
@@ -63,18 +65,21 @@ struct EventInspectorPane: View {
                 Spacer(minLength: 4)
 
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    HearthHaptics.selection()
+                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                         store.selectedEventId = nil
                     }
                 } label: {
                     Text("Day summary")
                         .font(HearthTypography.tag)
                         .foregroundStyle(palette.muted)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(palette.chip, in: Capsule())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .hearthGlass(.ultraThinMaterial, in: Capsule(), elevation: .none)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.95))
                 .accessibilityIdentifier("inspectorShowDaySummaryButton")
             }
 
@@ -189,13 +194,9 @@ struct EventInspectorPane: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(palette.line, lineWidth: 1)
-            }
+            .hearthCard(cornerRadius: 14)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
         .accessibilityIdentifier("inspectorSummaryEvent_\(event.id)")
     }
 
@@ -206,8 +207,17 @@ struct EventInspectorPane: View {
         return Group {
             if let match {
                 Button {
-                    store.selectedThreadId = match.id
-                    store.selectPrimaryTab(.inbox)
+                    HearthHaptics.tap()
+                    if store.selectedAccountId != nil && store.selectedAccountId != match.accountId {
+                        store.selectedAccountId = nil
+                    }
+                    if !store.selectedInboxFilter.matches(match) {
+                        store.selectedInboxFilter = .all
+                    }
+                    store.openThread(match.id)
+                    if store.activeTab != .split {
+                        store.selectPrimaryTab(.inbox)
+                    }
                 } label: {
                     VStack(spacing: 0) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {

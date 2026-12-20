@@ -58,6 +58,8 @@ public struct NewEventSheet: View {
         _title = State(initialValue: initialTitle)
         _eventDate = State(initialValue: exactStart)
         _endDate = State(initialValue: exactEnd)
+        _durationMinutes = State(initialValue: editing?.durationMinutes ?? 30)
+        _calendarName = State(initialValue: editing?.calendarName ?? "Personal")
         _location = State(initialValue: initialLocation)
         _allDay = State(initialValue: editing?.isAllDay == true)
         _sourceID = State(initialValue: editing?.google?.sourceID)
@@ -226,11 +228,17 @@ public struct NewEventSheet: View {
     private var duration: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("DURATION").font(HearthTypography.caption).tracking(1.0).foregroundStyle(palette.muted)
-            HStack(spacing: 8) {
-                ForEach([30, 45, 60, 90], id: \.self) { mins in
-                    Button("\(mins) min") { durationMinutes = mins }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach([30, 45, 60, 90], id: \.self) { mins in
+                        Button("\(mins) min") {
+                            HearthHaptics.selection()
+                            durationMinutes = mins
+                        }
                         .buttonStyle(HearthChipButtonStyle(isSelected: durationMinutes == mins, palette: palette))
+                    }
                 }
+                .padding(.vertical, 2)
             }
         }
     }
@@ -285,14 +293,26 @@ public struct NewEventSheet: View {
                 confirmOverlap = true
                 return
             }
-            validationError = store.addEvent(
-                title: name,
-                startDate: eventDate,
-                durationMinutes: durationMinutes,
-                location: place.isEmpty ? nil : place,
-                calendarName: store.connected ? "On this device" : calendarName,
-                allowOverlap: allowOverlap
-            )
+            if let original {
+                validationError = store.updateLocalEvent(
+                    id: original.id,
+                    title: name,
+                    startDate: eventDate,
+                    durationMinutes: durationMinutes,
+                    location: place.isEmpty ? nil : place,
+                    calendarName: store.connected ? "On this device" : calendarName,
+                    allowOverlap: allowOverlap
+                )
+            } else {
+                validationError = store.addEvent(
+                    title: name,
+                    startDate: eventDate,
+                    durationMinutes: durationMinutes,
+                    location: place.isEmpty ? nil : place,
+                    calendarName: store.connected ? "On this device" : calendarName,
+                    allowOverlap: allowOverlap
+                )
+            }
             if validationError == nil { finish() }
             return
         }
