@@ -98,9 +98,10 @@ public struct HearthLayoutMetrics: Equatable, Sendable {
         HearthLayoutMetrics(mode: mode, containerSize: CGSize(width: workspaceWidth, height: containerSize.height))
     }
 
-    /// True on narrower Closed/cover widths (< 385pt) where tighter horizontal rhythm avoids clipping.
+    /// True on narrower Closed/cover widths (< 385pt usable workspace width, accounting for any trailing status rail)
+    /// where tighter horizontal rhythm avoids clipping.
     public var isNarrowCover: Bool {
-        mode == .compact && containerSize.width > 0 && containerSize.width < Self.narrowCoverThreshold
+        mode == .compact && workspaceWidth > 0 && workspaceWidth < Self.narrowCoverThreshold
     }
 
     /// Standard horizontal inset for top-level headers and list content.

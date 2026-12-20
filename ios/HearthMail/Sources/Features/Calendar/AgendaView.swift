@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Single-day editorial Agenda list showing events for `store.selectedDate`
-/// with consistent per-event tone accent bars and generous bottom scroll padding.
+/// with consistent per-event tone accent bars, elevated Duo selection card,
+/// and generous bottom scroll padding.
 public struct AgendaView: View {
     public let isSplitPartner: Bool
 
@@ -9,6 +10,7 @@ public struct AgendaView: View {
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMode) private var layoutMode
     @Environment(\.hearthLayoutMetrics) private var metrics
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let scrollSpace = "calendarAgendaScroll"
 
@@ -60,8 +62,9 @@ public struct AgendaView: View {
                                 isSelected: isSelected,
                                 compactLayout: isSplitPartner || metrics.isNarrowCover
                             ) {
+                                HearthHaptics.tap()
                                 if usesInlineInspector {
-                                    withAnimation(.easeOut(duration: 0.16)) {
+                                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                                         store.selectedEventId = event.id
                                     }
                                 } else {
@@ -76,12 +79,12 @@ public struct AgendaView: View {
             }
             .coordinateSpace(name: scrollSpace)
         }
-        .background(palette.paper)
+        .background(Color.clear)
     }
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Divider().overlay(palette.line)
+            Divider().overlay(palette.hairline)
             if isDateOutsideSyncedWindow {
                 if store.calendarBusy {
                     HStack(spacing: 8) {
@@ -97,6 +100,7 @@ public struct AgendaView: View {
                         .foregroundStyle(palette.muted)
                         .padding(.top, 20)
                     Button("Load schedule") {
+                        HearthHaptics.tap()
                         store.refreshCalendar()
                     }
                     .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
@@ -121,15 +125,18 @@ private struct AgendaEventRow: View {
 
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         let colors = palette.eventColors(for: event.tone)
 
         Button(action: onTap) {
             VStack(spacing: 0) {
-                Rectangle()
-                    .fill(palette.line)
-                    .frame(height: 1)
+                if !isSelected {
+                    Rectangle()
+                        .fill(palette.hairline)
+                        .frame(height: 1 / displayScale)
+                }
 
                 HStack(alignment: .center, spacing: compactLayout ? 9 : 12) {
                     Text(event.isAllDay ? "All day" : CalendarDateFormatters.formatTimeShort(event.startDate, calendar: store.activeCalendar))
@@ -139,9 +146,9 @@ private struct AgendaEventRow: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
 
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    Capsule()
                         .fill(colors.edge)
-                        .frame(width: 3)
+                        .frame(width: 3.5)
                         .frame(minHeight: 38)
 
                     VStack(alignment: .leading, spacing: 3) {
@@ -174,16 +181,26 @@ private struct AgendaEventRow: View {
 
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, isSelected ? 8 : 0)
+                .padding(.horizontal, isSelected ? 10 : 0)
                 .padding(.vertical, compactLayout ? 13 : 16)
-                .background(
-                    isSelected ? palette.selected : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
+                .background {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(palette.selected)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(
+                                        palette.isHighContrast ? palette.ink : palette.specularTop,
+                                        lineWidth: palette.isHighContrast ? 1.25 : 0.75
+                                    )
+                            }
+                            .hearthElevation(.resting)
+                    }
+                }
                 .contentShape(Rectangle())
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
         .accessibilityIdentifier("agendaEvent_\(event.id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

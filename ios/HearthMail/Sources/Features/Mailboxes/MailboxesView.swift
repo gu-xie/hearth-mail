@@ -21,60 +21,62 @@ public struct MailboxesView: View {
 
     public var body: some View {
         NavigationStack {
-            Group {
-                if let folder = selectedFolder {
-                    folderDetailView(folder)
-                } else {
-                    mailboxHomeView
-                }
-            }
-            .background(palette.paper.ignoresSafeArea())
-            .navigationTitle(selectedFolder?.displayName ?? "Mailboxes")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if selectedFolder != nil {
-                        Button {
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                selectedFolder = nil
-                                searchQuery = ""
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.left")
-                                Text("Mailboxes")
-                            }
-                            .font(HearthTypography.control)
-                            .foregroundStyle(palette.ink)
-                        }
-                    } else {
+            mailboxHomeView
+                .background(palette.paper.ignoresSafeArea())
+                .navigationTitle("Mailboxes")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
                         Button("Done") { dismiss() }
                             .font(HearthTypography.control)
                             .foregroundStyle(palette.ink)
                     }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { store.startNewDraft() } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(palette.ink)
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            HearthHaptics.tap()
+                            store.startNewDraft()
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(palette.ink)
+                        }
+                        .accessibilityLabel("Compose")
                     }
-                    .accessibilityLabel("Compose")
                 }
-            }
-            .sheet(item: $previewDraft) { draft in
-                DraftPreviewSheet(draft: draft, isScheduled: previewIsScheduled) {
-                    previewDraft = nil
-                    store.unscheduleDraft(id: draft.id)
+                .navigationDestination(item: $selectedFolder) { folder in
+                    folderDetailView(folder)
+                        .background(palette.paper.ignoresSafeArea())
+                        .navigationTitle(folder.displayName)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button {
+                                    HearthHaptics.tap()
+                                    store.startNewDraft()
+                                } label: {
+                                    Image(systemName: "square.and.pencil")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(palette.ink)
+                                }
+                                .accessibilityLabel("Compose")
+                            }
+                        }
                 }
-            }
-            .onAppear {
-                if Self.requestSearchFocus {
-                    Self.requestSearchFocus = false
-                    searchFocused = true
+                .sheet(item: $previewDraft) { draft in
+                    DraftPreviewSheet(draft: draft, isScheduled: previewIsScheduled) {
+                        previewDraft = nil
+                        store.unscheduleDraft(id: draft.id)
+                    }
+                    .hearthSheetChrome(store: store)
                 }
-            }
+                .onAppear {
+                    if Self.requestSearchFocus {
+                        Self.requestSearchFocus = false
+                        searchFocused = true
+                    }
+                }
         }
+        .presentationDragIndicator(.visible)
     }
 
     // MARK: - Home (Accounts + Live Search + Folders)
@@ -109,6 +111,7 @@ public struct MailboxesView: View {
             }
             .padding(18)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func accountChip(title: String, accountId: String?) -> some View {
@@ -141,16 +144,15 @@ public struct MailboxesView: View {
                 ForEach(Array(visibleFolders.enumerated()), id: \.element.id) { idx, folder in
                     let count = store.folderCount(folder, accountId: store.selectedAccountId)
                     Button {
+                        HearthHaptics.tap()
                         if folder == .inbox {
-                            store.selectedThreadId = nil
+                            store.closeThread()
                             store.selectPrimaryTab(.inbox)
                             store.selectedInboxFilter = .all
                             dismiss()
                         } else {
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                selectedFolder = folder
-                                searchQuery = ""
-                            }
+                            searchQuery = ""
+                            selectedFolder = folder
                         }
                     } label: {
                         HStack(spacing: 12) {
@@ -436,6 +438,7 @@ public struct MailboxesView: View {
             }
             .padding(18)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func filteredThreads(in folder: MailboxFolder) -> [MailThread] {
@@ -466,9 +469,9 @@ public struct MailboxesView: View {
 
     private func threadListRow(_ thread: MailThread) -> some View {
         Button {
-            store.markRead(threadId: thread.id, isRead: true)
+            HearthHaptics.tap()
             store.selectPrimaryTab(.inbox)
-            store.selectedThreadId = thread.id
+            store.openThread(thread.id)
             dismiss()
         } label: {
             VStack(alignment: .leading, spacing: 3) {
@@ -662,5 +665,6 @@ private struct DraftPreviewSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }

@@ -43,7 +43,7 @@ struct AccountSettings: View {
                             .hearthCard(cornerRadius: 16)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
                         .disabled(store.signingIn || store.anyCalendarAuthorizing)
                         .accessibilityIdentifier("addGmailAccount")
                     }
@@ -72,7 +72,7 @@ struct AccountSettings: View {
                     .padding(16).foregroundStyle(palette.ink)
                     .hearthCard(cornerRadius: 16).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
                 .accessibilityIdentifier("connectGmail")
             }
         }
@@ -140,7 +140,7 @@ struct AccountSettings: View {
                 Button("Disconnect", role: .destructive) { disconnectTarget = session.account }
                     .disabled(store.signingIn || store.anyCalendarAuthorizing || store.anyCalendarWriting || store.delivery != nil)
             }
-            .frame(minHeight: 34)
+            .frame(minHeight: 44)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)

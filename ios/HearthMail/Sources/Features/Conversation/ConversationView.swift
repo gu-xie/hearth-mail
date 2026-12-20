@@ -1,14 +1,52 @@
 import SwiftUI
 import UIKit
 
-/// Full conversation reader with expandable messages, star, reclassify label,
-/// archive/snooze actions, attachment preview sheet, interactive left-edge swipe back,
-/// horizontal swipe between adjacent conversations, and Reply & Forward buttons.
-/// Adapts seamlessly between Compact full-screen presentation and Duo split-pane embedding.
+private struct ReaderScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+/// Shared file-type SF Symbol helper for attachments across message cards and preview sheet.
+private func attachmentTypeSymbol(for attachment: MailAttachment) -> String {
+    let mime = attachment.mimeType.lowercased()
+    let name = attachment.filename.lowercased()
+    if mime.hasPrefix("image/") || name.hasSuffix(".png") || name.hasSuffix(".jpg") || name.hasSuffix(".jpeg") || name.hasSuffix(".heic") {
+        return "photo"
+    }
+    if mime == "application/pdf" || name.hasSuffix(".pdf") {
+        return "doc.richtext"
+    }
+    if mime.contains("spreadsheet") || name.hasSuffix(".csv") || name.hasSuffix(".xlsx") {
+        return "tablecells"
+    }
+    if mime.contains("zip") || name.hasSuffix(".zip") {
+        return "doc.zipper"
+    }
+    if mime.hasPrefix("text/") || name.hasSuffix(".txt") || name.hasSuffix(".md") {
+        return "doc.text"
+    }
+    return "paperclip"
+}
+
+/// Full conversation reader with expandable elevated cards, frosted top bar & floating action dock,
+/// cancellation-safe left-edge swipe back, horizontal pager between adjacent conversations,
+/// and integrated Duo Split Calendar return control.
 public struct ConversationView: View {
     public let threadId: String
     public let isEmbeddedInSplit: Bool
     private let onInteractiveDismissProgress: ((CGFloat) -> Void)?
+
+    private enum ActiveHorizontalGesture: Equatable {
+        case none, edgeBack, pager
+    }
+
+    private struct DragGestureTracking {
+        var mode: ActiveHorizontalGesture = .none
+        var edgeOffset: CGFloat = 0
+        var pagerOffset: CGFloat = 0
+    }
 
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
@@ -17,18 +55,18 @@ public struct ConversationView: View {
     @Environment(\.hearthIsEmbeddedInSplit) private var envEmbeddedInSplit
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var displayScale
     @State private var manuallyExpandedIds: Set<String> = []
     @State private var manuallyCollapsedIds: Set<String> = []
     @State private var previewAttachment: MailAttachment? = nil
     @State private var paneWidth: CGFloat = 0
+    @State private var isTopBarFrosted: Bool = false
 
-    // Interactive gesture states
-    private enum ActiveHorizontalGesture {
-        case none, edgeBack, pager
-    }
-    @State private var activeGesture: ActiveHorizontalGesture = .none
-    @State private var dismissOffset: CGFloat = 0
-    @State private var pagerOffset: CGFloat = 0
+    // Cancellation-safe gesture state + post-release settle offsets
+    @GestureState private var dragTracking = DragGestureTracking()
+    @State private var settledDismissOffset: CGFloat = 0
+    @State private var settledPagerOffset: CGFloat = 0
     @State private var didTriggerSwipeHaptic: Bool = false
 
     private let edgeBackZoneWidth: CGFloat = 36
@@ -48,9 +86,16 @@ public struct ConversationView: View {
         isEmbeddedInSplit || envEmbeddedInSplit
     }
 
+    private var effectivePaneWidth: CGFloat {
+        paneWidth > 0 ? paneWidth : metrics.containerSize.width
+    }
+
     private var isCompactReaderPane: Bool {
-        let width = paneWidth > 0 ? paneWidth : metrics.containerSize.width
-        return width > 0 && width < HearthLayoutMetrics.compactReaderPaneThreshold
+        effectivePaneWidth > 0 && effectivePaneWidth < HearthLayoutMetrics.compactReaderPaneThreshold
+    }
+
+    private var usesIconOnlyStarButton: Bool {
+        !isEmbedded || isCompactReaderPane || effectivePaneWidth < 440
     }
 
     private var readerHorizontalPadding: CGFloat {
@@ -58,6 +103,14 @@ public struct ConversationView: View {
             return isCompactReaderPane ? 14 : 28
         }
         return metrics.isNarrowCover ? 14 : 18
+    }
+
+    private var dismissOffset: CGFloat {
+        dragTracking.edgeOffset + settledDismissOffset
+    }
+
+    private var pagerOffset: CGFloat {
+        dragTracking.pagerOffset + settledPagerOffset
     }
 
     public var body: some View {
@@ -68,21 +121,43 @@ public struct ConversationView: View {
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: ReaderScrollOffsetKey.self,
+                                    value: geo.frame(in: .named("readerScroll")).minY
+                                )
+                            }
+                            .frame(height: 0)
+
                             headerSection(thread)
                             messagesSection(thread)
-                            if isEmbedded { actionsSection(thread) }
+                            if isEmbedded {
+                                actionsDock(thread)
+                                    .padding(.top, 4)
+                            }
                         }
                         .frame(maxWidth: isEmbedded ? 680 : .infinity, alignment: .leading)
                         .padding(.horizontal, readerHorizontalPadding)
                         .padding(.top, isEmbedded ? 12 : 8)
-                        .padding(.bottom, isEmbedded ? metrics.bottomScrollClearance : 16)
+                        .padding(.bottom, isEmbedded ? metrics.bottomScrollClearance : 24)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
-                    if !isEmbedded {
-                        Divider().overlay(palette.line)
-                        actionsSection(thread)
-                            .padding(.horizontal, readerHorizontalPadding)
-                            .padding(.vertical, 8)
+                    .coordinateSpace(name: "readerScroll")
+                    .onPreferenceChange(ReaderScrollOffsetKey.self) { offset in
+                        let frosted = offset < -4
+                        if frosted != isTopBarFrosted {
+                            withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                                isTopBarFrosted = frosted
+                            }
+                        }
+                    }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if !isEmbedded {
+                            actionsDock(thread)
+                                .padding(.horizontal, readerHorizontalPadding)
+                                .padding(.top, 6)
+                                .padding(.bottom, 10)
+                        }
                     }
                 }
                 .background(
@@ -92,30 +167,43 @@ public struct ConversationView: View {
                             .onChange(of: proxy.size.width) { _, newWidth in paneWidth = newWidth }
                     }
                 )
-                .background(palette.paper.ignoresSafeArea())
+                .background {
+                    if isEmbedded {
+                        Color.clear
+                    } else {
+                        HearthAmbientBackdrop()
+                    }
+                }
                 .overlay(alignment: .leading) {
-                    if activeGesture == .pager, pagerOffset > 14, let prev = store.neighborThreads(for: threadId).previous {
+                    if dragTracking.mode == .pager, pagerOffset > 14,
+                       let prev = store.neighborThreads(for: threadId).previous {
                         pagerPreviewPill(direction: .previous, thread: prev, active: pagerOffset >= pagerThreshold)
                             .padding(.leading, 12)
                             .transition(.opacity)
                     }
                 }
                 .overlay(alignment: .trailing) {
-                    if activeGesture == .pager, pagerOffset < -14, let next = store.neighborThreads(for: threadId).next {
+                    if dragTracking.mode == .pager, pagerOffset < -14,
+                       let next = store.neighborThreads(for: threadId).next {
                         pagerPreviewPill(direction: .next, thread: next, active: -pagerOffset >= pagerThreshold)
                             .padding(.trailing, 12)
                             .transition(.opacity)
                     }
                 }
                 .offset(x: dismissOffset + pagerOffset)
-                .shadow(color: dismissOffset > 0 ? Color.black.opacity(0.16) : .clear, radius: 14, x: -4, y: 0)
+                .shadow(color: dismissOffset > 0 ? Color.black.opacity(0.18) : .clear, radius: 18, x: -6, y: 0)
                 .simultaneousGesture(conversationSwipeGesture)
+                .onChange(of: dragTracking.edgeOffset) { _, newVal in
+                    guard settledDismissOffset == 0 else { return }
+                    let width = max(effectivePaneWidth, 320)
+                    onInteractiveDismissProgress?(min(1, max(0, newVal / width)))
+                }
                 .onChange(of: threadId) { _, _ in
                     manuallyExpandedIds.removeAll()
                     manuallyCollapsedIds.removeAll()
-                    dismissOffset = 0
-                    pagerOffset = 0
-                    activeGesture = .none
+                    settledDismissOffset = 0
+                    settledPagerOffset = 0
+                    isTopBarFrosted = false
                     onInteractiveDismissProgress?(0)
                 }
                 .onDisappear {
@@ -128,6 +216,7 @@ public struct ConversationView: View {
                 }
                 .sheet(item: $previewAttachment) { attachment in
                     AttachmentPreviewSheet(attachment: attachment)
+                        .hearthSheetChrome(store: store)
                 }
             } else if isEmbedded {
                 ConversationEmptyPaneView()
@@ -137,7 +226,7 @@ public struct ConversationView: View {
                         .font(HearthTypography.body)
                         .foregroundStyle(palette.muted)
                     Button("Back to Inbox") {
-                        store.selectedThreadId = nil
+                        store.closeThread()
                     }
                     .buttonStyle(HearthChipButtonStyle(isSelected: true, palette: palette))
                 }
@@ -154,8 +243,9 @@ public struct ConversationView: View {
         return HStack(spacing: 4) {
             if !isEmbedded {
                 Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.88)) {
-                        store.selectedThreadId = nil
+                    HearthHaptics.tap()
+                    withAnimation(HearthMotion.resolved(HearthMotion.fluid, reduceMotion: reduceMotion)) {
+                        store.closeThread()
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -165,10 +255,34 @@ public struct ConversationView: View {
                             .font(HearthTypography.control)
                     }
                     .foregroundStyle(palette.ink)
-                    .padding(.vertical, 6)
+                    .frame(minHeight: 44)
+                    .padding(.trailing, 6)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.95))
                 .accessibilityIdentifier("conversationBackButton")
+            } else if store.activeTab == .split {
+                Button {
+                    HearthHaptics.tap()
+                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                        store.closeThread()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Calendar")
+                            .font(HearthTypography.chip)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(palette.ink)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .hearthGlass(.ultraThinMaterial, in: Capsule(), elevation: .none)
+                }
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.95))
+                .accessibilityLabel("Back to Calendar")
+                .accessibilityIdentifier("splitBackToCalendarButton")
             } else {
                 let msgCount = thread.messages.count
                 Text("\(msgCount) \(msgCount == 1 ? "message" : "messages")")
@@ -176,7 +290,7 @@ public struct ConversationView: View {
                     .foregroundStyle(palette.muted)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if neighbors.previous != nil || neighbors.next != nil {
                 HStack(spacing: 0) {
@@ -185,10 +299,11 @@ public struct ConversationView: View {
                     } label: {
                         Image(systemName: "chevron.up")
                             .font(.system(size: 13, weight: .semibold))
-                            .frame(width: 34, height: 36)
+                            .frame(width: 44, height: 44)
                             .foregroundStyle(neighbors.previous != nil ? palette.ink : palette.muted.opacity(0.35))
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.92))
                     .disabled(neighbors.previous == nil)
                     .accessibilityLabel("Previous conversation")
                     .accessibilityIdentifier("conversationPrevButton")
@@ -198,10 +313,11 @@ public struct ConversationView: View {
                     } label: {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 13, weight: .semibold))
-                            .frame(width: 34, height: 36)
+                            .frame(width: 44, height: 44)
                             .foregroundStyle(neighbors.next != nil ? palette.ink : palette.muted.opacity(0.35))
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.92))
                     .disabled(neighbors.next == nil)
                     .accessibilityLabel("Next conversation")
                     .accessibilityIdentifier("conversationNextButton")
@@ -209,38 +325,61 @@ public struct ConversationView: View {
             }
 
             Button {
+                HearthHaptics.tap()
                 store.markRead(threadId: thread.id, isRead: thread.isUnread)
             } label: {
                 Image(systemName: thread.isUnread ? "envelope.open" : "envelope.badge")
                     .frame(width: 44, height: 44)
                     .foregroundStyle(palette.ink)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.92))
             .accessibilityLabel(thread.isUnread ? "Mark read" : "Mark unread")
             .accessibilityIdentifier("toggleRead")
 
             Button {
+                HearthHaptics.tap()
                 store.toggleStar(threadId: thread.id)
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: thread.isStarred ? "star.fill" : "star")
                         .foregroundStyle(thread.isStarred ? palette.ember : palette.muted)
-                    if !isCompactReaderPane {
+                    if !usesIconOnlyStarButton {
                         Text(thread.isStarred ? "Starred" : "Star")
                             .font(HearthTypography.control)
                             .foregroundStyle(palette.ink)
                     }
                 }
-                .padding(.horizontal, isCompactReaderPane ? 0 : 12)
-                .frame(minWidth: 44, minHeight: 36)
-                .background(palette.chip, in: Capsule())
+                .padding(.horizontal, usesIconOnlyStarButton ? 0 : 12)
+                .frame(minWidth: 44, minHeight: 40)
+                .hearthGlass(.ultraThinMaterial, in: Capsule(), elevation: .none)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.94))
             .accessibilityLabel(thread.isStarred ? "Remove star" : "Star conversation")
         }
         .padding(.horizontal, isEmbedded ? (isCompactReaderPane ? 14 : 24) : (metrics.isNarrowCover ? 14 : 16))
-        .padding(.vertical, 8)
-        .background(palette.paper)
+        .padding(.vertical, 6)
+        .background {
+            if isTopBarFrosted {
+                if palette.isHighContrast || reduceTransparency {
+                    palette.paper
+                } else {
+                    ZStack {
+                        Rectangle().fill(.ultraThinMaterial)
+                        palette.glassTint
+                    }
+                }
+            } else {
+                Color.clear
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if isTopBarFrosted {
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 1 / displayScale)
+            }
+        }
     }
 
     // MARK: - Subject & Classification Tags
@@ -251,31 +390,36 @@ public struct ConversationView: View {
                 .font(HearthTypography.conversationSubject)
                 .foregroundStyle(palette.ink)
 
-            HStack(spacing: 6) {
-                Button {
-                    store.presentedSheet = .reclassify(threadId: thread.id)
-                } label: {
-                    HearthTagView(thread.category.displayPath)
-                }
-                .buttonStyle(.plain)
-
-                if thread.needsReply {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
                     Button {
+                        HearthHaptics.tap()
                         store.presentedSheet = .reclassify(threadId: thread.id)
                     } label: {
-                        NeedsReplyBadgeView()
+                        HearthTagView(thread.category.displayPath)
                     }
-                    .buttonStyle(.plain)
-                }
+                    .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.95))
 
-                if let snoozed = thread.snoozedUntil {
-                    HearthTagView("Snoozed · \(snoozed)")
-                }
+                    if thread.needsReply {
+                        Button {
+                            HearthHaptics.tap()
+                            store.presentedSheet = .reclassify(threadId: thread.id)
+                        } label: {
+                            NeedsReplyBadgeView()
+                        }
+                        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.95))
+                    }
 
-                if store.accounts.count > 1,
-                   let account = store.accounts.first(where: { $0.id == thread.accountId }) {
-                    HearthTagView(account.name)
+                    if let snoozed = thread.snoozedUntil {
+                        HearthTagView("Snoozed · \(snoozed)")
+                    }
+
+                    if store.accounts.count > 1,
+                       let account = store.accounts.first(where: { $0.id == thread.accountId }) {
+                        HearthTagView(account.name)
+                    }
                 }
+                .padding(.vertical, 1)
             }
         }
     }
@@ -305,18 +449,26 @@ public struct ConversationView: View {
         }
     }
 
+    private func collapsedPreview(for body: String) -> String {
+        body
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
     private func messagesSection(_ thread: MailThread) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             ForEach(thread.messages) { message in
                 let isExpanded = isMessageExpanded(message.id, in: thread)
                 VStack(alignment: .leading, spacing: 0) {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        HearthHaptics.selection()
+                        withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                             toggleMessage(message.id, in: thread)
                         }
                     } label: {
                         HStack(alignment: .center, spacing: 10) {
-                            SenderAvatarView(name: message.senderName, email: message.senderEmail, size: 32)
+                            SenderAvatarView(name: message.senderName, email: message.senderEmail, size: 34)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(message.senderName)
                                     .font(HearthTypography.senderName)
@@ -330,7 +482,7 @@ public struct ConversationView: View {
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                 }
-                                Text(isExpanded ? message.recipientSummary : message.body)
+                                Text(isExpanded ? message.recipientSummary : collapsedPreview(for: message.body))
                                     .font(HearthTypography.rowPreview)
                                     .foregroundStyle(palette.muted)
                                     .lineLimit(1)
@@ -346,9 +498,10 @@ public struct ConversationView: View {
                             Text(message.timestampLabel)
                                 .font(HearthTypography.timestamp)
                                 .foregroundStyle(palette.muted)
-                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            Image(systemName: "chevron.down")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(palette.muted)
+                                .rotationEffect(.degrees(isExpanded ? 180 : 0))
                         }
                         .padding(14)
                         .contentShape(Rectangle())
@@ -356,7 +509,10 @@ public struct ConversationView: View {
                     .buttonStyle(.plain)
 
                     if isExpanded {
-                        Divider().overlay(palette.line).padding(.horizontal, 14)
+                        Rectangle()
+                            .fill(palette.hairline)
+                            .frame(height: 1 / displayScale)
+                            .padding(.horizontal, 14)
 
                         VStack(alignment: .leading, spacing: 14) {
                             Text(message.body)
@@ -367,19 +523,21 @@ public struct ConversationView: View {
 
                             ForEach(message.attachments) { attachment in
                                 Button {
+                                    HearthHaptics.tap()
                                     previewAttachment = attachment
                                 } label: {
                                     HStack(spacing: 12) {
-                                        Image(systemName: "doc.richtext")
-                                            .font(.system(size: 18))
+                                        Image(systemName: attachmentTypeSymbol(for: attachment))
+                                            .font(.system(size: 17))
                                             .foregroundStyle(palette.ember)
-                                            .frame(width: 34, height: 34)
-                                            .background(palette.chip, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .frame(width: 36, height: 36)
+                                            .background(palette.chip, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(attachment.filename)
                                                 .font(HearthTypography.controlBold)
                                                 .foregroundStyle(palette.ink)
+                                                .lineLimit(1)
                                             Text(attachment.sizeDescription)
                                                 .font(HearthTypography.timestamp)
                                                 .foregroundStyle(palette.muted)
@@ -393,17 +551,14 @@ public struct ConversationView: View {
                                             .foregroundStyle(palette.muted)
                                     }
                                     .padding(12)
-                                    .background(palette.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(palette.line, lineWidth: 1)
-                                    }
+                                    .hearthGlass(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous), elevation: .none)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
                             }
 
                             if let suggested = message.suggestedEvent {
                                 Button {
+                                    HearthHaptics.tap()
                                     store.presentedSheet = .newEvent(
                                         prefillTitle: suggested.title,
                                         prefillDate: suggested.date
@@ -411,15 +566,16 @@ public struct ConversationView: View {
                                 } label: {
                                     HStack(spacing: 12) {
                                         Image(systemName: "calendar.badge.plus")
-                                            .font(.system(size: 18))
+                                            .font(.system(size: 17))
                                             .foregroundStyle(palette.successInk)
-                                            .frame(width: 34, height: 34)
-                                            .background(palette.chip, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .frame(width: 36, height: 36)
+                                            .background(palette.chip, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(suggested.label)
                                                 .font(HearthTypography.controlBold)
                                                 .foregroundStyle(palette.ink)
+                                                .lineLimit(1)
                                             Text("Add to calendar")
                                                 .font(HearthTypography.timestamp)
                                                 .foregroundStyle(palette.muted)
@@ -430,47 +586,75 @@ public struct ConversationView: View {
                                             .foregroundStyle(palette.muted)
                                     }
                                     .padding(12)
-                                    .background(palette.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(palette.line, lineWidth: 1)
-                                    }
+                                    .hearthGlass(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous), elevation: .none)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
                             }
 
                             if thread.messages.count > 1 {
                                 HStack(spacing: 8) {
                                     Spacer()
                                     Button {
+                                        HearthHaptics.tap()
                                         store.presentedSheet = .compose(store.makeForwardDraft(for: thread, message: message))
                                     } label: {
                                         Label("Forward this message", systemImage: "arrowshape.turn.up.right")
                                             .font(HearthTypography.chip)
                                             .foregroundStyle(palette.muted)
-                                            .padding(.horizontal, 10)
+                                            .padding(.horizontal, 11)
                                             .padding(.vertical, 6)
                                             .background(palette.chip, in: Capsule())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.95))
                                     .accessibilityIdentifier("forwardMessage_\(message.id)")
                                 }
                             }
                         }
                         .padding(14)
+                        .transition(.opacity)
                     }
                 }
-                .background(isExpanded ? palette.card : palette.paper, in: RoundedRectangle(cornerRadius: 16))
-                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.line, lineWidth: 1) }
+                .clipped()
+                .background {
+                    if isExpanded {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(palette.card)
+                    } else {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(palette.card.opacity(palette.isDark ? 0.55 : 0.65))
+                    }
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    palette.isHighContrast ? palette.ink : palette.specularTop,
+                                    palette.isHighContrast ? palette.ink : palette.borderSubtle
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: palette.isHighContrast ? 1.25 : 0.85
+                        )
+                }
+                .hearthElevation(isExpanded ? .resting : .none)
             }
         }
     }
 
-    // MARK: - Actions Bar
+    // MARK: - Floating Frosted Glass Action Dock
+
+    private func actionsDock(_ thread: MailThread) -> some View {
+        actionsSection(thread)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .hearthGlass(.thinMaterial, in: Capsule(), elevation: .floating)
+    }
 
     private func actionsSection(_ thread: MailThread) -> some View {
         let showReplyAll = store.canReplyAll(for: thread)
-        let width = paneWidth > 0 ? paneWidth : metrics.containerSize.width
+        let width = effectivePaneWidth
         let prefersOverflow = dynamicTypeSize.isAccessibilitySize
             || (width > 0 && width < HearthLayoutMetrics.overflowReaderPaneThreshold)
         let spacing: CGFloat = isCompactReaderPane ? 6 : 8
@@ -541,7 +725,7 @@ public struct ConversationView: View {
                 } else {
                     Button {
                         store.restoreToInbox(threadId: thread.id)
-                        if !isEmbedded { store.selectedThreadId = nil }
+                        if !isEmbedded { store.closeThread() }
                     } label: {
                         Label("Move to Inbox", systemImage: "tray.and.arrow.down")
                     }
@@ -551,7 +735,7 @@ public struct ConversationView: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(palette.ink)
                     .frame(width: 44, height: 44)
-                    .background(palette.chip, in: Circle())
+                    .background(palette.chip.opacity(0.85), in: Circle())
             }
             .accessibilityLabel("More actions")
             .accessibilityIdentifier("readerMoreActions")
@@ -573,7 +757,7 @@ public struct ConversationView: View {
         } else {
             tool("Move to Inbox", "tray.and.arrow.down") {
                 store.restoreToInbox(threadId: thread.id)
-                if !isEmbedded { store.selectedThreadId = nil }
+                if !isEmbedded { store.closeThread() }
             }
         }
         tool("Forward", "arrowshape.turn.up.right") {
@@ -588,35 +772,34 @@ public struct ConversationView: View {
     }
 
     private func archiveAndAdvance(_ thread: MailThread) {
+        HearthHaptics.commit()
         let nextNeighbor = store.neighborThreads(for: thread.id).next ?? store.neighborThreads(for: thread.id).previous
         store.archive(threadIds: [thread.id])
         if !isEmbedded, let next = nextNeighbor, store.thread(byId: next.id)?.isInInbox == true {
-            store.markRead(threadId: next.id, isRead: true)
-            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
-                store.selectedThreadId = next.id
+            withAnimation(HearthMotion.resolved(HearthMotion.fluid, reduceMotion: reduceMotion)) {
+                store.openThread(next.id)
             }
         }
     }
 
     private func navigateToNeighbor(_ target: MailThread?, direction: PagerDirection) {
         guard let target else { return }
-        store.markRead(threadId: target.id, isRead: true)
+        HearthHaptics.selection()
         if reduceMotion {
-            pagerOffset = 0
-            store.selectedThreadId = target.id
+            settledPagerOffset = 0
+            store.openThread(target.id)
             return
         }
-        let width = max(paneWidth, metrics.containerSize.width, 320)
-        let exitOffset: CGFloat = direction == .next ? -width * 0.25 : width * 0.25
-        withAnimation(.easeOut(duration: 0.12)) {
-            pagerOffset = exitOffset
+        let width = max(effectivePaneWidth, 320)
+        let incomingOffset: CGFloat = direction == .next ? width * 0.22 : -width * 0.22
+        var swap = Transaction()
+        swap.disablesAnimations = true
+        withTransaction(swap) {
+            store.openThread(target.id)
+            settledPagerOffset = incomingOffset
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
-            store.selectedThreadId = target.id
-            pagerOffset = -exitOffset
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                pagerOffset = 0
-            }
+        withAnimation(HearthMotion.fluid) {
+            settledPagerOffset = 0
         }
     }
 
@@ -641,112 +824,134 @@ public struct ConversationView: View {
             }
         }
         .foregroundStyle(active ? palette.paper : palette.ink)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .background(active ? palette.ink : palette.card, in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(palette.line, lineWidth: active ? 0 : 1)
+        .background {
+            if active {
+                Capsule().fill(palette.ink)
+            } else {
+                Capsule().fill(.thinMaterial)
+                    .overlay { Capsule().fill(palette.glassElevatedTint) }
+                    .overlay { Capsule().strokeBorder(palette.specularTop, lineWidth: 0.75) }
+            }
         }
-        .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
+        .hearthElevation(.overlay)
         .scaleEffect(active ? 1.04 : 0.96)
-        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.78), value: active)
+        .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: active)
         .allowsHitTesting(false)
     }
 
     private var conversationSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 14, coordinateSpace: .local)
-            .onChanged { value in
+        DragGesture(minimumDistance: 16, coordinateSpace: .local)
+            .updating($dragTracking) { value, state, transaction in
                 let dx = value.translation.width
                 let dy = value.translation.height
-                let width = max(paneWidth, metrics.containerSize.width, 320)
-
-                if activeGesture == .none {
-                    guard abs(dx) > abs(dy) * 1.3 else { return }
+                if state.mode == .none {
+                    guard abs(dx) > abs(dy) * 1.45 else { return }
                     if !isEmbedded && value.startLocation.x <= edgeBackZoneWidth && dx > 0 {
-                        activeGesture = .edgeBack
+                        state.mode = .edgeBack
+                    } else if !isEmbedded {
+                        state.mode = .pager
                     } else {
-                        activeGesture = .pager
+                        return
                     }
-                    didTriggerSwipeHaptic = false
                 }
-
-                switch activeGesture {
+                transaction.disablesAnimations = true
+                switch state.mode {
                 case .edgeBack:
-                    let clamped = max(0, dx)
-                    dismissOffset = clamped
-                    let progress = min(1, clamped / width)
-                    onInteractiveDismissProgress?(progress)
-                    let crossed = clamped >= width * 0.30
-                    if crossed && !didTriggerSwipeHaptic {
-                        didTriggerSwipeHaptic = true
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    } else if !crossed {
-                        didTriggerSwipeHaptic = false
-                    }
-
+                    state.edgeOffset = max(0, dx)
                 case .pager:
                     let neighbors = store.neighborThreads(for: threadId)
                     let hasTarget = dx > 0 ? (neighbors.previous != nil) : (neighbors.next != nil)
-                    let damped = hasTarget ? max(-140, min(140, dx * 0.65)) : (dx * 0.16)
-                    pagerOffset = damped
-                    let crossed = hasTarget && abs(damped) >= pagerThreshold
+                    state.pagerOffset = hasTarget ? max(-140, min(140, dx * 0.65)) : (dx * 0.16)
+                case .none:
+                    break
+                }
+            }
+            .onChanged { value in
+                let width = max(effectivePaneWidth, 320)
+                switch dragTracking.mode {
+                case .edgeBack:
+                    let crossed = dragTracking.edgeOffset >= width * 0.30
                     if crossed && !didTriggerSwipeHaptic {
                         didTriggerSwipeHaptic = true
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        HearthHaptics.threshold()
                     } else if !crossed {
                         didTriggerSwipeHaptic = false
                     }
-
+                case .pager:
+                    let neighbors = store.neighborThreads(for: threadId)
+                    let dx = value.translation.width
+                    let hasTarget = dx > 0 ? (neighbors.previous != nil) : (neighbors.next != nil)
+                    let crossed = hasTarget && abs(dragTracking.pagerOffset) >= pagerThreshold
+                    if crossed && !didTriggerSwipeHaptic {
+                        didTriggerSwipeHaptic = true
+                        HearthHaptics.threshold()
+                    } else if !crossed {
+                        didTriggerSwipeHaptic = false
+                    }
                 case .none:
                     break
                 }
             }
             .onEnded { value in
-                let gesture = activeGesture
-                activeGesture = .none
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let width = max(effectivePaneWidth, 320)
                 didTriggerSwipeHaptic = false
 
-                let width = max(paneWidth, metrics.containerSize.width, 320)
-                switch gesture {
-                case .edgeBack:
-                    let shouldDismiss = dismissOffset >= width * 0.30 || value.predictedEndTranslation.width >= width * 0.48
+                guard !isEmbedded, abs(dx) > abs(dy) * 1.45 else {
+                    onInteractiveDismissProgress?(0)
+                    return
+                }
+
+                if value.startLocation.x <= edgeBackZoneWidth && dx > 0 {
+                    let clamped = max(0, dx)
+                    let shouldDismiss = clamped >= width * 0.30 || value.predictedEndTranslation.width >= width * 0.48
                     if shouldDismiss {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.90)) {
-                            dismissOffset = width
+                        HearthHaptics.tap()
+                        settledDismissOffset = clamped
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.92), completionCriteria: .removed) {
+                            settledDismissOffset = width
                             onInteractiveDismissProgress?(1)
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0 : 0.16)) {
-                            store.selectedThreadId = nil
-                            dismissOffset = 0
-                            onInteractiveDismissProgress?(0)
+                        } completion: {
+                            // Clear selection without triggering RootNavigationView's exit slide a second time.
+                            var silent = Transaction()
+                            silent.disablesAnimations = true
+                            withTransaction(silent) {
+                                store.closeThread()
+                                settledDismissOffset = 0
+                                onInteractiveDismissProgress?(0)
+                            }
                         }
                     } else {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
-                            dismissOffset = 0
+                        settledDismissOffset = clamped
+                        withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                            settledDismissOffset = 0
                             onInteractiveDismissProgress?(0)
                         }
                     }
-
-                case .pager:
+                } else {
                     let neighbors = store.neighborThreads(for: threadId)
-                    if pagerOffset >= pagerThreshold, let prev = neighbors.previous {
+                    let hasTarget = dx > 0 ? (neighbors.previous != nil) : (neighbors.next != nil)
+                    let damped = hasTarget ? max(-140, min(140, dx * 0.65)) : (dx * 0.16)
+                    if damped >= pagerThreshold, let prev = neighbors.previous {
                         navigateToNeighbor(prev, direction: .previous)
-                    } else if pagerOffset <= -pagerThreshold, let next = neighbors.next {
+                    } else if damped <= -pagerThreshold, let next = neighbors.next {
                         navigateToNeighbor(next, direction: .next)
                     } else {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
-                            pagerOffset = 0
+                        settledPagerOffset = damped
+                        withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                            settledPagerOffset = 0
                         }
                     }
-
-                case .none:
-                    break
                 }
             }
     }
 
     private func replyButton(_ thread: MailThread, compact: Bool) -> some View {
         Button {
+            HearthHaptics.tap()
             store.startReply(to: thread.id)
         } label: {
             Group {
@@ -758,27 +963,45 @@ public struct ConversationView: View {
                     Label("Reply", systemImage: "arrowshape.turn.up.left")
                         .font(HearthTypography.controlBold)
                         .lineLimit(1)
-                        .frame(minWidth: 82, minHeight: 44)
-                        .padding(.horizontal, 10)
+                        .frame(minWidth: 86, minHeight: 44)
+                        .padding(.horizontal, 12)
                 }
             }
             .foregroundStyle(palette.paper)
-            .background(palette.ink, in: Capsule())
+            .background(
+                Capsule()
+                    .fill(palette.ink)
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(palette.isDark ? 0.14 : 0.22), .clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.75
+                            )
+                    }
+            )
+            .hearthElevation(.resting)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.95))
         .accessibilityLabel("Reply")
         .accessibilityIdentifier("readerReply")
     }
 
     private func tool(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            HearthHaptics.tap()
+            action()
+        } label: {
             Image(systemName: symbol)
                 .font(.body)
                 .foregroundStyle(palette.ink)
                 .frame(width: 44, height: 44)
-                .background(palette.chip, in: Circle())
+                .background(palette.chip.opacity(0.85), in: Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.92))
         .accessibilityLabel(title)
     }
 }
@@ -788,6 +1011,7 @@ public struct ConversationView: View {
 public struct ConversationEmptyPaneView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init() {}
 
@@ -812,12 +1036,37 @@ public struct ConversationEmptyPaneView: View {
     public var body: some View {
         VStack(spacing: 14) {
             if isInboxZero {
-                Image(systemName: "checkmark.circle")
-                    .font(.system(size: 46, weight: .light))
-                    .foregroundStyle(palette.successInk)
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [palette.successInk.opacity(0.18), .clear],
+                                center: .center,
+                                startRadius: 6,
+                                endRadius: 44
+                            )
+                        )
+                        .frame(width: 88, height: 88)
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 46, weight: .light))
+                        .foregroundStyle(palette.successInk)
+                }
             } else {
-                HearthFlameIcon(size: 34, palette: palette)
-                    .opacity(0.65)
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [palette.hearthGlow, .clear],
+                                center: .center,
+                                startRadius: 8,
+                                endRadius: 48
+                            )
+                        )
+                        .frame(width: 96, height: 96)
+                    HearthFlameIcon(size: 36, palette: palette, glowIntensity: 0.9)
+                }
+                .padding(10)
+                .hearthGlass(.ultraThinMaterial, in: Circle(), elevation: .resting)
             }
 
             Text(isInboxZero ? "You’re all caught up." : "Select a conversation")
@@ -833,6 +1082,7 @@ public struct ConversationEmptyPaneView: View {
             if isInboxZero {
                 HStack(spacing: 10) {
                     Button {
+                        HearthHaptics.tap()
                         store.presentedSheet = .history
                     } label: {
                         HStack(spacing: 6) {
@@ -843,12 +1093,13 @@ public struct ConversationEmptyPaneView: View {
                         .foregroundStyle(palette.ink)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .hearthCard(cornerRadius: 12)
+                        .hearthCard(cornerRadius: 14)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.97))
 
                     Button {
-                        withAnimation(.easeInOut(duration: 0.24)) {
+                        HearthHaptics.tap()
+                        withAnimation(HearthMotion.resolved(HearthMotion.fluid, reduceMotion: reduceMotion)) {
                             store.selectPrimaryTab(.calendar)
                         }
                     } label: {
@@ -860,16 +1111,16 @@ public struct ConversationEmptyPaneView: View {
                         .foregroundStyle(palette.ink)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .hearthCard(cornerRadius: 12)
+                        .hearthCard(cornerRadius: 14)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.97))
                 }
                 .padding(.top, 6)
             }
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.paper.ignoresSafeArea())
+        .background(Color.clear)
         .accessibilityIdentifier("conversationEmptyPaneView")
     }
 }
@@ -884,27 +1135,6 @@ public struct AttachmentPreviewSheet: View {
 
     public init(attachment: MailAttachment) {
         self.attachment = attachment
-    }
-
-    private var typeSymbol: String {
-        let mime = attachment.mimeType.lowercased()
-        let name = attachment.filename.lowercased()
-        if mime.hasPrefix("image/") || name.hasSuffix(".png") || name.hasSuffix(".jpg") || name.hasSuffix(".jpeg") || name.hasSuffix(".heic") {
-            return "photo"
-        }
-        if mime == "application/pdf" || name.hasSuffix(".pdf") {
-            return "doc.richtext"
-        }
-        if mime.contains("spreadsheet") || name.hasSuffix(".csv") || name.hasSuffix(".xlsx") {
-            return "tablecells"
-        }
-        if mime.contains("zip") || name.hasSuffix(".zip") {
-            return "doc.zipper"
-        }
-        if mime.hasPrefix("text/") || name.hasSuffix(".txt") || name.hasSuffix(".md") {
-            return "doc.text"
-        }
-        return "paperclip"
     }
 
     private var fileExtensionBadge: String {
@@ -925,7 +1155,7 @@ public struct AttachmentPreviewSheet: View {
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .fill(palette.chip)
                                 .frame(width: 72, height: 72)
-                            Image(systemName: typeSymbol)
+                            Image(systemName: attachmentTypeSymbol(for: attachment))
                                 .font(.system(size: 32, weight: .light))
                                 .foregroundStyle(palette.ink)
                         }
@@ -946,7 +1176,7 @@ public struct AttachmentPreviewSheet: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 28)
                     .padding(.horizontal, 16)
-                    .hearthCard(cornerRadius: 16)
+                    .hearthCard(cornerRadius: 18)
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("MIME type")
@@ -957,7 +1187,7 @@ public struct AttachmentPreviewSheet: View {
                             .foregroundStyle(palette.ink)
 
                         if !attachment.previewSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Divider().overlay(palette.line).padding(.vertical, 6)
+                            Divider().overlay(palette.hairline).padding(.vertical, 6)
                             Text("Details")
                                 .font(HearthTypography.caption)
                                 .foregroundStyle(palette.muted)
@@ -968,7 +1198,7 @@ public struct AttachmentPreviewSheet: View {
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .hearthCard(cornerRadius: 16)
+                    .hearthCard(cornerRadius: 18)
 
                     Text(
                         store.connected

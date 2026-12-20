@@ -6,17 +6,22 @@ public struct HearthFlameIcon: View {
     public var size: CGFloat
     public var wingColor: Color
     public var emberColor: Color
+    public var glowIntensity: CGFloat
 
-    public init(size: CGFloat = 34, wingColor: Color, emberColor: Color) {
+    @Environment(\.hearthPalette) private var palette
+
+    public init(size: CGFloat = 34, wingColor: Color, emberColor: Color, glowIntensity: CGFloat = 0.45) {
         self.size = size
         self.wingColor = wingColor
         self.emberColor = emberColor
+        self.glowIntensity = glowIntensity
     }
 
-    public init(size: CGFloat = 34, palette: HearthPalette) {
+    public init(size: CGFloat = 34, palette: HearthPalette, glowIntensity: CGFloat = 0.45) {
         self.size = size
         self.wingColor = palette.fabInk
         self.emberColor = palette.ember
+        self.glowIntensity = palette.isHighContrast ? 0 : glowIntensity
     }
 
     public var body: some View {
@@ -26,7 +31,18 @@ public struct HearthFlameIcon: View {
             HearthFrontWingsShape()
                 .fill(wingColor)
             HearthEmberFlameShape()
-                .fill(emberColor)
+                .fill(
+                    LinearGradient(
+                        colors: [emberColor.opacity(0.92), emberColor],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .shadow(
+                    color: glowIntensity > 0 ? palette.emberHalo.opacity(Double(min(1.0, glowIntensity))) : .clear,
+                    radius: max(2, size * 0.18 * glowIntensity),
+                    y: 1
+                )
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)

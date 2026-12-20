@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Hybrid Calendar container: month/week navigation, interactive 7-day strip,
-/// compact segmented switcher for Agenda / Timeline / 3 Days (or 5 Days in Duo) preserving `selectedDate`.
+/// Hybrid Calendar container: month/week navigation, interactive 7-day strip with gliding selection
+/// & week-swipe gesture, frosted segmented switcher for Agenda / Timeline / 3 Days (or 5 Days in Duo),
+/// preserving `selectedDate`.
 /// - Compact / Closed posture: single-column schedule + sheet-based event detail.
 /// - Duo Split partner (`isSplitPartner == true` or `activeTab == .split`): compact header,
 ///   Agenda/Timeline toggle, clean single-column schedule pairing gracefully beside Inbox.
@@ -13,6 +14,8 @@ public struct CalendarView: View {
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMode) private var layoutMode
     @Environment(\.hearthLayoutMetrics) private var metrics
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var weekDayNS
 
     @State private var modeTransitionDirection: CGFloat = 1
 
@@ -64,6 +67,11 @@ public struct CalendarView: View {
         return max(0, metrics.workspaceWidth - metrics.calendarInspectorPaneWidth - metrics.paneDividerWidth)
     }
 
+    private var isDateOutsideSyncedWindow: Bool {
+        guard store.connected, let link = store.calendarLink else { return false }
+        return !link.window.contains(store.selectedDate)
+    }
+
     private var weekDates: [Date] {
         let startOfDay = calendar.startOfDay(for: store.selectedDate)
         let weekday = calendar.component(.weekday, from: startOfDay)
@@ -82,9 +90,7 @@ public struct CalendarView: View {
                     scheduleColumn
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    Rectangle()
-                        .fill(palette.line)
-                        .frame(width: metrics.paneDividerWidth)
+                    HearthPaneDivider()
                         .ignoresSafeArea(edges: .bottom)
 
                     EventInspectorPane()
@@ -97,14 +103,18 @@ public struct CalendarView: View {
                 scheduleColumn
             }
         }
-        .background(palette.paper)
+        .background(Color.clear)
     }
 
     private var scheduleColumn: some View {
         VStack(spacing: 0) {
+            if metrics.hasTrailingCoverCutout && !effectiveIsSplitPartner {
+                coverCalendarHeader
+            }
+
             monthHeader
                 .padding(.horizontal, horizontalInset)
-                .padding(.top, metrics.hasTrailingCoverCutout ? 8 : 2)
+                .padding(.top, metrics.hasTrailingCoverCutout ? 2 : 2)
 
             weekStrip
                 .padding(.horizontal, weekStripHorizontalInset)
@@ -117,6 +127,7 @@ public struct CalendarView: View {
 
             if store.calendarProblem != nil && store.calendarLink != nil {
                 Button {
+                    HearthHaptics.tap()
                     store.refreshCalendar()
                 } label: {
                     let cached = store.calendarLink?.window.contains(store.selectedDate) == true
@@ -129,11 +140,42 @@ public struct CalendarView: View {
                         }
                         return cached ? "Showing saved events · Retry sync" : "This week hasn’t synced · Retry"
                     }()
-                    Label(text, systemImage: "arrow.clockwise").font(.footnote.weight(.medium))
-                        .foregroundStyle(palette.danger).padding(.bottom, 8)
+                    Label(text, systemImage: "arrow.clockwise")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(palette.danger)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .hearthGlass(.ultraThinMaterial, in: Capsule(), elevation: .none)
+                        .padding(.bottom, 8)
                 }
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.96))
                 .accessibilityIdentifier("retryCalendarSync")
+            } else if isDateOutsideSyncedWindow && displayedMode != .agenda {
+                Button {
+                    HearthHaptics.tap()
+                    store.refreshCalendar()
+                } label: {
+                    HStack(spacing: 6) {
+                        if store.calendarBusy {
+                            ProgressView().controlSize(.mini)
+                            Text("Syncing this week…")
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                            Text("Load Google Calendar events for this week")
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(palette.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .hearthGlass(.ultraThinMaterial, in: Capsule(), elevation: .none)
+                    .padding(.bottom, 8)
+                }
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.96))
+                .disabled(store.calendarBusy)
+                .accessibilityIdentifier("loadUnsyncedDateBanner")
             }
+
             ZStack {
                 switch displayedMode {
                 case .agenda:
@@ -155,11 +197,29 @@ public struct CalendarView: View {
                 await store.calendarWorker?.value
             }
         }
-        .background(palette.paper)
+        .background(Color.clear)
+    }
+
+    private var coverCalendarHeader: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("Calendar")
+                .font(Font.system(.title, design: .serif))
+                .foregroundStyle(palette.ink)
+                .tracking(-0.8)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, horizontalInset)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
+        .accessibilityIdentifier("coverCalendarHeader")
     }
 
     private var directionalTransition: AnyTransition {
-        .asymmetric(
+        if reduceMotion {
+            return .opacity
+        }
+        return .asymmetric(
             insertion: .move(edge: modeTransitionDirection >= 0 ? .trailing : .leading)
                 .combined(with: .opacity),
             removal: .move(edge: modeTransitionDirection >= 0 ? .leading : .trailing)
@@ -171,18 +231,27 @@ public struct CalendarView: View {
 
     private var monthHeader: some View {
         HStack(spacing: 6) {
-            Text(CalendarDateFormatters.formatMonthYear(store.selectedDate, calendar: calendar))
-                .font((effectiveIsSplitPartner ? Font.subheadline : Font.callout).weight(.semibold))
-                .foregroundStyle(palette.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            Text(
+                effectiveIsSplitPartner
+                    ? CalendarDateFormatters.formatShortMonthYear(store.selectedDate, calendar: calendar)
+                    : CalendarDateFormatters.formatMonthYear(store.selectedDate, calendar: calendar)
+            )
+            .font((effectiveIsSplitPartner ? Font.subheadline : Font.callout).weight(.semibold))
+            .foregroundStyle(palette.ink)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
 
             Spacer(minLength: 0)
 
-            if store.connected { CalendarSyncButton(compact: true) }
+            if store.connected {
+                CalendarSyncButton(compact: true, iconOnly: effectiveIsSplitPartner)
+            }
             if !calendar.isDate(store.selectedDate, inSameDayAs: store.today) {
                 Button("Today") {
-                    withAnimation(.easeOut(duration: 0.16)) { store.goToToday() }
+                    HearthHaptics.selection()
+                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                        store.goToToday()
+                    }
                 }
                 .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
                 .accessibilityIdentifier("calendarToday")
@@ -190,7 +259,8 @@ public struct CalendarView: View {
 
             HStack(spacing: 0) {
                 Button {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    HearthHaptics.selection()
+                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                         store.goToPreviousWeek()
                     }
                 } label: {
@@ -200,10 +270,12 @@ public struct CalendarView: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.90))
                 .accessibilityLabel("Previous week")
 
                 Button {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    HearthHaptics.selection()
+                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                         store.goToNextWeek()
                     }
                 } label: {
@@ -213,6 +285,7 @@ public struct CalendarView: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.90))
                 .accessibilityLabel("Next week")
             }
         }
@@ -228,14 +301,16 @@ public struct CalendarView: View {
                 let hasEvents = !store.events(on: day).isEmpty
 
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    guard !isSelected else { return }
+                    HearthHaptics.selection()
+                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                         store.selectedDate = day
                     }
                 } label: {
                     VStack(spacing: effectiveIsSplitPartner ? 3 : 4) {
                         Text(CalendarDateFormatters.formatShortWeekday(day, calendar: calendar))
                             .font(effectiveIsSplitPartner ? .caption2 : .caption)
-                            .foregroundStyle(isSelected ? palette.paper.opacity(0.9) : palette.muted)
+                            .foregroundStyle(isSelected ? palette.paper.opacity(0.9) : (isToday ? palette.ember : palette.muted))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
 
@@ -248,32 +323,54 @@ public struct CalendarView: View {
                         Circle()
                             .fill(
                                 hasEvents
-                                    ? (isSelected ? palette.paper.opacity(0.85) : palette.muted.opacity(0.55))
+                                    ? (isSelected ? palette.paper.opacity(0.88) : (isToday ? palette.ember : palette.muted.opacity(0.55)))
                                     : Color.clear
                             )
-                            .frame(width: 4, height: 4)
+                            .frame(width: 4.5, height: 4.5)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, effectiveIsSplitPartner ? 5 : 7)
-                    .background(
-                        isSelected ? palette.ink : Color.clear,
-                        in: RoundedRectangle(cornerRadius: effectiveIsSplitPartner ? 14 : 18, style: .continuous)
-                    )
+                    .background {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: effectiveIsSplitPartner ? 14 : 18, style: .continuous)
+                                .fill(palette.ink)
+                                .matchedGeometryEffect(id: "calendarWeekDayPill", in: weekDayNS)
+                                .hearthElevation(.resting)
+                        }
+                    }
                     .overlay {
                         if !isSelected && isToday {
                             RoundedRectangle(cornerRadius: effectiveIsSplitPartner ? 14 : 18, style: .continuous)
-                                .strokeBorder(palette.line, lineWidth: 1)
+                                .strokeBorder(palette.isHighContrast ? palette.ink : palette.ember.opacity(0.55), lineWidth: 1)
                         } else if isSelected && palette.isHighContrast {
                             RoundedRectangle(cornerRadius: effectiveIsSplitPartner ? 14 : 18, style: .continuous)
                                 .strokeBorder(palette.ink, lineWidth: 1.5)
                         }
                     }
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.94))
                 .accessibilityLabel(CalendarDateFormatters.formatFullDayHeading(day, calendar: calendar))
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    guard abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
+                    if value.translation.width < -44 {
+                        HearthHaptics.selection()
+                        withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                            store.goToNextWeek()
+                        }
+                    } else if value.translation.width > 44 {
+                        HearthHaptics.selection()
+                        withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                            store.goToPreviousWeek()
+                        }
+                    }
+                }
+        )
     }
 
     // MARK: - Compact View Mode Switcher
@@ -290,57 +387,37 @@ public struct CalendarView: View {
         return mode.displayName
     }
 
-    private var modeSwitcher: some View {
-        HStack(spacing: 3) {
-            ForEach(visibleModes) { mode in
-                let isSelected = displayedMode == mode
-                Button {
-                    guard mode != displayedMode else { return }
-                    let oldIdx = visibleModes.firstIndex(of: displayedMode) ?? 0
-                    let newIdx = visibleModes.firstIndex(of: mode) ?? 0
-                    modeTransitionDirection = newIdx >= oldIdx ? 1 : -1
-                    withAnimation(.easeOut(duration: 0.22)) {
-                        store.calendarMode = mode
-                    }
-                } label: {
-                    Text(label(for: mode))
-                        .font(.footnote.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 32)
-                        .padding(.vertical, 4)
-                        .background(
-                            isSelected ? palette.selected : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        )
-                        .shadow(
-                            color: isSelected ? Color.black.opacity(palette.isDark ? 0.22 : 0.07) : .clear,
-                            radius: 3,
-                            x: 0,
-                            y: 1
-                        )
-                        .overlay {
-                            if isSelected && palette.isHighContrast {
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(palette.ink, lineWidth: 1)
-                            }
-                        }
+    private var modeSelectionBinding: Binding<CalendarViewMode> {
+        Binding(
+            get: { displayedMode },
+            set: { newMode in
+                guard newMode != displayedMode else { return }
+                let oldIdx = visibleModes.firstIndex(of: displayedMode) ?? 0
+                let newIdx = visibleModes.firstIndex(of: newMode) ?? 0
+                modeTransitionDirection = newIdx >= oldIdx ? 1 : -1
+                withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                    store.calendarMode = newMode
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("calendarMode_\(mode.rawValue)")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
-        }
-        .padding(3)
-        .background(palette.track, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        )
+    }
+
+    private var modeSwitcher: some View {
+        HearthSegmentedControl(
+            items: visibleModes,
+            selection: modeSelectionBinding,
+            accessibilityID: { "calendarMode_\($0.rawValue)" },
+            label: { label(for: $0) }
+        )
     }
 }
 
 // MARK: - Shared Calendar Formatting & Scroll Activity Observer
 
 enum CalendarDateFormatters {
+    private static let cacheLock = NSLock()
+    private static var formatterCache: [String: DateFormatter] = [:]
+
     static let monthYear: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US")
@@ -390,16 +467,27 @@ enum CalendarDateFormatters {
     }
 
     private static func format(_ date: Date, pattern: String, calendar: Calendar) -> String {
+        let key = "\(pattern)|\(calendar.identifier)|\(calendar.timeZone.identifier)"
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let cached = formatterCache[key] {
+            return cached.string(from: date)
+        }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US")
         f.timeZone = calendar.timeZone
         f.calendar = calendar
         f.dateFormat = pattern
+        formatterCache[key] = f
         return f.string(from: date)
     }
 
     static func formatMonthYear(_ date: Date, calendar: Calendar) -> String {
         format(date, pattern: "MMMM yyyy", calendar: calendar)
+    }
+
+    static func formatShortMonthYear(_ date: Date, calendar: Calendar) -> String {
+        format(date, pattern: "MMM yyyy", calendar: calendar)
     }
 
     static func formatShortWeekday(_ date: Date, calendar: Calendar) -> String {

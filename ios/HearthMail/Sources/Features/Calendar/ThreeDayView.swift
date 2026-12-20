@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Multi-day side-by-side proportional timeline starting at `store.selectedDate`
-/// with consistent per-event tone colors, generous bottom scroll padding, and scroll activity reporting.
+/// with consistent per-event tone colors, glowing ember current-time indicator,
+/// generous bottom scroll padding, and scroll activity reporting.
 /// Automatically expands from 3 Days to 5 Days only when the usable pane width comfortably fits.
 public struct ThreeDayView: View {
     public let isSplitPartner: Bool
@@ -11,6 +12,7 @@ public struct ThreeDayView: View {
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMode) private var layoutMode
     @Environment(\.hearthLayoutMetrics) private var metrics
+    @Environment(\.displayScale) private var displayScale
 
     private let scrollSpace = "calendarThreeDayScroll"
     private let hourHeight: CGFloat = 76
@@ -63,6 +65,21 @@ public struct ThreeDayView: View {
         return (0..<count).compactMap { calendar.date(byAdding: .day, value: $0, to: base) }
     }
 
+    private func nowOffset(for day: Date, calendar: Calendar, startHour: Int, endHour: Int) -> CGFloat? {
+        guard calendar.isDate(day, inSameDayAs: store.today) else { return nil }
+        let comps: DateComponents
+        if store.connected {
+            comps = calendar.dateComponents([.hour, .minute], from: Date())
+        } else {
+            comps = DateComponents(hour: 10, minute: 15)
+        }
+        let hour = comps.hour ?? 10
+        let minute = comps.minute ?? 0
+        let fractionalHour = CGFloat(hour) + CGFloat(minute) / 60.0
+        guard fractionalHour >= CGFloat(startHour) && fractionalHour <= CGFloat(endHour) else { return nil }
+        return topPadding + (fractionalHour - CGFloat(startHour)) * hourHeight
+    }
+
     public var body: some View {
         let calendar = store.activeCalendar
         GeometryReader { proxy in
@@ -83,7 +100,7 @@ public struct ThreeDayView: View {
                         let isToday = calendar.isDate(day, inSameDayAs: store.today)
                         Text(CalendarDateFormatters.formatShortWeekdayDay(day, calendar: calendar))
                             .font(.caption.weight(idx == 0 || isToday ? .semibold : .medium))
-                            .foregroundStyle(idx == 0 ? palette.ink : palette.muted)
+                            .foregroundStyle(isToday ? palette.ember : (idx == 0 ? palette.ink : palette.muted))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                             .frame(maxWidth: .infinity)
@@ -114,8 +131,8 @@ public struct ThreeDayView: View {
                                     .frame(width: gutterWidth - 6, alignment: .trailing)
 
                                 Rectangle()
-                                    .fill(palette.line)
-                                    .frame(height: 1)
+                                    .fill(palette.hairline)
+                                    .frame(height: 1 / displayScale)
                             }
                             .offset(y: y - 6)
                         }
@@ -125,10 +142,32 @@ public struct ThreeDayView: View {
                             Spacer()
                                 .frame(width: gutterWidth)
 
-                            ForEach(Array(visibleDays.enumerated()), id: \.offset) { idx, _ in
-                                ScheduleColumn(layout: layouts[idx], startHour: bounds.startHour, topPadding: topPadding,
-                                               hourHeight: hourHeight, inline: usesInlineInspector, singleDay: false)
-                                .overlay(alignment: .leading) { Rectangle().fill(palette.line).frame(width: 1) }
+                            ForEach(Array(visibleDays.enumerated()), id: \.offset) { idx, day in
+                                ZStack(alignment: .topLeading) {
+                                    ScheduleColumn(layout: layouts[idx], startHour: bounds.startHour, topPadding: topPadding,
+                                                   hourHeight: hourHeight, inline: usesInlineInspector, singleDay: false)
+
+                                    if let nowY = nowOffset(for: day, calendar: calendar, startHour: bounds.startHour, endHour: bounds.endHour) {
+                                        HStack(spacing: 0) {
+                                            Circle()
+                                                .fill(palette.ember)
+                                                .frame(width: 7, height: 7)
+                                                .shadow(color: palette.isHighContrast ? .clear : palette.emberHalo, radius: 3)
+                                                .offset(x: -3.5)
+                                            Rectangle()
+                                                .fill(palette.ember)
+                                                .frame(height: 1.5)
+                                        }
+                                        .offset(y: nowY - 3.5)
+                                        .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
+                                    }
+                                }
+                                .overlay(alignment: .leading) {
+                                    Rectangle()
+                                        .fill(palette.hairline)
+                                        .frame(width: 1 / displayScale)
+                                }
                                 .frame(maxWidth: .infinity, minHeight: totalHeight, maxHeight: totalHeight)
                             }
                         }
@@ -140,7 +179,7 @@ public struct ThreeDayView: View {
                 }
                 .coordinateSpace(name: scrollSpace)
             }
-            .background(palette.paper)
+            .background(Color.clear)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(count == 5 ? "calendarFiveDayGrid" : "calendarThreeDayGrid")
         }

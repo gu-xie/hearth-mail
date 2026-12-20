@@ -8,14 +8,19 @@ private struct InboxScrollOffsetKey: PreferenceKey {
 }
 
 /// Primary Inbox view with scrollable category filter chips, live auto-sort simulation,
-/// high-density swipeable message rows, scroll-aware floating button reporting,
+/// high-density swipeable message rows, scroll-aware frosted header & floating button reporting,
 /// and calm Inbox Zero celebration.
 public struct InboxView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMode) private var layoutMode
     @Environment(\.hearthLayoutMetrics) private var metrics
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var displayScale
+    @Namespace private var filterChipNS
     @State private var lastScrollOffset: CGFloat = 0
+    @State private var isScrolled: Bool = false
 
     private let primaryFilters: [InboxFilter] = [
         .all,
@@ -63,7 +68,25 @@ public struct InboxView: View {
                 messageList
             }
         }
-        .background(palette.paper)
+        .background(Color.clear)
+        .onChange(of: store.selectedInboxFilter) { _, _ in
+            lastScrollOffset = 0
+            updateScrolled(false)
+        }
+        .onDisappear {
+            updateScrolled(false)
+        }
+    }
+
+    private func updateScrolled(_ scrolled: Bool) {
+        if isScrolled != scrolled {
+            withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                isScrolled = scrolled
+            }
+        }
+        if store.isHeaderFrosted != scrolled {
+            store.isHeaderFrosted = scrolled
+        }
     }
 
     // MARK: - Cover Display Compact Header (iPhone Duo Closed left main canvas)
@@ -81,9 +104,9 @@ public struct InboxView: View {
                 Text(account.name)
                     .font(HearthTypography.tag)
                     .foregroundStyle(palette.muted)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 3)
-                    .background(palette.chip, in: Capsule())
+                    .hearthGlass(.ultraThinMaterial, in: Capsule(), elevation: .none)
                     .lineLimit(1)
             }
 
@@ -102,6 +125,7 @@ public struct InboxView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     Button {
+                        HearthHaptics.tap()
                         MailboxesView.requestSearchFocus = true
                         store.isActionMenuOpen = false
                         store.presentedSheet = .mailboxes
@@ -109,17 +133,11 @@ public struct InboxView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.ink)
-                            .frame(minWidth: 32, minHeight: 28)
+                            .frame(minWidth: 34, minHeight: 30)
                             .padding(.horizontal, 4)
-                            .background(palette.chip, in: Capsule())
-                            .overlay {
-                                Capsule().strokeBorder(
-                                    palette.isHighContrast ? palette.ink : (palette.isDark ? palette.line.opacity(0.55) : Color.clear),
-                                    lineWidth: palette.isHighContrast ? 1 : 0.75
-                                )
-                            }
+                            .hearthGlass(.ultraThinMaterial, in: Capsule(), elevation: .none)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.94))
                     .accessibilityLabel("Search mail")
                     .accessibilityIdentifier("inboxSearchButton")
 
@@ -127,7 +145,9 @@ public struct InboxView: View {
                         let count = store.count(for: filter)
                         let isSelected = store.selectedInboxFilter == filter
                         Button {
-                            withAnimation(.easeOut(duration: 0.18)) {
+                            guard store.selectedInboxFilter != filter else { return }
+                            HearthHaptics.selection()
+                            withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                                 store.selectedInboxFilter = filter
                             }
                         } label: {
@@ -135,20 +155,73 @@ public struct InboxView: View {
                                 Text(filter.displayName)
                                 Text("\(count)")
                                     .monospacedDigit()
-                                    .foregroundStyle(isSelected ? palette.paper : palette.muted)
+                                    .foregroundStyle(isSelected ? palette.paper.opacity(0.86) : palette.muted)
+                            }
+                            .font(HearthTypography.chip)
+                            .foregroundStyle(isSelected ? palette.paper : palette.ink)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(palette.ink)
+                                        .matchedGeometryEffect(id: "inboxFilterPill", in: filterChipNS)
+                                        .shadow(color: palette.shadowColor.opacity(0.45), radius: 5, y: 2)
+                                } else {
+                                    Capsule()
+                                        .fill(palette.isHighContrast ? palette.chip : palette.chip.opacity(palette.isDark ? 0.85 : 0.72))
+                                        .overlay {
+                                            Capsule().strokeBorder(
+                                                palette.isHighContrast ? palette.ink : palette.borderSubtle,
+                                                lineWidth: palette.isHighContrast ? 1 : 0.65
+                                            )
+                                        }
+                                }
                             }
                         }
-                        .buttonStyle(HearthChipButtonStyle(isSelected: isSelected, palette: palette))
+                        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.96))
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .accessibilityIdentifier("inboxFilter_\(filter.id)")
                         .id(filter.id)
                     }
                 }
                 .padding(.horizontal, metrics.isNarrowCover ? 12 : 15)
-                .padding(.vertical, 6)
+                .padding(.vertical, 7)
+            }
+            .mask(
+                HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(
+                        colors: [.black, .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: 18)
+                }
+            )
+            .background {
+                if isScrolled {
+                    if palette.isHighContrast || reduceTransparency {
+                        palette.paper
+                    } else {
+                        ZStack {
+                            Rectangle().fill(.ultraThinMaterial)
+                            palette.glassTint
+                        }
+                    }
+                } else {
+                    Color.clear
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if isScrolled {
+                    Rectangle()
+                        .fill(palette.hairline)
+                        .frame(height: 1 / displayScale)
+                }
             }
             .onChange(of: store.selectedInboxFilter) { _, filter in
-                withAnimation(.easeOut(duration: 0.18)) {
+                withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                     proxy.scrollTo(filter.id, anchor: filter == .all ? .leading : .center)
                 }
             }
@@ -179,8 +252,7 @@ public struct InboxView: View {
                         isSelected: isSelectedInDuo,
                         accountBadge: badge,
                         onTap: {
-                            store.markRead(threadId: thread.id, isRead: true)
-                            store.selectedThreadId = thread.id
+                            store.openThread(thread.id)
                         },
                         onInspectClassification: {
                             store.presentedSheet = .reclassify(threadId: thread.id)
@@ -205,12 +277,7 @@ public struct InboxView: View {
                             store.restoreToInbox(threadId: thread.id)
                         }
                     )
-                    .transition(
-                        .asymmetric(
-                            insertion: .move(edge: .top).combined(with: .opacity),
-                            removal: .opacity
-                        )
-                    )
+                    .transition(.opacity)
                 }
 
                 if let session = store.connection { paging(session) }
@@ -223,7 +290,12 @@ public struct InboxView: View {
         }
         .coordinateSpace(name: "inboxScroll")
         .onPreferenceChange(InboxScrollOffsetKey.self) { offset in
-            if abs(offset - lastScrollOffset) > 2 {
+            updateScrolled(offset < -4)
+            guard offset < -2 else {
+                lastScrollOffset = offset
+                return
+            }
+            if abs(offset - lastScrollOffset) > 3 {
                 lastScrollOffset = offset
                 store.reportScrollActivity()
             }
@@ -241,21 +313,49 @@ public struct InboxView: View {
                         if session.busy {
                             ProgressView(session.status)
                         } else if session.problem == nil {
-                            Image(systemName: "tray").font(.largeTitle).foregroundStyle(palette.muted)
-                            Text("No more mail in this batch.").font(HearthTypography.sectionHeading)
+                            Image(systemName: "tray")
+                                .font(.largeTitle)
+                                .foregroundStyle(palette.muted)
+                            Text("No more mail in this batch.")
+                                .font(HearthTypography.sectionHeading)
                             paging(session)
                         } else {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.system(size: 36, weight: .light))
+                                .foregroundStyle(palette.ember)
                             Text(session.lastSync == nil ? "Waiting for the first sync" : "Gmail hasn’t finished syncing.")
                                 .font(HearthTypography.sectionHeading)
+                            Button(session.needsSignIn ? "Open Settings" : "Retry sync") {
+                                HearthHaptics.tap()
+                                if session.needsSignIn {
+                                    store.presentedSheet = .settings
+                                } else {
+                                    store.refreshMailbox()
+                                }
+                            }
+                            .buttonStyle(HearthChipButtonStyle(isSelected: true, palette: palette))
+                            .padding(.top, 4)
                         }
                     }
                     .foregroundStyle(palette.ink)
                     .padding(.top, 68)
                 } else if store.inboxThreads.isEmpty {
-                    Image(systemName: "checkmark.circle")
-                        .font(.system(size: 52, weight: .light))
-                        .foregroundStyle(palette.successInk)
-                        .padding(.top, 72)
+                    ZStack {
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [palette.successInk.opacity(0.18), .clear],
+                                    center: .center,
+                                    startRadius: 6,
+                                    endRadius: 48
+                                )
+                            )
+                            .frame(width: 96, height: 96)
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 48, weight: .light))
+                            .foregroundStyle(palette.successInk)
+                    }
+                    .padding(.top, 60)
 
                     Text("You’re all caught up.")
                         .font(HearthTypography.sheetTitle)
@@ -268,6 +368,7 @@ public struct InboxView: View {
 
                     VStack(spacing: 10) {
                         Button {
+                            HearthHaptics.tap()
                             store.presentedSheet = .history
                         } label: {
                             HStack {
@@ -282,12 +383,13 @@ public struct InboxView: View {
                             .foregroundStyle(palette.ink)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 14)
-                            .hearthCard(cornerRadius: 14)
+                            .hearthCard(cornerRadius: 16)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
 
                         Button {
-                            withAnimation(.easeInOut(duration: 0.24)) {
+                            HearthHaptics.tap()
+                            withAnimation(HearthMotion.resolved(HearthMotion.fluid, reduceMotion: reduceMotion)) {
                                 store.selectPrimaryTab(.calendar)
                             }
                         } label: {
@@ -303,9 +405,9 @@ public struct InboxView: View {
                             .foregroundStyle(palette.ink)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 14)
-                            .hearthCard(cornerRadius: 14)
+                            .hearthCard(cornerRadius: 16)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
                     }
                     .padding(.top, 12)
                     .padding(.horizontal, 24)
@@ -321,7 +423,8 @@ public struct InboxView: View {
                             .foregroundStyle(palette.ink)
 
                         Button("Show all mail") {
-                            withAnimation(.easeOut(duration: 0.18)) {
+                            HearthHaptics.selection()
+                            withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
                                 store.selectedInboxFilter = .all
                             }
                         }
@@ -335,15 +438,18 @@ public struct InboxView: View {
             }
             .frame(maxWidth: .infinity)
         }
+        .onAppear { updateScrolled(false) }
     }
 
     private func syncWarning(_ session: MailConnection, error: ConnectionError) -> some View {
         Button {
+            HearthHaptics.tap()
             if session.needsSignIn { store.presentedSheet = .settings }
             else { store.refreshMailbox() }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(palette.ember)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(error.localizedDescription)
                     if !session.pending.isEmpty {
@@ -353,11 +459,15 @@ public struct InboxView: View {
                 Spacer(minLength: 2)
                 Text(session.needsSignIn ? "Settings" : "Retry").fontWeight(.semibold)
             }
-            .font(.footnote).multilineTextAlignment(.leading).foregroundStyle(palette.ink)
-            .padding(12).background(palette.chip, in: RoundedRectangle(cornerRadius: 14))
-            .padding(.horizontal, metrics.horizontalPadding).padding(.bottom, 6)
+            .font(.footnote)
+            .multilineTextAlignment(.leading)
+            .foregroundStyle(palette.ink)
+            .padding(12)
+            .hearthGlass(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous), elevation: .resting)
+            .padding(.horizontal, metrics.horizontalPadding)
+            .padding(.bottom, 6)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
         .accessibilityIdentifier("syncWarning")
     }
 

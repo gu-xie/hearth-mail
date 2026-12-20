@@ -226,6 +226,62 @@ final class MultiGmailAndNavigationTests: XCTestCase {
         XCTAssertEqual(secondNeighbors.previous?.id, first.id)
         XCTAssertEqual(secondNeighbors.next?.id, third.id)
     }
+
+    func testContactSuggestionsExcludeAlreadyEnteredRecipients() {
+        let app = HearthAppStore()
+        app.syncedContacts = [
+            SyncedContact(name: "Maya Lin", email: "maya@example.com", accountID: "acct-1"),
+            SyncedContact(name: "Maya Chen", email: "mayachen@example.com", accountID: "acct-1")
+        ]
+
+        let initial = app.contactSuggestions(matching: "maya")
+        XCTAssertEqual(Set(initial.map(\.email)), Set(["maya@example.com", "mayachen@example.com"]))
+
+        let afterFirst = app.contactSuggestions(matching: "maya@example.com, maya")
+        XCTAssertEqual(afterFirst.map(\.email), ["mayachen@example.com"])
+    }
+
+    func testLocalCalendarEventEditAndDelete() throws {
+        let app = HearthAppStore()
+        let start = app.suggestedEventStart
+        let addError = app.addEvent(
+            title: "Design Critique",
+            startDate: start,
+            durationMinutes: 30,
+            location: "Studio A",
+            calendarName: "Personal"
+        )
+        XCTAssertNil(addError)
+        let eventID = try XCTUnwrap(app.selectedEventId)
+
+        let editError = app.updateLocalEvent(
+            id: eventID,
+            title: "Design Critique · Final",
+            startDate: start,
+            durationMinutes: 45,
+            location: "Studio B",
+            calendarName: "Studio"
+        )
+        XCTAssertNil(editError)
+        let updated = try XCTUnwrap(app.event(byId: eventID))
+        XCTAssertEqual(updated.title, "Design Critique · Final")
+        XCTAssertEqual(updated.durationMinutes, 45)
+        XCTAssertEqual(updated.location, "Studio B")
+        XCTAssertEqual(updated.calendarName, "Studio")
+
+        app.deleteLocalEvent(id: eventID)
+        XCTAssertNil(app.event(byId: eventID))
+        XCTAssertNil(app.selectedEventId)
+    }
+
+    func testCalendarShortMonthFormatterUsesCachedFormat() {
+        let formatted = CalendarDateFormatters.formatShortMonthYear(
+            SampleData.referenceToday,
+            calendar: SampleData.referenceCalendar
+        )
+        XCTAssertFalse(formatted.isEmpty)
+        XCTAssertLessThanOrEqual(formatted.count, 10)
+    }
 }
 
 private extension Data {

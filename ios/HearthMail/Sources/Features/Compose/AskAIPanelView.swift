@@ -20,6 +20,7 @@ public struct AskAIPanelView: View {
 
     @State private var customInstruction: String = ""
     @Environment(\.hearthPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         hasSelection: Bool,
@@ -75,7 +76,7 @@ public struct AskAIPanelView: View {
                 compactCardBody
             }
         }
-        .animation(.spring(response: 0.25, dampingFraction: 0.88), value: proposal?.id)
+        .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: proposal?.id)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Ask AI writing assistant")
     }
@@ -115,12 +116,13 @@ public struct AskAIPanelView: View {
                     .tracking(0.9)
 
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 104), spacing: 6)],
+                    columns: [GridItem(.adaptive(minimum: 84), spacing: 6)],
                     alignment: .leading,
                     spacing: 6
                 ) {
                     ForEach(RewriteAction.quickChips, id: \.self) { action in
                         Button {
+                            HearthHaptics.tap()
                             onSelectAction(action)
                         } label: {
                             Text(action.title)
@@ -264,11 +266,13 @@ public struct AskAIPanelView: View {
             .disabled(customInstruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityLabel("Run custom AI suggestion")
         }
-        .padding(.top, 8)
+        .padding(.top, isDuoStudio ? 0 : 8)
         .overlay(alignment: .top) {
-            Rectangle()
-                .fill(palette.line)
-                .frame(height: 1)
+            if !isDuoStudio {
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 1)
+            }
         }
     }
 
@@ -339,6 +343,7 @@ public struct AskAIPanelView: View {
                 .buttonStyle(.plain)
 
                 Button("Apply") {
+                    HearthHaptics.success()
                     onApplyProposal(proposal)
                 }
                 .buttonStyle(HearthPrimaryButtonStyle(palette: palette))

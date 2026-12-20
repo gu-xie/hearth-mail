@@ -151,6 +151,23 @@ public struct SnoozeSheet: View {
         ("Monday · 9 AM", "Start of next week", "calendar")
     ]
 
+    private func presetTitle(at index: Int, wakeDate: Date) -> String {
+        if store.connected {
+            return wakeDate.formatted(date: .abbreviated, time: .shortened)
+        }
+        if index == 0, !Calendar.current.isDateInToday(wakeDate) {
+            return "Tomorrow · 5 PM"
+        }
+        return presets[index].label
+    }
+
+    private func presetSubtitle(at index: Int, wakeDate: Date) -> String {
+        let baseDetail = (index == 0 && !Calendar.current.isDateInToday(wakeDate))
+            ? "Tomorrow at 5:00 PM"
+            : presets[index].detail
+        return store.connected ? "\(baseDetail) · On this device" : baseDetail
+    }
+
     private func wakeTime(_ index: Int) -> Date {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = .current
@@ -201,9 +218,12 @@ public struct SnoozeSheet: View {
                     }
                     VStack(spacing: 0) {
                         ForEach(Array(presets.enumerated()), id: \.offset) { index, item in
+                            let date = wakeTime(index)
+                            let title = presetTitle(at: index, wakeDate: date)
+                            let subtitle = presetSubtitle(at: index, wakeDate: date)
                             Button {
-                                let date = wakeTime(index)
-                                store.snooze(threadId: threadId, until: store.connected ? date.formatted(date: .abbreviated, time: .shortened) : item.label, wakeAt: date)
+                                HearthHaptics.tap()
+                                store.snooze(threadId: threadId, until: title, wakeAt: date)
                                 dismiss()
                             } label: {
                                 HStack(spacing: 12) {
@@ -212,10 +232,10 @@ public struct SnoozeSheet: View {
                                         .foregroundStyle(palette.snoozeInk)
                                         .frame(width: 24)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(store.connected ? wakeTime(index).formatted(date: .abbreviated, time: .shortened) : item.label)
+                                        Text(title)
                                             .font(HearthTypography.control)
                                             .foregroundStyle(palette.ink)
-                                        Text(store.connected ? "On this device" : item.detail)
+                                        Text(subtitle)
                                             .font(HearthTypography.timestamp)
                                             .foregroundStyle(palette.muted)
                                     }

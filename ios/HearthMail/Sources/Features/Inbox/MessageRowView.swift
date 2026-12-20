@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// High-density Hybrid message row with native spring swipe mechanics
+/// High-density Hybrid message row with cancellation-safe spring swipe mechanics
 /// (Archive with smooth row collapse, Snooze time-picker sheet, short-swipe cancel)
-/// and clean desktop-parity selection highlight in Duo split mode.
+/// and Warm Glass elevated card selection in Duo split mode.
 public struct MessageRowView: View {
     public let thread: MailThread
     public let swipeDirection: SwipeDirectionSetting
@@ -17,10 +17,15 @@ public struct MessageRowView: View {
     public let onToggleRead: (() -> Void)?
     public let onRestoreToInbox: (() -> Void)?
 
+    private struct SwipeGestureState {
+        var translation: CGFloat = 0
+        var isHorizontal: Bool = false
+    }
+
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMetrics) private var metrics
-    @State private var dragOffset: CGFloat = 0
-    @State private var isDraggingHorizontally: Bool = false
+    @GestureState private var activeSwipe = SwipeGestureState()
+    @State private var commitOffset: CGFloat = 0
     @State private var didTriggerThresholdHaptic: Bool = false
     @State private var isArchiving = false
     @State private var suppressTapUntil = ContinuousClock.now
@@ -57,6 +62,10 @@ public struct MessageRowView: View {
         self.onRestoreToInbox = onRestoreToInbox
     }
 
+    private var dragOffset: CGFloat {
+        activeSwipe.translation + commitOffset
+    }
+
     private var isArchiveGesture: Bool {
         switch swipeDirection {
         case .rightArchives:
@@ -90,26 +99,17 @@ public struct MessageRowView: View {
         if palette.isHighContrast {
             return palette.ink
         }
-        return palette.isDark ? palette.ink.opacity(0.78) : palette.ink.opacity(0.82)
+        return palette.ember
     }
 
-    @ViewBuilder
-    private var rowBackground: some View {
-        if isSelected {
-            ZStack {
-                palette.selected
-                if !palette.isDark {
-                    palette.chip.opacity(palette.isHighContrast ? 0.75 : 0.45)
-                }
-            }
-        } else {
-            palette.paper
-        }
+    private var isCompactBadgePane: Bool {
+        typeSize.isAccessibilitySize
+            || (metrics.mode == .duo && (metrics.inboxListPaneWidth < 320 || metrics.splitLeftPaneWidth < 360))
     }
 
     public var body: some View {
         ZStack(alignment: dragOffset >= 0 ? .leading : .trailing) {
-            if dragOffset != 0 || isArchiving {
+            if abs(dragOffset) > 0.5 || isArchiving {
                 activeBackdropColor
                     .overlay(alignment: dragOffset >= 0 ? .leading : .trailing) {
                         HStack(spacing: 6) {
@@ -119,21 +119,49 @@ public struct MessageRowView: View {
                                 .font(HearthTypography.controlBold)
                         }
                         .foregroundStyle(Color.white)
-                        .opacity(pastThreshold || isArchiving ? 1.0 : 0.65)
+                        .scaleEffect(pastThreshold || isArchiving ? 1.04 : 0.92)
+                        .opacity(pastThreshold || isArchiving ? 1.0 : 0.72)
+                        .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: pastThreshold)
                         .padding(.horizontal, 18)
                     }
             }
 
             rowContent
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: rowHeight)
-                .background(rowBackground)
+                .frame(minHeight: rowHeight)
+                .background {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(palette.selected)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [
+                                                palette.isHighContrast ? palette.ink : palette.specularTop,
+                                                palette.isHighContrast ? palette.ink : palette.borderSubtle
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: palette.isHighContrast ? 1.25 : 0.75
+                                    )
+                            }
+                            .hearthElevation(.resting)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                    } else {
+                        Color.clear
+                    }
+                }
                 .overlay(alignment: .leading) {
                     if isSelected {
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        Capsule()
                             .fill(accentBarColor)
                             .frame(width: 3)
-                            .padding(.vertical, 8)
+                            .shadow(color: palette.isHighContrast ? .clear : palette.emberHalo, radius: 4, y: 0)
+                            .padding(.leading, 9)
+                            .padding(.vertical, 12)
                             .transition(.opacity.combined(with: .scale(scale: 0.75, anchor: .leading)))
                     }
                 }
@@ -141,14 +169,15 @@ public struct MessageRowView: View {
                 .contentShape(Rectangle())
                 .onTapGesture {
                     guard allowsTap else { return }
+                    HearthHaptics.tap()
                     onTap()
                 }
                 .simultaneousGesture(swipeGesture)
         }
-        .frame(height: rowHeight)
+        .frame(minHeight: rowHeight)
         .clipped()
         .allowsHitTesting(!isArchiving)
-        .animation(.spring(response: 0.20, dampingFraction: 0.88), value: isSelected)
+        .animation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion), value: isSelected)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(voiceOverSummary)
         .accessibilityIdentifier("thread_\(thread.id)")
@@ -198,19 +227,24 @@ public struct MessageRowView: View {
     }
 
     private var rowContent: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 2.5) {
             // Line 1: Unread dot, Sender, Star, Needs Reply badge, Timestamp
             HStack(spacing: 6) {
                 Text(thread.senderName)
                     .font(.subheadline.weight(thread.isUnread ? .bold : .medium))
                     .overlay(alignment: .leading) {
                         if thread.isUnread {
-                            Circle().fill(palette.ember).frame(width: 6, height: 6).offset(x: -10)
+                            Circle()
+                                .fill(palette.ember)
+                                .frame(width: 6, height: 6)
+                                .shadow(color: palette.isHighContrast ? .clear : palette.emberHalo, radius: 3, y: 0)
+                                .offset(x: -10)
                         }
                     }
                     .accessibilityLabel(thread.isUnread ? "Unread, \(thread.senderName)" : thread.senderName)
                     .foregroundStyle(palette.ink)
                     .lineLimit(1)
+                    .layoutPriority(1)
 
                 if thread.isStarred {
                     Image(systemName: "star.fill")
@@ -240,7 +274,7 @@ public struct MessageRowView: View {
                                 .padding(4)
                                 .background(palette.replyBackground, in: Circle())
                         }
-                        .frame(maxWidth: typeSize.isAccessibilitySize || (metrics.mode == .duo && metrics.inboxListPaneWidth < 320) ? 26 : nil)
+                        .frame(maxWidth: isCompactBadgePane ? 26 : nil)
                         .accessibilityLabel("Needs Reply")
                     }
                     .buttonStyle(.plain)
@@ -279,65 +313,77 @@ public struct MessageRowView: View {
         }
         .padding(.leading, max(17, rowHorizontalPadding))
         .padding(.trailing, rowHorizontalPadding)
-        .padding(.vertical, 6)
+        .padding(.vertical, 7)
         .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.line)
-                .frame(height: 1 / displayScale)
-                .padding(.horizontal, rowHorizontalPadding)
+            if !isSelected {
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 1 / displayScale)
+                    .padding(.horizontal, rowHorizontalPadding)
+            }
         }
     }
 
     private var allowsTap: Bool {
-        !isDraggingHorizontally && !isArchiving && abs(dragOffset) < 4 && ContinuousClock.now >= suppressTapUntil
+        !activeSwipe.isHorizontal && !isArchiving && abs(dragOffset) < 4 && ContinuousClock.now >= suppressTapUntil
     }
 
     private func inspectLabel() {
         // A label moves under the finger while a swipe is in progress. SwiftUI
         // may deliver its button action just after the drag recognizer ends.
         guard allowsTap else { return }
+        HearthHaptics.tap()
         onInspectClassification()
     }
 
     private var swipeGesture: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($activeSwipe) { value, state, transaction in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if !state.isHorizontal {
+                    guard abs(dx) > abs(dy) * 1.15 else { return }
+                    state.isHorizontal = true
+                }
+                transaction.disablesAnimations = true
+                state.translation = dx
+            }
             .onChanged { value in
                 let dx = value.translation.width
                 let dy = value.translation.height
-                if !isDraggingHorizontally {
-                    guard abs(dx) > abs(dy) * 1.15 else { return }
-                    isDraggingHorizontally = true
-                }
-                dragOffset = dx
-
+                guard activeSwipe.isHorizontal || abs(dx) > abs(dy) * 1.15 else { return }
                 let crossed = abs(dx) >= swipeThreshold
                 if crossed && !didTriggerThresholdHaptic {
                     didTriggerThresholdHaptic = true
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    HearthHaptics.threshold()
                 } else if !crossed {
                     didTriggerThresholdHaptic = false
                 }
             }
             .onEnded { value in
-                guard isDraggingHorizontally else { return }
-                suppressTapUntil = .now.advanced(by: .milliseconds(280))
-                isDraggingHorizontally = false
-                didTriggerThresholdHaptic = false
-
                 let dx = value.translation.width
+                let dy = value.translation.height
+                let wasHorizontal = activeSwipe.isHorizontal || abs(dx) > abs(dy) * 1.15
+                didTriggerThresholdHaptic = false
+                guard wasHorizontal else { return }
+                suppressTapUntil = .now.advanced(by: .milliseconds(260))
+
                 guard abs(dx) >= swipeThreshold else {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                        dragOffset = 0
+                    commitOffset = dx
+                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                        commitOffset = 0
                     }
                     return
                 }
 
                 let archiving = (swipeDirection == .rightArchives) ? (dx > 0) : (dx < 0)
                 if archiving {
+                    HearthHaptics.commit()
                     isArchiving = true
+                    commitOffset = dx
                     let distance = max(metrics.containerSize.width, 440)
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18), completionCriteria: .removed) {
-                        dragOffset = dx > 0 ? distance : -distance
+                        commitOffset = dx > 0 ? distance : -distance
                     } completion: {
                         // A lazy stack may reuse this exact row when Undo is tapped.
                         // Let the list close the gap and leave no collapsed row behind.
@@ -347,13 +393,15 @@ public struct MessageRowView: View {
                         var reset = Transaction()
                         reset.disablesAnimations = true
                         withTransaction(reset) {
-                            dragOffset = 0
+                            commitOffset = 0
                             isArchiving = false
                         }
                     }
                 } else {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                        dragOffset = 0
+                    HearthHaptics.tap()
+                    commitOffset = dx
+                    withAnimation(HearthMotion.resolved(HearthMotion.snappy, reduceMotion: reduceMotion)) {
+                        commitOffset = 0
                     }
                     onSnooze()
                 }
@@ -379,9 +427,10 @@ public struct NeedsReplyBadgeView: View {
         .padding(.vertical, 3)
         .background(palette.replyBackground, in: Capsule())
         .overlay {
-            if palette.isHighContrast {
-                Capsule().strokeBorder(palette.ink.opacity(0.7), lineWidth: 1)
-            }
+            Capsule().strokeBorder(
+                palette.isHighContrast ? palette.ink.opacity(0.7) : palette.replyText.opacity(0.18),
+                lineWidth: palette.isHighContrast ? 1 : 0.6
+            )
         }
         .lineLimit(1)
     }

@@ -12,6 +12,7 @@ struct ModelEditor: View {
     @State private var error: String?
     @State private var testing: Task<Void, Never>?
     @State private var loaded = false
+    @State private var confirmRemoveKey = false
     @FocusState private var focused: Field?
     private enum Field { case url, model, key }
 
@@ -48,12 +49,9 @@ struct ModelEditor: View {
                         .accessibilityIdentifier("saveModel")
                     if store.profile(role).provider.network {
                         Button("Turn off and remove API key", role: .destructive) {
-                            config = ModelProfile(provider: .off)
-                            keepKey = false
-                            key = ""
-                            save()
+                            confirmRemoveKey = true
                         }
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .disabled(testing != nil)
                     }
                 } else {
@@ -86,6 +84,17 @@ struct ModelEditor: View {
             testing?.cancel()
             testing = nil
             key = ""
+        }
+        .confirmationDialog("Turn off \(role.title) and remove API key?", isPresented: $confirmRemoveKey, titleVisibility: .visible) {
+            Button("Turn off and remove key", role: .destructive) {
+                config = ModelProfile(provider: .off)
+                keepKey = false
+                key = ""
+                save()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The saved API key will be deleted from this device’s Keychain.")
         }
     }
 

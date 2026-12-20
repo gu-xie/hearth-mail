@@ -247,4 +247,27 @@ final class AdaptiveWorkspaceTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(noRail.splitRightPaneWidth, HearthLayoutMetrics.overflowReaderPaneThreshold)
         XCTAssertLessThan(noRail.splitRightPaneWidth, HearthLayoutMetrics.compactReaderPaneThreshold)
     }
+
+    func testNarrowCoverAccountsForStatusRailAndMotionHonorsReduceMotion() {
+        // iPhone Duo Closed: 466pt total minus 84pt trailing rail = 382pt workspace (< 385pt threshold).
+        let duoCover = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 466, height: 678),
+            safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
+        )
+        XCTAssertEqual(duoCover.workspaceWidth, 382)
+        XCTAssertTrue(duoCover.isNarrowCover)
+
+        // Standard iPhone 18 Pro (393pt, no rail) stays above narrowCoverThreshold.
+        let standardPhone = HearthLayoutMetrics(
+            mode: .compact,
+            containerSize: CGSize(width: 393, height: 852)
+        )
+        XCTAssertEqual(standardPhone.workspaceWidth, 393)
+        XCTAssertFalse(standardPhone.isNarrowCover)
+
+        let reduced = HearthMotion.resolved(HearthMotion.snappy, reduceMotion: true)
+        let full = HearthMotion.resolved(HearthMotion.snappy, reduceMotion: false)
+        XCTAssertNotEqual(reduced, full)
+    }
 }

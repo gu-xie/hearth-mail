@@ -74,6 +74,7 @@ public struct SettingsView: View {
             .background(palette.paper.ignoresSafeArea())
             .sheet(isPresented: $showGuide) {
                 BetaGuide(buttonTitle: "Back to Settings") { showGuide = false }
+                    .hearthSheetChrome(store: store)
             }
             .confirmationDialog("Reset sample mail and events?", isPresented: $confirmReset, titleVisibility: .visible) {
                 Button("Reset demo", role: .destructive) { store.resetDemo() }
@@ -106,50 +107,28 @@ public struct SettingsView: View {
                         .font(HearthTypography.controlBold)
                         .foregroundStyle(palette.ink)
 
-                    HStack(spacing: 4) {
-                        ForEach(AppThemePreference.allCases) { theme in
-                            let isSelected = store.settings.theme == theme
-                            Button {
-                                withAnimation(.easeOut(duration: 0.16)) {
-                                    store.settings.theme = theme
-                                }
-                            } label: {
-                                Text(theme.displayName)
-                                    .font(isSelected ? HearthTypography.controlBold : HearthTypography.control)
-                                    .foregroundStyle(palette.ink)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        isSelected ? palette.selected : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        }
-                    }
-                    .padding(3)
-                    .background(palette.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    HearthSegmentedControl(
+                        items: AppThemePreference.allCases,
+                        selection: $store.settings.theme,
+                        label: \.displayName
+                    )
                 }
                 .padding(14)
 
-                Divider().overlay(palette.line).padding(.leading, 14)
+                Divider().overlay(palette.hairline).padding(.leading, 14)
 
-                HStack {
+                VStack(alignment: .leading, spacing: 8) {
                     Text("Reading text size")
-                        .font(HearthTypography.body)
+                        .font(HearthTypography.controlBold)
                         .foregroundStyle(palette.ink)
-                    Spacer()
-                    Picker("Reading text size", selection: $store.settings.readingTextSize) {
-                        ForEach(ReadingTextSize.allCases) { size in
-                            Text(size.displayName).tag(size)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 170)
+
+                    HearthSegmentedControl(
+                        items: ReadingTextSize.allCases,
+                        selection: $store.settings.readingTextSize,
+                        label: \.displayName
+                    )
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(14)
             }
             .hearthCard(cornerRadius: 16)
         }
@@ -266,33 +245,23 @@ public struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Default view")
-                    .font(HearthTypography.body)
+                    .font(HearthTypography.controlBold)
                     .foregroundStyle(palette.ink)
 
-                HStack(spacing: 4) {
-                    ForEach(CalendarViewMode.allCases) { mode in
-                        let isSelected = store.settings.defaultCalendarMode == mode
-                        Button {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                store.settings.defaultCalendarMode = mode
-                                store.calendarMode = mode
-                            }
-                        } label: {
-                            Text(mode == .threeDays && layoutMode == .duo ? "5 Days" : mode.displayName)
-                                .font(isSelected ? HearthTypography.controlBold : HearthTypography.control)
-                                .foregroundStyle(palette.ink)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .background(
-                                    isSelected ? palette.selected : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                )
+                let multiDayCount = ThreeDayView.dayCount(for: layoutMode, isSplitPartner: false, availableWidth: nil)
+                HearthSegmentedControl(
+                    items: CalendarViewMode.allCases,
+                    selection: Binding(
+                        get: { store.settings.defaultCalendarMode },
+                        set: { newMode in
+                            store.settings.defaultCalendarMode = newMode
+                            store.calendarMode = newMode
                         }
-                        .buttonStyle(.plain)
+                    ),
+                    label: { mode in
+                        mode == .threeDays ? "\(multiDayCount) Days" : mode.displayName
                     }
-                }
-                .padding(3)
-                .background(palette.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                )
             }
             .padding(14)
             .hearthCard(cornerRadius: 16)

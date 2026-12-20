@@ -77,18 +77,57 @@ struct EventActions: View {
                 } else if ref.responseEmail == nil {
                     Text("View only in Hearth").font(.footnote).foregroundStyle(palette.muted)
                 }
+            } else {
+                HStack(spacing: 12) {
+                    Button("Edit event") {
+                        HearthHaptics.tap()
+                        editing = event
+                    }
+                    .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
+                    .accessibilityIdentifier("editLocalEventButton")
+                    Spacer()
+                    Button(role: .destructive) {
+                        HearthHaptics.tap()
+                        pendingEvent = event
+                        confirmDelete = true
+                    } label: {
+                        Image(systemName: "trash").frame(width: 44, height: 44)
+                    }
+                    .foregroundStyle(palette.danger)
+                    .accessibilityLabel("Delete event")
+                    .accessibilityIdentifier("deleteLocalEventButton")
+                }
             }
             if saving { ProgressView().controlSize(.small) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(saving)
-        .sheet(item: $editing) { snapshot in NewEventSheet(editing: snapshot) }
-        .confirmationDialog("Delete from Google Calendar?", isPresented: $confirmDelete, titleVisibility: .visible) {
+        .sheet(item: $editing) { snapshot in
+            NewEventSheet(editing: snapshot)
+                .hearthSheetChrome(store: store)
+        }
+        .confirmationDialog(
+            event.google != nil ? "Delete from Google Calendar?" : "Delete this event?",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
             Button(event.google?.recurring == true ? "Delete this occurrence" : "Delete event", role: .destructive) {
-                if let pendingEvent { submit(.delete(pendingEvent), deleting: true) }
+                if let pendingEvent {
+                    if pendingEvent.google != nil {
+                        submit(.delete(pendingEvent), deleting: true)
+                    } else {
+                        HearthHaptics.commit()
+                        store.deleteLocalEvent(id: pendingEvent.id)
+                        onDeleted()
+                    }
+                }
             }
         } message: {
-            Text("“\(event.title)” will be removed on all your devices.")
+            Text(
+                event.google != nil
+                    ? "“\(event.title)” will be removed on all your devices."
+                    : "“\(event.title)” will be removed from this device."
+            )
         }
         .alert("Send your response?", isPresented: Binding(get: { pendingResponse != nil },
                     set: { if !$0 { pendingResponse = nil } }), presenting: pendingResponse) { response in

@@ -9,24 +9,27 @@ struct BetaGuide: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let compact = geometry.size.height < 690
             ScrollView {
-                guide
-                    .padding(24)
+                guide(compact: compact)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, compact ? 14 : 24)
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .background(palette.paper.ignoresSafeArea())
+        .background(HearthAmbientBackdrop())
     }
 
-    private var guide: some View {
-        VStack(alignment: .leading, spacing: 26) {
+    private func guide(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 18 : 26) {
             HStack(spacing: 10) {
-                HearthFlameIcon(size: 32, palette: palette)
+                HearthFlameIcon(size: 32, palette: palette, glowIntensity: 0.9)
                 Text("Hearth Mail").font(.headline)
                 Spacer()
                 HearthTagView("Offline preview")
             }
-            .padding(.top, 12)
+            .padding(.top, compact ? 4 : 12)
 
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 10) {
@@ -37,7 +40,7 @@ struct BetaGuide: View {
                     .foregroundStyle(palette.muted)
             }
 
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: compact ? 14 : 22) {
                 hint("archivebox", "Clear a conversation",
                      store.settings.swipeDirection == .rightArchives
                         ? "Swipe right to archive or left to snooze."
@@ -65,8 +68,8 @@ struct BetaGuide: View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: icon)
                 .font(.body.weight(.medium))
-                .frame(width: 36, height: 36)
-                .background(palette.chip, in: Circle())
+                .frame(width: 38, height: 38)
+                .hearthGlass(.ultraThinMaterial, in: Circle(), elevation: .none)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
