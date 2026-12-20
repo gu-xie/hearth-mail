@@ -42,7 +42,7 @@ final class SweepAndStateDSTTests: XCTestCase {
         ]
 
         for seed in seeds {
-            runSimulation(seed: seed, steps: 600)
+            runSimulation(seed: seed, steps: 1000)
         }
     }
 
@@ -65,7 +65,7 @@ final class SweepAndStateDSTTests: XCTestCase {
         let snoozeLabels = ["Later today", "Tomorrow, 8 AM", "Next Monday"]
 
         for step in 0..<steps {
-            let action = rng.nextInt(upperBound: 19)
+            let action = rng.nextInt(upperBound: 21)
 
             switch action {
             case 0:
@@ -341,8 +341,28 @@ final class SweepAndStateDSTTests: XCTestCase {
                     store.selectedEventId = nil
                 }
 
+            case 19:
+                // A previously captured review may include mail from a different account.
+                let stale = store.suggestedSweepThreads.map(\.id)
+                store.selectedAccountId = rng.nextBool() ? randomElement(from: store.accounts, rng: &rng)?.id : nil
+                let valid = Set(store.suggestedSweepThreads.map(\.id))
+                let record = store.applySweep(threadIds: stale + stale)
+                let applied = record?.affectedThreadIds ?? []
+                XCTAssertEqual(Set(applied), valid.intersection(stale))
+                XCTAssertEqual(applied.count, Set(applied).count)
+                store.selectedAccountId = nil
+
+            case 20:
+                let before = store.threads
+                let mode = store.sweepMode
+                let batch = store.applySweep(threadIds: before.map(\.id), isAutomatic: true)
+                if mode != .automatic {
+                    XCTAssertNil(batch)
+                    XCTAssertEqual(store.threads, before)
+                }
+
             default:
-                break
+                XCTFail("Unhandled simulation action")
             }
 
             // MARK: - Per-Transition Global Safety Invariants

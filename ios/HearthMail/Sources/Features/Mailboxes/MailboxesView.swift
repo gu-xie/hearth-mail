@@ -3,15 +3,19 @@ import SwiftUI
 /// Mailboxes drawer/sheet: switch accounts (All, Personal, Studio),
 /// browse folders with live counts, live search, and resume saved drafts into Compose.
 public struct MailboxesView: View {
+    @MainActor static var requestSearchFocus: Bool = false
+
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
-    @Environment(\.hearthLayoutMetrics) private var metrics
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchQuery: String = ""
+    @State private var searchUnreadOnly: Bool = false
+    @State private var searchStarredOnly: Bool = false
     @State private var selectedFolder: MailboxFolder? = nil
     @State private var previewDraft: DraftMessage? = nil
     @State private var previewIsScheduled: Bool = false
+    @FocusState private var searchFocused: Bool
 
     public init() {}
 
@@ -49,23 +53,25 @@ public struct MailboxesView: View {
                             .foregroundStyle(palette.ink)
                     }
                 }
-                if !metrics.hasTrailingCoverCutout {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            store.startNewDraft()
-                        } label: {
-                            Image(systemName: "square.and.pencil")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(palette.ink)
-                        }
-                        .accessibilityLabel("Compose")
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { store.startNewDraft() } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(palette.ink)
                     }
+                    .accessibilityLabel("Compose")
                 }
             }
             .sheet(item: $previewDraft) { draft in
                 DraftPreviewSheet(draft: draft, isScheduled: previewIsScheduled) {
                     previewDraft = nil
                     store.unscheduleDraft(id: draft.id)
+                }
+            }
+            .onAppear {
+                if Self.requestSearchFocus {
+                    Self.requestSearchFocus = false
+                    searchFocused = true
                 }
             }
         }
@@ -77,38 +83,20 @@ public struct MailboxesView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 searchBar(placeholder: "Search mail & drafts")
-                    .padding(
-                        .trailing,
-                        metrics.hasTrailingCoverCutout ? max(0, metrics.topBandTrailingClearance - 18) : 0
-                    )
 
-                // Account Switcher (All, Personal, Studio)
-                HStack(spacing: 8) {
-                    accountChip(title: "All", accountId: nil)
-                    ForEach(store.accounts) { account in
-                        accountChip(title: account.name, accountId: account.id)
-                    }
-                    if metrics.hasTrailingCoverCutout {
-                        Spacer(minLength: 4)
-                        Button {
-                            store.startNewDraft()
-                        } label: {
-                            Image(systemName: "square.and.pencil")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(palette.ink)
-                                .frame(width: 34, height: 34)
-                                .background(palette.chip, in: Circle())
+                if store.connected {
+                    Text("Search covers downloaded conversations and local drafts. Sent and Archive show recent messages sent or archived on this device.")
+                        .font(.footnote).foregroundStyle(palette.muted)
+                } else {
+                    HStack(spacing: 8) {
+                        accountChip(title: "All", accountId: nil)
+                        ForEach(store.accounts) { account in
+                            accountChip(title: account.name, accountId: account.id)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Compose")
                     }
                 }
-                .padding(
-                    .trailing,
-                    metrics.hasTrailingCoverCutout ? max(0, metrics.topBandTrailingClearance - 18) : 0
-                )
-
-                if !trimmedQuery.isEmpty {
+                if !trimmedQuery.isEmpty || searchUnreadOnly || searchStarredOnly {
+                    searchFilterChips
                     globalSearchResults
                 } else {
                     foldersSection
@@ -118,7 +106,6 @@ public struct MailboxesView: View {
             }
             .padding(18)
         }
-        .ignoresSafeArea(.container, edges: metrics.hasTrailingCoverCutout ? .trailing : [])
     }
 
     private func accountChip(title: String, accountId: String?) -> some View {
@@ -139,16 +126,21 @@ public struct MailboxesView: View {
         .buttonStyle(HearthChipButtonStyle(isSelected: isSelected, palette: palette))
     }
 
+    private var visibleFolders: [MailboxFolder] {
+        MailboxFolder.allCases.filter { !store.connected || $0 != .scheduled }
+    }
+
     private var foldersSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionCaption(selectedAccountTitle.uppercased())
 
             VStack(spacing: 0) {
-                ForEach(Array(MailboxFolder.allCases.enumerated()), id: \.element.id) { idx, folder in
+                ForEach(Array(visibleFolders.enumerated()), id: \.element.id) { idx, folder in
                     let count = store.folderCount(folder, accountId: store.selectedAccountId)
                     Button {
-                        if folder == .inbox && store.selectedAccountId == nil {
-                            store.activeTab = .inbox
+                        if folder == .inbox {
+                            store.selectedThreadId = nil
+                            store.selectPrimaryTab(.inbox)
                             store.selectedInboxFilter = .all
                             dismiss()
                         } else {
@@ -177,16 +169,17 @@ public struct MailboxesView: View {
                             }
 
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.muted.opacity(0.7))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.muted)
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 13)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("folder_\(folder.rawValue)")
 
-                    if idx < MailboxFolder.allCases.count - 1 {
+                    if idx < visibleFolders.count - 1 {
                         Divider().overlay(palette.line).padding(.leading, 48)
                     }
                 }
@@ -204,7 +197,9 @@ public struct MailboxesView: View {
                     let count = store.folderCount(.inbox, accountId: account.id)
                     Button {
                         store.selectedAccountId = account.id
-                        store.activeTab = .inbox
+                        store.selectedInboxFilter = .all
+                        store.selectedThreadId = nil
+                        store.selectPrimaryTab(.inbox)
                         dismiss()
                     } label: {
                         HStack {
@@ -221,8 +216,8 @@ public struct MailboxesView: View {
                                 .font(HearthTypography.timestamp)
                                 .foregroundStyle(palette.muted)
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.muted.opacity(0.7))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.muted)
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
@@ -253,8 +248,8 @@ public struct MailboxesView: View {
                     .foregroundStyle(palette.ink)
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.muted.opacity(0.7))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.muted)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 13)
@@ -265,26 +260,80 @@ public struct MailboxesView: View {
 
     // MARK: - Live Global Search Results
 
+    private var searchFilterChips: some View {
+        HStack(spacing: 8) {
+            Button {
+                searchUnreadOnly.toggle()
+            } label: {
+                Label("Unread", systemImage: "envelope.badge")
+            }
+            .buttonStyle(HearthChipButtonStyle(isSelected: searchUnreadOnly, palette: palette))
+            .accessibilityIdentifier("searchFilterUnread")
+
+            Button {
+                searchStarredOnly.toggle()
+            } label: {
+                Label("Starred", systemImage: "star")
+            }
+            .buttonStyle(HearthChipButtonStyle(isSelected: searchStarredOnly, palette: palette))
+            .accessibilityIdentifier("searchFilterStarred")
+
+            Spacer()
+
+            if searchUnreadOnly || searchStarredOnly {
+                Button("Clear") {
+                    searchUnreadOnly = false
+                    searchStarredOnly = false
+                }
+                .font(HearthTypography.chip)
+                .foregroundStyle(palette.muted)
+            }
+        }
+    }
+
+    private func threadMatchesSearch(_ thread: MailThread, query q: String) -> Bool {
+        if searchUnreadOnly && !thread.isUnread { return false }
+        if searchStarredOnly && !thread.isStarred { return false }
+        guard !q.isEmpty else { return true }
+        if thread.senderName.lowercased().contains(q) ||
+            thread.senderEmail.lowercased().contains(q) ||
+            thread.subject.lowercased().contains(q) ||
+            thread.preview.lowercased().contains(q) ||
+            thread.category.displayName.lowercased().contains(q) {
+            return true
+        }
+        return thread.messages.contains { msg in
+            msg.senderName.lowercased().contains(q) ||
+            msg.senderEmail.lowercased().contains(q) ||
+            msg.body.lowercased().contains(q)
+        }
+    }
+
+    private func draftMatchesSearch(_ draft: DraftMessage, query q: String) -> Bool {
+        if searchUnreadOnly || searchStarredOnly { return false }
+        guard !q.isEmpty else { return true }
+        return draft.subject.lowercased().contains(q) ||
+            draft.to.lowercased().contains(q) ||
+            draft.cc.lowercased().contains(q) ||
+            draft.bcc.lowercased().contains(q) ||
+            draft.plainBody.lowercased().contains(q)
+    }
+
     private var globalSearchResults: some View {
         let q = trimmedQuery.lowercased()
         let matchingThreads = store.threads.filter { thread in
             (store.selectedAccountId == nil || thread.accountId == store.selectedAccountId) &&
-            (thread.senderName.lowercased().contains(q) ||
-             thread.subject.lowercased().contains(q) ||
-             thread.preview.lowercased().contains(q) ||
-             thread.category.displayName.lowercased().contains(q))
+            threadMatchesSearch(thread, query: q)
         }
         let matchingDrafts = store.drafts(in: .drafts, accountId: store.selectedAccountId).filter { draft in
-            draft.subject.lowercased().contains(q) ||
-            draft.to.lowercased().contains(q) ||
-            draft.plainBody.lowercased().contains(q)
+            draftMatchesSearch(draft, query: q)
         }
 
         return VStack(alignment: .leading, spacing: 14) {
             sectionCaption("\(matchingThreads.count) CONVERSATIONS")
 
             if matchingThreads.isEmpty && matchingDrafts.isEmpty {
-                Text("No matches for “\(trimmedQuery)”.")
+                Text(trimmedQuery.isEmpty ? "No matching conversations." : "No matches for “\(trimmedQuery)”.")
                     .font(HearthTypography.body)
                     .foregroundStyle(palette.muted)
                     .padding(.vertical, 16)
@@ -323,10 +372,6 @@ public struct MailboxesView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 searchBar(placeholder: "Search \(folder.displayName.lowercased())")
-                    .padding(
-                        .trailing,
-                        metrics.hasTrailingCoverCutout ? max(0, metrics.topBandTrailingClearance - 18) : 0
-                    )
 
                 switch folder {
                 case .drafts, .scheduled, .sent:
@@ -364,7 +409,6 @@ public struct MailboxesView: View {
             }
             .padding(18)
         }
-        .ignoresSafeArea(.container, edges: metrics.hasTrailingCoverCutout ? .trailing : [])
     }
 
     private func filteredThreads(in folder: MailboxFolder) -> [MailThread] {
@@ -373,8 +417,10 @@ public struct MailboxesView: View {
         let q = trimmedQuery.lowercased()
         return base.filter {
             $0.senderName.lowercased().contains(q) ||
+            $0.senderEmail.lowercased().contains(q) ||
             $0.subject.lowercased().contains(q) ||
-            $0.preview.lowercased().contains(q)
+            $0.preview.lowercased().contains(q) ||
+            $0.messages.contains { $0.body.lowercased().contains(q) }
         }
     }
 
@@ -385,6 +431,8 @@ public struct MailboxesView: View {
         return base.filter {
             $0.subject.lowercased().contains(q) ||
             $0.to.lowercased().contains(q) ||
+            $0.cc.lowercased().contains(q) ||
+            $0.bcc.lowercased().contains(q) ||
             $0.plainBody.lowercased().contains(q)
         }
     }
@@ -392,6 +440,7 @@ public struct MailboxesView: View {
     private func threadListRow(_ thread: MailThread) -> some View {
         Button {
             store.markRead(threadId: thread.id, isRead: true)
+            store.selectPrimaryTab(.inbox)
             store.selectedThreadId = thread.id
             dismiss()
         } label: {
@@ -489,8 +538,10 @@ public struct MailboxesView: View {
             TextField(placeholder, text: $searchQuery)
                 .font(HearthTypography.body)
                 .foregroundStyle(palette.ink)
+                .focused($searchFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .accessibilityIdentifier("mailboxSearchField")
             if !searchQuery.isEmpty {
                 Button {
                     searchQuery = ""

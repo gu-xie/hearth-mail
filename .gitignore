@@ -40,3 +40,13 @@ config.local.toml
 [Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]
 [Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd]
 [Gg][Ee][Mm][Ii][Nn][Ii].[Mm][Dd]
+
+# iOS local signing, OAuth settings and build outputs
+AuthKey_*.p8
+/ios/**/*.xcconfig
+/ios/**/client_*.apps.googleusercontent.com.plist
+/ios/**/GoogleService-Info.plist
+/ios/**/xcuserdata/
+/ios/**/*.xcarchive/
+/ios/**/*.xcresult/
+/ios/**/*.ipa

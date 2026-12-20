@@ -36,6 +36,7 @@ public struct RichTextFormatState: Equatable, Sendable {
 
 public extension NSAttributedString.Key {
     static let hearthBlockquote = NSAttributedString.Key("com.hearthmail.blockquote")
+    static let hearthListKind = NSAttributedString.Key("com.hearthmail.listKind")
 }
 
 // MARK: - Semantic HTML <-> NSAttributedString Codec
@@ -44,8 +45,11 @@ public extension NSAttributedString.Key {
 /// Avoids hardcoded inline text colors so saved drafts remain legible across Light, Dark,
 /// and High Contrast appearances when reopened.
 public enum RichTextCodec {
+    public static let maxOrderedListNumber = 999_999
+
     public static func defaultFont(largeText: Bool = false) -> UIFont {
-        UIFont.systemFont(ofSize: largeText ? 20 : 16, weight: .regular)
+        let base = UIFont.systemFont(ofSize: largeText ? 20 : 16, weight: .regular)
+        return UIFontMetrics(forTextStyle: .body).scaledFont(for: base)
     }
 
     public static func font(
@@ -92,11 +96,13 @@ public enum RichTextCodec {
 
         var blocks: [String] = []
         var openListTag: String? = nil
+        var expectedOrderedNumber: Int? = nil
 
         func closeListIfNeeded() {
             if let tag = openListTag {
                 blocks.append("</\(tag)>")
                 openListTag = nil
+                expectedOrderedNumber = nil
             }
         }
 
@@ -119,18 +125,24 @@ public enum RichTextCodec {
             )
             let lineText = fullString.substring(with: contentRange)
 
+            let listKind: String? = {
+                guard contentRange.length > 0 else { return nil }
+                return attributedString.attribute(.hearthListKind, at: contentRange.location, effectiveRange: nil) as? String
+            }()
+
             let isBlockquote: Bool = {
                 guard contentRange.length > 0 else { return false }
                 if let val = attributedString.attribute(.hearthBlockquote, at: contentRange.location, effectiveRange: nil) as? Bool {
                     return val
                 }
-                if let style = attributedString.attribute(.paragraphStyle, at: contentRange.location, effectiveRange: nil) as? NSParagraphStyle {
-                    return style.headIndent >= 12 && !lineText.hasPrefix("• ") && !matchesNumberedPrefix(lineText)
+                if listKind == nil,
+                   let style = attributedString.attribute(.paragraphStyle, at: contentRange.location, effectiveRange: nil) as? NSParagraphStyle {
+                    return style.headIndent >= 12
                 }
                 return false
             }()
 
-            if lineText.hasPrefix("• ") {
+            if listKind == "ul", lineText.hasPrefix("• ") {
                 if openListTag != "ul" {
                     closeListIfNeeded()
                     blocks.append("<ul>")
@@ -139,18 +151,24 @@ public enum RichTextCodec {
                 let itemRange = NSRange(location: contentRange.location + 2, length: max(0, contentRange.length - 2))
                 let inner = serializeInlineRuns(attributedString, in: itemRange)
                 blocks.append("<li>\(inner)</li>")
-            } else if let prefixLen = numberedPrefixLength(lineText) {
-                if openListTag != "ol" {
+            } else if listKind == "ol", let prefix = numberedPrefix(lineText) {
+                let clampedNumber = min(max(1, prefix.number), maxOrderedListNumber)
+                if openListTag != "ol" || expectedOrderedNumber != clampedNumber {
                     closeListIfNeeded()
-                    blocks.append("<ol>")
+                    if clampedNumber != 1 {
+                        blocks.append("<ol start=\"\(clampedNumber)\">")
+                    } else {
+                        blocks.append("<ol>")
+                    }
                     openListTag = "ol"
                 }
                 let itemRange = NSRange(
-                    location: contentRange.location + prefixLen,
-                    length: max(0, contentRange.length - prefixLen)
+                    location: contentRange.location + prefix.length,
+                    length: max(0, contentRange.length - prefix.length)
                 )
                 let inner = serializeInlineRuns(attributedString, in: itemRange)
                 blocks.append("<li>\(inner)</li>")
+                expectedOrderedNumber = clampedNumber < maxOrderedListNumber ? clampedNumber + 1 : nil
             } else {
                 closeListIfNeeded()
                 let inner = serializeInlineRuns(attributedString, in: contentRange)
@@ -214,7 +232,7 @@ public enum RichTextCodec {
             if strikeDepth > 0 {
                 attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             }
-            if let href = linkStack.last, let url = URL(string: href) {
+            if let href = linkStack.last, let url = isAllowedLinkURL(href) {
                 attrs[.link] = url
                 if let lc = linkColor {
                     attrs[.foregroundColor] = lc
@@ -224,7 +242,8 @@ public enum RichTextCodec {
             if quoteDepth > 0 {
                 attrs[.hearthBlockquote] = true
                 attrs[.paragraphStyle] = blockquoteParagraphStyle()
-            } else if !listStack.isEmpty {
+            } else if let activeList = listStack.last {
+                attrs[.hearthListKind] = activeList.ordered ? "ol" : "ul"
                 attrs[.paragraphStyle] = listParagraphStyle()
             } else {
                 attrs[.paragraphStyle] = defaultParagraphStyle()
@@ -286,7 +305,8 @@ public enum RichTextCodec {
                         appendNewlineIfNeeded()
                     } else {
                         appendNewlineIfNeeded()
-                        listStack.append((ordered: true, index: 0))
+                        let start = extractStartAttribute(from: tagBody) ?? 1
+                        listStack.append((ordered: true, index: start))
                     }
                 case "li":
                     if isClosing {
@@ -295,8 +315,14 @@ public enum RichTextCodec {
                         appendNewlineIfNeeded()
                         if !listStack.isEmpty {
                             let lastIdx = listStack.count - 1
-                            listStack[lastIdx].index += 1
-                            let prefix = listStack[lastIdx].ordered ? "\(listStack[lastIdx].index). " : "• "
+                            let prefix: String
+                            if listStack[lastIdx].ordered {
+                                let num = min(max(1, listStack[lastIdx].index), maxOrderedListNumber)
+                                prefix = "\(num). "
+                                listStack[lastIdx].index = min(num, maxOrderedListNumber - 1) + 1
+                            } else {
+                                prefix = "• "
+                            }
                             result.append(NSAttributedString(string: prefix, attributes: currentAttributes()))
                         } else {
                             result.append(NSAttributedString(string: "• ", attributes: currentAttributes()))
@@ -352,14 +378,22 @@ public enum RichTextCodec {
             let isItalic = traits.contains(.traitItalic)
             let isUnderline = (attrs[.underlineStyle] as? Int ?? 0) != 0
             let isStrike = (attrs[.strikethroughStyle] as? Int ?? 0) != 0
+            let hadLink = attrs[.link] != nil
             let linkHref: String? = {
-                if let url = attrs[.link] as? URL { return url.absoluteString }
-                if let str = attrs[.link] as? String { return str }
-                return nil
+                let raw: String?
+                if let url = attrs[.link] as? URL {
+                    raw = url.absoluteString
+                } else if let str = attrs[.link] as? String {
+                    raw = str
+                } else {
+                    raw = nil
+                }
+                guard let raw, let safeURL = isAllowedLinkURL(raw) else { return nil }
+                return safeURL.absoluteString
             }()
 
             if isStrike { segment = "<s>\(segment)</s>" }
-            if isUnderline && linkHref == nil { segment = "<u>\(segment)</u>" }
+            if isUnderline && !hadLink { segment = "<u>\(segment)</u>" }
             if isItalic { segment = "<i>\(segment)</i>" }
             if isBold { segment = "<b>\(segment)</b>" }
             if let href = linkHref, !href.isEmpty {
@@ -404,17 +438,68 @@ public enum RichTextCodec {
         return decodeHTMLEntities(ns.substring(with: match.range(at: 1)))
     }
 
-    public static func numberedPrefixLength(_ line: String) -> Int? {
-        let ns = line as NSString
-        guard let regex = try? NSRegularExpression(pattern: #"^\d+\.\s"#),
-              let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else {
+    public static func isAllowedLinkURL(_ href: String) -> URL? {
+        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .controlCharacters) == nil,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased() else {
             return nil
         }
-        return match.range.length
+        switch scheme {
+        case "http", "https":
+            guard let host = url.host, !host.isEmpty else { return nil }
+            return url
+        case "mailto":
+            guard trimmed.count > 7 else { return nil }
+            return url
+        default:
+            return nil
+        }
     }
 
-    private static func matchesNumberedPrefix(_ line: String) -> Bool {
-        numberedPrefixLength(line) != nil
+    private static func extractStartAttribute(from tagBody: String) -> Int? {
+        let pattern = #"\bstart\s*=\s*(?:["'](\d+)["']|(\d+))"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let ns = tagBody as NSString
+        guard let match = regex.firstMatch(in: tagBody, range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        let raw: String
+        if match.range(at: 1).location != NSNotFound {
+            raw = ns.substring(with: match.range(at: 1))
+        } else if match.range(at: 2).location != NSNotFound {
+            raw = ns.substring(with: match.range(at: 2))
+        } else {
+            return nil
+        }
+        guard let value = Int(raw) else {
+            return raw.contains(where: { $0 != "0" }) ? maxOrderedListNumber : 1
+        }
+        return min(max(1, value), maxOrderedListNumber)
+    }
+
+    public static func numberedPrefix(_ line: String) -> (length: Int, number: Int)? {
+        let ns = line as NSString
+        guard let regex = try? NSRegularExpression(pattern: #"^(\d+)\.\s"#),
+              let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges >= 2 else {
+            return nil
+        }
+        let digits = ns.substring(with: match.range(at: 1))
+        let number: Int
+        if let parsed = Int(digits) {
+            number = min(max(1, parsed), maxOrderedListNumber)
+        } else {
+            number = digits.contains(where: { $0 != "0" }) ? maxOrderedListNumber : 1
+        }
+        return (length: match.range.length, number: number)
+    }
+
+    public static func numberedPrefixLength(_ line: String) -> Int? {
+        numberedPrefix(line)?.length
     }
 }
 
@@ -431,6 +516,7 @@ public final class RichTextEditorController: ObservableObject {
 
     private var currentPalette: HearthPalette = .light
     private var currentLargeText: Bool = false
+    private var currentBasePointSize: CGFloat = 0
     private var isProgrammaticUpdate: Bool = false
 
     public init() {}
@@ -459,17 +545,19 @@ public final class RichTextEditorController: ObservableObject {
 
         guard let tv = textView else { return }
         let baseFont = RichTextCodec.defaultFont(largeText: largeText)
+        currentBasePointSize = baseFont.pointSize
         let inkColor = UIColor(palette.ink)
         let mutedColor = UIColor(palette.muted)
 
-        let sourceHTML = (html?.isEmpty == false) ? html! : plainText
-        let attributed = RichTextCodec.fromHTML(
-            sourceHTML,
-            baseFont: baseFont,
-            textColor: inkColor,
-            quoteColor: mutedColor,
-            linkColor: inkColor
-        )
+        let attributed: NSAttributedString
+        if let html, !html.isEmpty {
+            attributed = RichTextCodec.fromHTML(
+                html, baseFont: baseFont, textColor: inkColor, quoteColor: mutedColor, linkColor: inkColor
+            )
+        } else {
+            // A forwarded address in angle brackets is plain text, not editor markup.
+            attributed = NSAttributedString(string: plainText, attributes: defaultTypingAttributes())
+        }
 
         isProgrammaticUpdate = true
         tv.attributedText = attributed
@@ -477,45 +565,101 @@ public final class RichTextEditorController: ObservableObject {
         tv.selectedRange = NSRange(location: attributed.length, length: 0)
         isProgrammaticUpdate = false
 
-        refreshFormatState()
-        recalculateHeight()
+        publishAfterLayout(tv)
     }
 
     public func updateTheme(palette: HearthPalette, largeText: Bool) {
-        let changed = (palette != currentPalette) || (largeText != currentLargeText)
+        let baseFont = RichTextCodec.defaultFont(largeText: largeText)
+        let changed = (palette != currentPalette)
+            || (largeText != currentLargeText)
+            || (abs(baseFont.pointSize - currentBasePointSize) > 0.01)
         currentPalette = palette
         currentLargeText = largeText
+        currentBasePointSize = baseFont.pointSize
         guard changed, let tv = textView else { return }
 
         let savedSelection = tv.selectedRange
-        let html = RichTextCodec.toHTML(tv.attributedText ?? NSAttributedString())
-        let baseFont = RichTextCodec.defaultFont(largeText: largeText)
         let inkColor = UIColor(palette.ink)
         let mutedColor = UIColor(palette.muted)
 
         isProgrammaticUpdate = true
+        tv.undoManager?.disableUndoRegistration()
+        defer {
+            tv.undoManager?.enableUndoRegistration()
+            isProgrammaticUpdate = false
+        }
+
         tv.tintColor = inkColor
         tv.linkTextAttributes = [
             .foregroundColor: inkColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue
         ]
-        if !html.isEmpty {
-            let rethemed = RichTextCodec.fromHTML(
-                html,
-                baseFont: baseFont,
-                textColor: inkColor,
-                quoteColor: mutedColor,
-                linkColor: inkColor
-            )
-            tv.attributedText = rethemed
+
+        let storage = tv.textStorage
+        let fullLength = storage.length
+        if fullLength > 0 {
+            let fullRange = NSRange(location: 0, length: fullLength)
+            storage.beginEditing()
+            storage.enumerateAttributes(in: fullRange, options: []) { attrs, subRange, _ in
+                let existingFont = attrs[.font] as? UIFont
+                let traits = existingFont?.fontDescriptor.symbolicTraits ?? []
+                let updatedFont = RichTextCodec.font(
+                    base: baseFont,
+                    bold: traits.contains(.traitBold),
+                    italic: traits.contains(.traitItalic)
+                )
+                storage.addAttribute(.font, value: updatedFont, range: subRange)
+
+                let isQuote = (attrs[.hearthBlockquote] as? Bool) == true
+                let hasLink = attrs[.link] != nil
+                storage.addAttribute(.foregroundColor, value: (isQuote && !hasLink) ? mutedColor : inkColor, range: subRange)
+            }
+            storage.endEditing()
         }
-        tv.typingAttributes = defaultTypingAttributes()
-        let clampedLoc = min(savedSelection.location, tv.attributedText.length)
-        let clampedLen = min(savedSelection.length, max(0, tv.attributedText.length - clampedLoc))
+
+        tv.typingAttributes = rethemedTypingAttributes(
+            tv.typingAttributes,
+            baseFont: baseFont,
+            inkColor: inkColor,
+            mutedColor: mutedColor
+        )
+        let clampedLoc = min(savedSelection.location, storage.length)
+        let clampedLen = min(savedSelection.length, max(0, storage.length - clampedLoc))
         tv.selectedRange = NSRange(location: clampedLoc, length: clampedLen)
-        isProgrammaticUpdate = false
-        refreshFormatState()
-        recalculateHeight()
+        publishAfterLayout(tv)
+    }
+
+    private func rethemedTypingAttributes(
+        _ typing: [NSAttributedString.Key: Any],
+        baseFont: UIFont,
+        inkColor: UIColor,
+        mutedColor: UIColor
+    ) -> [NSAttributedString.Key: Any] {
+        var updated = typing
+        let existingFont = typing[.font] as? UIFont
+        let traits = existingFont?.fontDescriptor.symbolicTraits ?? []
+        updated[.font] = RichTextCodec.font(
+            base: baseFont,
+            bold: traits.contains(.traitBold),
+            italic: traits.contains(.traitItalic)
+        )
+        let isQuote = (typing[.hearthBlockquote] as? Bool) == true
+        let hasLink = typing[.link] != nil
+        updated[.foregroundColor] = (isQuote && !hasLink) ? mutedColor : inkColor
+        if updated[.paragraphStyle] == nil {
+            updated[.paragraphStyle] = RichTextCodec.defaultParagraphStyle()
+        }
+        return updated
+    }
+
+    /// makeUIView and updateUIView run inside a SwiftUI update. Publish
+    /// measured height and selection on the next turn, after UIKit lays out.
+    private func publishAfterLayout(_ view: UITextView) {
+        Task { @MainActor [weak self, weak view] in
+            guard let self, let view, view === self.textView else { return }
+            self.handleSelectionDidChange()
+            self.recalculateHeight()
+        }
     }
 
     public func execute(_ command: RichTextCommand) {
@@ -555,10 +699,8 @@ public final class RichTextEditorController: ObservableObject {
         guard let tv = textView else { return }
         let fullLength = tv.attributedText.length
         let targetRange: NSRange
-        if let r = range,
-           r.location != NSNotFound,
-           r.location >= 0,
-           r.location + r.length <= fullLength {
+        if let r = range {
+            guard Range(r, in: tv.text ?? "") != nil else { return }
             targetRange = r
         } else {
             targetRange = NSRange(location: 0, length: fullLength)
@@ -653,10 +795,12 @@ public final class RichTextEditorController: ObservableObject {
         let fullText = tv.textStorage.string as NSString
         let sel = tv.selectedRange
         let paraRange = fullText.paragraphRange(for: sel)
+        let targetKind = ordered ? "ol" : "ul"
 
         if paraRange.length == 0 {
             let prefix = ordered ? "1. " : "• "
             var attrs = defaultTypingAttributes()
+            attrs[.hearthListKind] = targetKind
             attrs[.paragraphStyle] = RichTextCodec.listParagraphStyle()
             let attrPrefix = NSAttributedString(string: prefix, attributes: attrs)
             applyUndoableEdit(in: sel, replacement: attrPrefix) {
@@ -667,44 +811,74 @@ public final class RichTextEditorController: ObservableObject {
 
         let rawChunk = fullText.substring(with: paraRange)
         let lines = rawChunk.components(separatedBy: "\n")
-        let nonEmptyLines = lines.enumerated().filter { idx, line in
-            !(idx == lines.count - 1 && line.isEmpty && rawChunk.hasSuffix("\n"))
+        var lineOffsets: [Int] = []
+        var cursor = paraRange.location
+        for line in lines {
+            lineOffsets.append(cursor)
+            cursor += (line as NSString).length + 1
         }
 
-        let allAlreadyTarget = !nonEmptyLines.isEmpty && nonEmptyLines.allSatisfy { _, line in
-            ordered ? (RichTextCodec.numberedPrefixLength(line) != nil) : line.hasPrefix("• ")
+        let lineInfos: [(range: NSRange, text: String, listKind: String?)] = lines.enumerated().compactMap { idx, line in
+            let isTrailingEmpty = (idx == lines.count - 1 && line.isEmpty && rawChunk.hasSuffix("\n"))
+            if isTrailingEmpty { return nil }
+            let offset = lineOffsets[idx]
+            let lineLen = (line as NSString).length
+            let kind: String? = (offset < tv.textStorage.length && lineLen > 0)
+                ? (tv.textStorage.attribute(.hearthListKind, at: offset, effectiveRange: nil) as? String)
+                : nil
+            return (range: NSRange(location: offset, length: lineLen), text: line, listKind: kind)
+        }
+
+        let allAlreadyTarget = !lineInfos.isEmpty && lineInfos.allSatisfy { info in
+            if ordered {
+                return info.listKind == "ol" && RichTextCodec.numberedPrefixLength(info.text) != nil
+            } else {
+                return info.listKind == "ul" && info.text.hasPrefix("• ")
+            }
         }
 
         let replacement = NSMutableAttributedString()
         var number = 1
-        for (idx, line) in lines.enumerated() {
-            let isTrailingEmpty = (idx == lines.count - 1 && line.isEmpty && rawChunk.hasSuffix("\n"))
-            if isTrailingEmpty { continue }
-
-            var cleaned = line
-            if cleaned.hasPrefix("• ") {
-                cleaned = String(cleaned.dropFirst(2))
-            } else if let len = RichTextCodec.numberedPrefixLength(cleaned) {
-                cleaned = String(cleaned.dropFirst(len))
+        for (pos, info) in lineInfos.enumerated() {
+            var stripLength = 0
+            if info.listKind == "ul", info.text.hasPrefix("• ") {
+                stripLength = 2
+            } else if info.listKind == "ol", let len = RichTextCodec.numberedPrefixLength(info.text) {
+                stripLength = len
             }
 
-            let newLine: String
-            var attrs = defaultTypingAttributes()
+            let bodyRange = NSRange(
+                location: info.range.location + stripLength,
+                length: max(0, info.range.length - stripLength)
+            )
+            let mutableLine = NSMutableAttributedString(
+                attributedString: tv.textStorage.attributedSubstring(from: bodyRange)
+            )
+            let bodySub = NSRange(location: 0, length: mutableLine.length)
+
+            var prefixAttrs = defaultTypingAttributes()
             if allAlreadyTarget {
-                newLine = cleaned
+                mutableLine.removeAttribute(.hearthListKind, range: bodySub)
+                mutableLine.addAttribute(.paragraphStyle, value: RichTextCodec.defaultParagraphStyle(), range: bodySub)
             } else {
-                attrs[.paragraphStyle] = RichTextCodec.listParagraphStyle()
+                let listStyle = RichTextCodec.listParagraphStyle()
+                prefixAttrs[.hearthListKind] = targetKind
+                prefixAttrs[.paragraphStyle] = listStyle
+                let prefixText: String
                 if ordered {
-                    newLine = "\(number). \(cleaned)"
-                    number += 1
+                    prefixText = "\(number). "
+                    number = min(number, RichTextCodec.maxOrderedListNumber - 1) + 1
                 } else {
-                    newLine = "• \(cleaned)"
+                    prefixText = "• "
                 }
+                mutableLine.addAttribute(.hearthListKind, value: targetKind, range: bodySub)
+                mutableLine.addAttribute(.paragraphStyle, value: listStyle, range: bodySub)
+                mutableLine.insert(NSAttributedString(string: prefixText, attributes: prefixAttrs), at: 0)
             }
 
-            replacement.append(NSAttributedString(string: newLine, attributes: attrs))
-            if idx < nonEmptyLines.count - 1 || rawChunk.hasSuffix("\n") {
-                replacement.append(NSAttributedString(string: "\n", attributes: attrs))
+            replacement.append(mutableLine)
+            if pos < lineInfos.count - 1 || rawChunk.hasSuffix("\n") {
+                replacement.append(NSAttributedString(string: "\n", attributes: prefixAttrs))
             }
         }
 
@@ -796,14 +970,18 @@ public final class RichTextEditorController: ObservableObject {
             return
         }
 
-        let plain = (tv.textStorage.string as NSString).substring(with: targetRange)
-            .components(separatedBy: "\n")
-            .map { line -> String in
-                if line.hasPrefix("• ") { return String(line.dropFirst(2)) }
-                if let len = RichTextCodec.numberedPrefixLength(line) { return String(line.dropFirst(len)) }
-                return line
-            }
-            .joined(separator: "\n")
+        let nsText = tv.textStorage.string as NSString
+        var cursor = targetRange.location
+        let rawLines = nsText.substring(with: targetRange).components(separatedBy: "\n")
+        let cleanedLines = rawLines.map { line -> String in
+            defer { cursor += (line as NSString).length + 1 }
+            guard !line.isEmpty, cursor < tv.textStorage.length else { return line }
+            let kind = tv.textStorage.attribute(.hearthListKind, at: cursor, effectiveRange: nil) as? String
+            if kind == "ul", line.hasPrefix("• ") { return String(line.dropFirst(2)) }
+            if kind == "ol", let len = RichTextCodec.numberedPrefixLength(line) { return String(line.dropFirst(len)) }
+            return line
+        }
+        let plain = cleanedLines.joined(separator: "\n")
 
         let clean = NSAttributedString(string: plain, attributes: defaultTypingAttributes())
         applyUndoableEdit(in: targetRange, replacement: clean) {
@@ -848,7 +1026,7 @@ public final class RichTextEditorController: ObservableObject {
     }
 
     func handleSelectionDidChange() {
-        guard let tv = textView else { return }
+        guard !isProgrammaticUpdate, let tv = textView else { return }
         if selectedRange != tv.selectedRange {
             selectedRange = tv.selectedRange
         }
@@ -901,8 +1079,11 @@ public final class RichTextEditorController: ObservableObject {
             let safeLoc = min(range.location, max(0, nsText.length - 1))
             let paraRange = nsText.paragraphRange(for: NSRange(location: safeLoc, length: 0))
             let line = nsText.substring(with: paraRange)
-            state.isBulletList = line.hasPrefix("• ")
-            state.isNumberedList = RichTextCodec.numberedPrefixLength(line) != nil
+            let listKind: String? = paraRange.location < storage.length
+                ? (storage.attribute(.hearthListKind, at: paraRange.location, effectiveRange: nil) as? String)
+                : nil
+            state.isBulletList = listKind == "ul" && line.hasPrefix("• ")
+            state.isNumberedList = listKind == "ol" && RichTextCodec.numberedPrefixLength(line) != nil
             if paraRange.location < storage.length {
                 state.isBlockquote = (storage.attribute(.hearthBlockquote, at: paraRange.location, effectiveRange: nil) as? Bool) ?? false
             }
@@ -954,6 +1135,7 @@ public final class RichTextEditorController: ObservableObject {
 
 public struct RichTextEditorView: UIViewRepresentable {
     @ObservedObject public var controller: RichTextEditorController
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     public let initialPlainText: String
     public let initialHTML: String?
     public let placeholder: String
@@ -1007,6 +1189,7 @@ public struct RichTextEditorView: UIViewRepresentable {
         let placeholderLabel = UILabel()
         placeholderLabel.text = placeholder
         placeholderLabel.font = RichTextCodec.defaultFont(largeText: largeText)
+        placeholderLabel.adjustsFontForContentSizeCategory = true
         placeholderLabel.textColor = UIColor(palette.muted)
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         placeholderLabel.isUserInteractionEnabled = false
@@ -1032,6 +1215,7 @@ public struct RichTextEditorView: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: BlockquoteTextView, context: Context) {
+        let _ = dynamicTypeSize
         controller.onContentChange = onContentChange
         uiView.quoteBarColor = UIColor(palette.muted)
         controller.updateTheme(palette: palette, largeText: largeText)

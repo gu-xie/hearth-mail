@@ -39,10 +39,12 @@ public struct ReclassifySheet: View {
                                 .foregroundStyle(palette.muted)
                                 .padding(.top, 4)
 
-                            let pct = Int((thread.aiConfidence * 100).rounded())
-                            Text("On-device confidence · \(pct)%")
-                                .font(HearthTypography.timestamp)
-                                .foregroundStyle(palette.muted)
+                            if thread.aiConfidence > 0, thread.classificationReason != "Manually sorted", thread.classificationReason != "Automatic sorting off" {
+                                let pct = Int((thread.aiConfidence * 100).rounded())
+                                Text(store.connected ? "Confidence · \(pct)%" : "Sample confidence · \(pct)%")
+                                    .font(HearthTypography.timestamp)
+                                    .foregroundStyle(palette.muted)
+                            }
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -75,6 +77,8 @@ public struct ReclassifySheet: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("category_\(category.rawValue)")
+                                .accessibilityAddTraits(thread.category == category ? .isSelected : [])
 
                                 if category != MailCategory.allCases.last {
                                     Divider().overlay(palette.line)
@@ -147,6 +151,19 @@ public struct SnoozeSheet: View {
         ("Monday · 9 AM", "Start of next week", "calendar")
     ]
 
+    private func wakeTime(_ index: Int) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let now = Date()
+        var time = DateComponents()
+        time.hour = [17, 9, 10, 9][index]
+        time.minute = 0
+        if index == 2 { time.weekday = 7 }
+        if index == 3 { time.weekday = 2 }
+        let after = index == 1 ? cal.startOfDay(for: now).addingTimeInterval(12 * 3600) : now
+        return cal.nextDate(after: after, matching: time, matchingPolicy: .nextTime) ?? now.addingTimeInterval(86400)
+    }
+
     public init(threadId: String) {
         self.threadId = threadId
     }
@@ -160,24 +177,45 @@ public struct SnoozeSheet: View {
                             .font(HearthTypography.rowSubject)
                             .foregroundStyle(palette.muted)
                             .lineLimit(1)
+
+                        if thread.snoozedUntil != nil {
+                            Button {
+                                store.restoreToInbox(threadId: threadId)
+                                dismiss()
+                            } label: {
+                                Label("Remove snooze", systemImage: "tray.and.arrow.down")
+                                    .font(HearthTypography.control)
+                                    .foregroundStyle(palette.ink)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(14)
+                                    .hearthCard(cornerRadius: 14)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("unsnoozeButton")
+                        }
                     }
 
+                    if store.connected {
+                        Text("Snooze applies only on this device. Gmail keeps the conversation in your inbox.")
+                            .font(.footnote).foregroundStyle(palette.muted)
+                    }
                     VStack(spacing: 0) {
                         ForEach(Array(presets.enumerated()), id: \.offset) { index, item in
                             Button {
-                                store.snooze(threadId: threadId, until: item.label)
+                                let date = wakeTime(index)
+                                store.snooze(threadId: threadId, until: store.connected ? date.formatted(date: .abbreviated, time: .shortened) : item.label, wakeAt: date)
                                 dismiss()
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: item.icon)
                                         .font(.system(size: 16))
-                                        .foregroundStyle(palette.snoozeSlate)
+                                        .foregroundStyle(palette.snoozeInk)
                                         .frame(width: 24)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.label)
+                                        Text(store.connected ? wakeTime(index).formatted(date: .abbreviated, time: .shortened) : item.label)
                                             .font(HearthTypography.control)
                                             .foregroundStyle(palette.ink)
-                                        Text(item.detail)
+                                        Text(store.connected ? "On this device" : item.detail)
                                             .font(HearthTypography.timestamp)
                                             .foregroundStyle(palette.muted)
                                     }
@@ -191,6 +229,7 @@ public struct SnoozeSheet: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("snoozePreset_\(index)")
 
                             if index < presets.count - 1 {
                                 Divider().overlay(palette.line).padding(.leading, 50)
@@ -207,7 +246,7 @@ public struct SnoozeSheet: View {
                         } label: {
                             HStack {
                                 Image(systemName: "clock")
-                                    .foregroundStyle(palette.snoozeSlate)
+                                    .foregroundStyle(palette.snoozeInk)
                                 Text("Pick date & time")
                                     .font(HearthTypography.control)
                                     .foregroundStyle(palette.ink)
@@ -232,7 +271,7 @@ public struct SnoozeSheet: View {
 
                             Button("Snooze until selected time") {
                                 let formatted = customDate.formatted(date: .abbreviated, time: .shortened)
-                                store.snooze(threadId: threadId, until: formatted)
+                                store.snooze(threadId: threadId, until: formatted, wakeAt: customDate)
                                 dismiss()
                             }
                             .buttonStyle(HearthPrimaryButtonStyle(palette: palette))

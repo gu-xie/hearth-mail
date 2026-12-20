@@ -16,12 +16,12 @@ public struct HearthActionButton: View {
     public init() {}
 
     private var isHiddenForScroll: Bool {
-        !metrics.hasTrailingCoverCutout && store.isScrolling && !store.isActionMenuOpen
+        !metrics.hasStatusRail && store.isScrolling && !store.isActionMenuOpen
     }
 
     private var effectiveTrailingInset: CGFloat {
-        if metrics.hasTrailingCoverCutout {
-            return max(8, (metrics.coverRailWidth - Self.buttonSize) / 2)
+        if metrics.hasStatusRail {
+            return max(8, (metrics.statusRailWidth - Self.buttonSize) / 2)
         }
         return Self.trailingInset
     }
@@ -88,9 +88,9 @@ public struct HearthActionButton: View {
                 },
                 HearthShortcutItem(
                     id: "auto-sweep",
-                    title: "Auto-Sweep",
+                    title: store.connected ? "Sweep rules" : "Auto-Sweep",
                     systemImage: "clock",
-                    trailingDetail: store.sweepMode == .automatic ? "On" : "Off"
+                    trailingDetail: store.connected ? nil : store.sweepMode == .automatic ? "On" : (store.sweepMode == .assist ? "Assist" : "Off")
                 ) {
                     store.presentedSheet = .autoSweep
                 },
@@ -143,7 +143,7 @@ public struct HearthActionButton: View {
                 ) {
                     store.presentedSheet = .newEvent(
                         prefillTitle: nil,
-                        prefillDate: store.selectedDate
+                        prefillDate: store.suggestedEventStart
                     )
                 }
             ]
@@ -175,7 +175,7 @@ public struct HearthActionButton: View {
                 ) {
                     store.presentedSheet = .newEvent(
                         prefillTitle: nil,
-                        prefillDate: store.selectedDate
+                        prefillDate: store.suggestedEventStart
                     )
                 },
                 HearthShortcutItem(
@@ -272,6 +272,7 @@ private struct QuickShortcutPill: View {
                     .font(HearthTypography.control)
                     .foregroundStyle(palette.ink)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.82)
 
                 Spacer(minLength: 4)
 
@@ -279,10 +280,11 @@ private struct QuickShortcutPill: View {
                     Text(detail)
                         .font(HearthTypography.timestamp)
                         .foregroundStyle(palette.muted)
+                        .lineLimit(1)
                 }
             }
             .padding(.horizontal, 16)
-            .frame(width: 194, height: 44)
+            .frame(width: 200, height: 44)
             .background(palette.card, in: Capsule())
             .overlay {
                 Capsule()

@@ -437,7 +437,7 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertFalse(duoPortrait.isNarrowCover)
         XCTAssertGreaterThanOrEqual(duoPortrait.inboxListPaneWidth, HearthLayoutMetrics.inboxSplitMinListWidth)
         XCTAssertLessThanOrEqual(duoPortrait.inboxListPaneWidth, HearthLayoutMetrics.inboxSplitMaxListWidth)
-        XCTAssertEqual(duoPortrait.splitLeftPaneWidth, 334)
+        XCTAssertEqual(duoPortrait.splitLeftPaneWidth, 321)
         XCTAssertGreaterThanOrEqual(duoPortrait.calendarInspectorPaneWidth, HearthLayoutMetrics.calendarInspectorMinWidth)
         XCTAssertLessThanOrEqual(duoPortrait.calendarInspectorPaneWidth, HearthLayoutMetrics.calendarInspectorMaxWidth)
     }
@@ -605,10 +605,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 80)
         )
         XCTAssertTrue(duoClosed.hasTrailingCoverCutout)
-        XCTAssertEqual(duoClosed.topBandTrailingClearance, 92)
-        XCTAssertEqual(duoClosed.coverCutoutClearHeight, 166)
-        XCTAssertEqual(duoClosed.coverRailWidth, 80)
-        XCTAssertEqual(duoClosed.coverRailCutoutTopHeight, 172)
+        XCTAssertEqual(duoClosed.statusRailWidth, 80)
         XCTAssertFalse(duoClosed.isNarrowCover)
         XCTAssertEqual(duoClosed.horizontalPadding, 17)
         // Full-width content spans 100% of cover width
@@ -616,17 +613,14 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertEqual(duoClosed.splitLeftPaneWidth, 466)
         XCTAssertEqual(duoClosed.calendarInspectorPaneWidth, 466)
 
-        // Fractional trailing inset rounds up + 12pt breathing room; top inset clamps clear height >= 148
+        // Fractional trailing insets round up to the next point.
         let duoClosedFractional = HearthLayoutMetrics(
             mode: .compact,
             containerSize: CGSize(width: 466, height: 678),
             safeAreaInsets: EdgeInsets(top: 10, leading: 0, bottom: 20, trailing: 84.3)
         )
         XCTAssertTrue(duoClosedFractional.hasTrailingCoverCutout)
-        XCTAssertEqual(duoClosedFractional.topBandTrailingClearance, 97)
-        XCTAssertEqual(duoClosedFractional.coverCutoutClearHeight, 156)
-        XCTAssertEqual(duoClosedFractional.coverRailWidth, 85)
-        XCTAssertEqual(duoClosedFractional.coverRailCutoutTopHeight, 162)
+        XCTAssertEqual(duoClosedFractional.statusRailWidth, 85)
 
         let duoClosedLargeTop = HearthLayoutMetrics(
             mode: .compact,
@@ -634,8 +628,6 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 30, leading: 0, bottom: 20, trailing: 80)
         )
         XCTAssertTrue(duoClosedLargeTop.hasTrailingCoverCutout)
-        XCTAssertEqual(duoClosedLargeTop.coverCutoutClearHeight, 148)
-        XCTAssertEqual(duoClosedLargeTop.coverRailCutoutTopHeight, 152)
 
         // Exact threshold boundary (trailing == 40) must NOT trigger; > 40 must trigger
         let atThreshold = HearthLayoutMetrics(
@@ -644,10 +636,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 40)
         )
         XCTAssertFalse(atThreshold.hasTrailingCoverCutout)
-        XCTAssertEqual(atThreshold.topBandTrailingClearance, 0)
-        XCTAssertEqual(atThreshold.coverCutoutClearHeight, 0)
-        XCTAssertEqual(atThreshold.coverRailWidth, 0)
-        XCTAssertEqual(atThreshold.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(atThreshold.statusRailWidth, 0)
 
         let aboveThreshold = HearthLayoutMetrics(
             mode: .compact,
@@ -655,9 +644,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 40.5)
         )
         XCTAssertTrue(aboveThreshold.hasTrailingCoverCutout)
-        XCTAssertEqual(aboveThreshold.topBandTrailingClearance, 53)
-        XCTAssertEqual(aboveThreshold.coverRailWidth, 76)
-        XCTAssertEqual(aboveThreshold.coverRailCutoutTopHeight, 172)
+        XCTAssertEqual(aboveThreshold.statusRailWidth, 76)
 
         // Symmetric landscape safe areas (e.g. standard iPhone landscape) must NOT trigger cutout
         let symmetricLandscape = HearthLayoutMetrics(
@@ -666,10 +653,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59)
         )
         XCTAssertFalse(symmetricLandscape.hasTrailingCoverCutout)
-        XCTAssertEqual(symmetricLandscape.topBandTrailingClearance, 0)
-        XCTAssertEqual(symmetricLandscape.coverCutoutClearHeight, 0)
-        XCTAssertEqual(symmetricLandscape.coverRailWidth, 0)
-        XCTAssertEqual(symmetricLandscape.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(symmetricLandscape.statusRailWidth, 0)
 
         // Standard Compact iPhone 18 Pro (portrait): unaffected
         let compactPhone = HearthLayoutMetrics(
@@ -678,10 +662,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
         )
         XCTAssertFalse(compactPhone.hasTrailingCoverCutout)
-        XCTAssertEqual(compactPhone.topBandTrailingClearance, 0)
-        XCTAssertEqual(compactPhone.coverCutoutClearHeight, 0)
-        XCTAssertEqual(compactPhone.coverRailWidth, 0)
-        XCTAssertEqual(compactPhone.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(compactPhone.statusRailWidth, 0)
         XCTAssertEqual(compactPhone.horizontalPadding, 17)
 
         // iPhone Duo Open (.duo): never treated as cover cutout even with large trailing inset
@@ -691,12 +672,10 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 24, leading: 0, bottom: 20, trailing: 80)
         )
         XCTAssertFalse(duoOpen.hasTrailingCoverCutout)
-        XCTAssertEqual(duoOpen.topBandTrailingClearance, 0)
-        XCTAssertEqual(duoOpen.coverCutoutClearHeight, 0)
-        XCTAssertEqual(duoOpen.coverRailWidth, 0)
-        XCTAssertEqual(duoOpen.coverRailCutoutTopHeight, 0)
+        XCTAssertTrue(duoOpen.hasStatusRail)
+        XCTAssertEqual(duoOpen.statusRailWidth, 80)
         XCTAssertEqual(duoOpen.inboxListPaneWidth, 256)
-        XCTAssertEqual(duoOpen.splitLeftPaneWidth, 334)
+        XCTAssertEqual(duoOpen.splitLeftPaneWidth, 282)
     }
 
     func testCoverThumbRailGeometryAndRegressionInvariants() {
@@ -707,16 +686,15 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 80)
         )
         XCTAssertTrue(duoClosed.hasTrailingCoverCutout)
-        XCTAssertEqual(duoClosed.coverRailWidth, 80)
-        XCTAssertEqual(duoClosed.coverRailCutoutTopHeight, 172)
+        XCTAssertEqual(duoClosed.statusRailWidth, 80)
         // Hearth Flame button (56pt) centers horizontally inside the rail with >= 8pt breathing room each side
-        let flameSideInset = (duoClosed.coverRailWidth - HearthActionButton.buttonSize) / 2
+        let flameSideInset = (duoClosed.statusRailWidth - HearthActionButton.buttonSize) / 2
         XCTAssertEqual(flameSideInset, 12)
         XCTAssertGreaterThanOrEqual(flameSideInset, 8)
-        // 44pt ergonomic thumb rail buttons fit comfortably inside coverRailWidth
-        XCTAssertGreaterThanOrEqual(duoClosed.coverRailWidth, 44 + 16)
+        // 44pt ergonomic thumb rail buttons fit comfortably inside statusRailWidth
+        XCTAssertGreaterThanOrEqual(duoClosed.statusRailWidth, 44 + 16)
         // Left main canvas retains 386pt uninterrupted single-grid width
-        XCTAssertEqual(duoClosed.containerSize.width - duoClosed.coverRailWidth, 386)
+        XCTAssertEqual(duoClosed.containerSize.width - duoClosed.statusRailWidth, 386)
 
         // Trailing inset between threshold (40pt) and minimum rail width (76pt) clamps to 76pt
         let narrowCutout = HearthLayoutMetrics(
@@ -725,8 +703,8 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 60)
         )
         XCTAssertTrue(narrowCutout.hasTrailingCoverCutout)
-        XCTAssertEqual(narrowCutout.coverRailWidth, HearthLayoutMetrics.coverRailMinWidth)
-        XCTAssertGreaterThanOrEqual((narrowCutout.coverRailWidth - HearthActionButton.buttonSize) / 2, 10)
+        XCTAssertEqual(narrowCutout.statusRailWidth, HearthLayoutMetrics.coverRailMinWidth)
+        XCTAssertGreaterThanOrEqual((narrowCutout.statusRailWidth - HearthActionButton.buttonSize) / 2, 10)
 
         // Duo Open landscape (951x669pt): never activates cover rail
         let duoOpenLandscape = HearthLayoutMetrics(
@@ -735,9 +713,8 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 24, leading: 0, bottom: 20, trailing: 0)
         )
         XCTAssertFalse(duoOpenLandscape.hasTrailingCoverCutout)
-        XCTAssertEqual(duoOpenLandscape.coverRailWidth, 0)
-        XCTAssertEqual(duoOpenLandscape.coverRailCutoutTopHeight, 0)
-        XCTAssertEqual(duoOpenLandscape.splitLeftPaneWidth, 475)
+        XCTAssertEqual(duoOpenLandscape.statusRailWidth, 0)
+        XCTAssertEqual(duoOpenLandscape.splitLeftPaneWidth, 456)
 
         // iPhone 18 Pro Compact (portrait & landscape): never activates cover rail
         let compactPortrait = HearthLayoutMetrics(
@@ -746,8 +723,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
         )
         XCTAssertFalse(compactPortrait.hasTrailingCoverCutout)
-        XCTAssertEqual(compactPortrait.coverRailWidth, 0)
-        XCTAssertEqual(compactPortrait.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(compactPortrait.statusRailWidth, 0)
 
         let compactLandscape = HearthLayoutMetrics(
             mode: .compact,
@@ -755,7 +731,111 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59)
         )
         XCTAssertFalse(compactLandscape.hasTrailingCoverCutout)
-        XCTAssertEqual(compactLandscape.coverRailWidth, 0)
-        XCTAssertEqual(compactLandscape.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(compactLandscape.statusRailWidth, 0)
+    }
+
+    func testClassifierWordBoundariesPreventFalseSecurityAndMisclassifications() {
+        let engine = ClassifierEngine()
+        let falsePositives: [(String, String, String, MailCategory)] = [
+            ("Shop", "Sale alert!", "Weekend deals inside.", .security),
+            ("Jobs", "Job alert: 3 roles", "Check new listings.", .security),
+            ("Supply", "Wholesale catalog", "Updated spring pricing.", .promotions),
+            ("Store", "Issue with your order", "We are looking into your return.", .newsletters),
+            ("Airline", "Flight connection details", "Terminal B gate update.", .social),
+            ("Travel", "Your tour guide contact", "Meet outside the station.", .newsletters)
+        ]
+        for (sender, subject, body, unexpected) in falsePositives {
+            let result = engine.classify(senderName: sender, senderEmail: "info@example.com", subject: subject, body: body)
+            XCTAssertNotEqual(result.category, .security, "False security on: \(subject)")
+            XCTAssertNotEqual(result.category, unexpected, "Unexpected \(unexpected) on: \(subject)")
+        }
+
+        let trueSecurity = engine.classify(
+            senderName: "Harbor",
+            senderEmail: "security@harbor.example.com",
+            subject: "Security alert: new sign-in",
+            body: "Use verification code 123456 to reset your password."
+        )
+        XCTAssertEqual(trueSecurity.category, .security)
+        XCTAssertFalse(trueSecurity.isUncertain)
+    }
+
+    func testLocalOverlapOverrideAndToggleReadInSampleMode() throws {
+        let store = HearthAppStore()
+        let start = SampleData.makeDate(year: 2026, month: 12, day: 16, hour: 9, minute: 0)
+        XCTAssertNotNil(store.addEvent(title: "Overlap", startDate: start, durationMinutes: 30))
+        XCTAssertNil(store.addEvent(title: "Overlap", startDate: start, durationMinutes: 30, allowOverlap: true))
+
+        let thread = try XCTUnwrap(store.inboxThreads.first)
+        let initiallyUnread = thread.isUnread
+        store.toggleRead(threadId: thread.id)
+        XCTAssertEqual(store.thread(byId: thread.id)?.isUnread, !initiallyUnread)
+        store.toggleRead(threadId: thread.id)
+        XCTAssertEqual(store.thread(byId: thread.id)?.isUnread, initiallyUnread)
+    }
+
+    func testSensitiveAuthenticationContentGateCorpus() {
+        let engine = ClassifierEngine()
+        let sensitiveCorpus: [(String, String)] = [
+            ("Your sign-in code", "Enter 482910 to finish signing in."),
+            ("Your temporary password", "Use this temporary password once and change it."),
+            ("One-time passcode", "Your OTP expires in 5 minutes."),
+            ("Recovery codes saved", "Store these backup codes safely."),
+            ("Magic link to open your account", "This single-use link expires shortly."),
+            ("Two-factor authentication", "Confirm your identity to continue."),
+            ("Account access", "Use code 000000 to finish signing in."),
+            ("Account notice", "Your code is 000000. Do not share it."),
+            ("Account recovery", "Use this link to recover your account."),
+            ("Your sign\u{2011}in code", "Enter it below."),
+            ("Account update", "000000 is your code to sign in. It expires in 10 minutes."),
+            ("Security check", "Use 000000 to log in. Never share this number."),
+            ("Access link", "Click here to sign in: https://example.com/login/fictional"),
+            ("Login", "Use 000000 to complete your login."),
+            ("Security", "Your login PIN is 000000."),
+            ("Access", "Use this link to finish your login: https://example.com/login/fictional"),
+            ("Continue", "Enter 000000 to sign\nin."),
+            ("Account access", "Enter 000000 to sign\u{2003}in."),
+            ("Account access", "Enter 000000 to sign\u{2028}in."),
+            ("Account access", "Enter 000000 to sign\u{3000}in.")
+        ]
+        for (subject, body) in sensitiveCorpus {
+            XCTAssertTrue(engine.isSensitiveContent(subject: subject, body: body), "Missed sensitive: \(subject)")
+        }
+        let benignControls: [(String, String)] = [
+            ("Sale alert!", "Weekend deals inside."),
+            ("Job alert", "Three open roles this week."),
+            ("Wholesale catalog", "Spring pricing attached."),
+            ("Weekend sale", "Weekend sale — 20% off code SAVE20"),
+            ("Shipping update", "Order #123456 shipped"),
+            ("Weekend book club", "Are we still meeting Saturday afternoon?")
+        ]
+        for (subject, body) in benignControls {
+            XCTAssertFalse(engine.isSensitiveContent(subject: subject, body: body), "False positive on: \(subject)")
+        }
+
+        // Verify sensitive content is protected from Sweep even if category is newsletter.
+        let store = HearthAppStore()
+        var sensitiveNewsletter = MailThread(
+            id: "sensitive-nl",
+            accountId: "personal",
+            senderName: "Digest",
+            senderEmail: "digest@example.com",
+            subject: "Weekly update",
+            preview: "Your sign-in code is 123456",
+            timestampLabel: "8d",
+            ageDays: 8,
+            category: .newsletters,
+            classificationReason: "Recurring publication",
+            aiConfidence: 0.95,
+            isUnread: false,
+            isSensitiveContent: true,
+            messages: []
+        )
+        XCTAssertTrue(sensitiveNewsletter.blocksExternalModel)
+        store.threads.insert(sensitiveNewsletter, at: 0)
+        XCTAssertFalse(store.suggestedSweepThreads.contains { $0.id == "sensitive-nl" })
+        XCTAssertTrue(store.protectedSweepThreads.contains { $0.thread.id == "sensitive-nl" })
+        sensitiveNewsletter.isSensitiveContent = false
+        XCTAssertFalse(sensitiveNewsletter.blocksExternalModel)
     }
 }

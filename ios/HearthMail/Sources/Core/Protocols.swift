@@ -3,6 +3,7 @@ import Foundation
 /// Protocol abstractions mirroring `CONTRACTS.md` so a future Rust/UniFFI `hearth-core`
 /// bridge can replace the local prototype implementations without changing UI views.
 
+@MainActor
 public protocol MailStoreProtocol: AnyObject {
     var accounts: [MailAccount] { get }
     var threads: [MailThread] { get }
@@ -39,6 +40,7 @@ public protocol DraftAssistantProtocol: Sendable {
     func apply(proposal: RewriteProposal, to fullText: String) -> String
 }
 
+@MainActor
 public protocol CalendarStoreProtocol: AnyObject {
     var calendarEvents: [CalendarEvent] { get }
     func events(on date: Date) -> [CalendarEvent]

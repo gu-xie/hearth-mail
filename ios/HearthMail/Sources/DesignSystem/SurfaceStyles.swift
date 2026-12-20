@@ -60,9 +60,10 @@ public struct HearthChipButtonStyle: ButtonStyle {
             .padding(.vertical, 7)
             .background(isSelected ? palette.ink : palette.chip, in: Capsule())
             .overlay {
-                if palette.isHighContrast {
-                    Capsule().strokeBorder(palette.ink, lineWidth: 1)
-                }
+                Capsule().strokeBorder(
+                    palette.isHighContrast ? palette.ink : (isSelected ? Color.clear : palette.line.opacity(palette.isDark ? 0.55 : 0.0)),
+                    lineWidth: palette.isHighContrast ? 1 : 0.75
+                )
             }
             .opacity(configuration.isPressed ? 0.82 : 1.0)
     }
@@ -89,9 +90,10 @@ public struct HearthTagView: View {
                 in: Capsule()
             )
             .overlay {
-                if palette.isHighContrast {
-                    Capsule().strokeBorder(palette.ink.opacity(0.7), lineWidth: 1)
-                }
+                Capsule().strokeBorder(
+                    palette.isHighContrast ? palette.ink.opacity(0.75) : (palette.isDark && !isNeedsReply ? palette.line.opacity(0.5) : Color.clear),
+                    lineWidth: palette.isHighContrast ? 1 : 0.75
+                )
             }
             .lineLimit(1)
     }
@@ -105,12 +107,17 @@ public struct HearthCardModifier: ViewModifier {
         self.cornerRadius = cornerRadius
     }
 
+    @Environment(\.displayScale) private var displayScale
+
     public func body(content: Content) -> some View {
         content
             .background(palette.card, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(palette.line, lineWidth: palette.isHighContrast ? 1.5 : 1)
+                    .strokeBorder(
+                        palette.line,
+                        lineWidth: palette.isHighContrast ? 1.5 : max(0.5, 1.0 / max(1.0, displayScale))
+                    )
             }
     }
 }

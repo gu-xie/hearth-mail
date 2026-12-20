@@ -11,7 +11,7 @@ public struct TimelineView: View {
     @Environment(\.hearthLayoutMetrics) private var metrics
 
     private let scrollSpace = "calendarTimelineScroll"
-    private let hourHeight: CGFloat = 68
+    private let hourHeight: CGFloat = 76
     private let topPadding: CGFloat = 12
 
     public init(isSplitPartner: Bool = false) {
@@ -39,12 +39,14 @@ public struct TimelineView: View {
     }
 
     public var body: some View {
-        let bounds = CalendarDateFormatters.hourBounds(for: dayEvents)
+        let calendar = store.activeCalendar
+        let layout = ScheduleLayout(day: store.selectedDate, events: dayEvents, calendar: calendar)
+        let bounds = ScheduleLayout.bounds([layout])
         let totalHours = bounds.endHour - bounds.startHour
         let totalHeight = CGFloat(totalHours) * hourHeight + topPadding + 24
 
         VStack(alignment: .leading, spacing: 0) {
-            Text(CalendarDateFormatters.fullDayHeading.string(from: store.selectedDate))
+            Text(CalendarDateFormatters.formatFullDayHeading(store.selectedDate, calendar: calendar))
                 .font(isSplitPartner ? Font.system(size: 19, weight: .regular, design: .serif) : HearthTypography.sectionHeading)
                 .foregroundStyle(palette.ink)
                 .lineLimit(1)
@@ -52,6 +54,9 @@ public struct TimelineView: View {
                 .padding(.horizontal, headingInset)
                 .padding(.top, 8)
                 .padding(.bottom, 6)
+
+            AllDayStrip(days: [layout], gutter: gutterWidth, inline: usesInlineInspector)
+                .padding(.horizontal, horizontalPadding)
 
             ScrollView(.vertical, showsIndicators: false) {
                 CalendarScrollTracker(coordinateSpaceName: scrollSpace) {
@@ -77,40 +82,14 @@ public struct TimelineView: View {
                         .offset(y: y - 6)
                     }
 
-                    // Event column
-                    GeometryReader { proxy in
-                        let columnWidth = max(0, proxy.size.width - gutterWidth)
-                        ZStack(alignment: .topLeading) {
-                            ForEach(dayEvents) { event in
-                                let startMin = CalendarDateFormatters.minutesSinceMidnight(event.startDate)
-                                let offsetMinutes = CGFloat(startMin - bounds.startHour * 60)
-                                let y = topPadding + (offsetMinutes / 60.0) * hourHeight
-                                let height = max(26, (CGFloat(event.durationMinutes) / 60.0) * hourHeight - 2)
-                                let isSelected = usesInlineInspector && store.selectedEventId == event.id
-
-                                TimelineEventBlock(
-                                    event: event,
-                                    showTimePrefix: true,
-                                    isSelected: isSelected
-                                ) {
-                                    if usesInlineInspector {
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            store.selectedEventId = event.id
-                                        }
-                                    } else {
-                                        store.presentedSheet = .eventDetail(eventId: event.id)
-                                    }
-                                }
-                                .frame(width: max(0, columnWidth - 4), height: height)
-                                .offset(x: gutterWidth + 2, y: y)
-                            }
-                        }
-                    }
+                    ScheduleColumn(layout: layout, startHour: bounds.startHour, topPadding: topPadding,
+                                   hourHeight: hourHeight, inline: usesInlineInspector, singleDay: true)
+                    .padding(.leading, gutterWidth)
                     .frame(height: totalHeight)
                 }
                 .frame(height: totalHeight)
                 .padding(.horizontal, horizontalPadding)
-                .padding(.bottom, metrics.hasTrailingCoverCutout ? 24 : 112)
+                .padding(.bottom, metrics.hasStatusRail ? 24 : 112)
             }
             .coordinateSpace(name: scrollSpace)
         }
@@ -125,6 +104,7 @@ struct TimelineEventBlock: View {
     var compactPadding: Bool = false
     let onTap: () -> Void
 
+    @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
 
     var body: some View {
@@ -140,7 +120,8 @@ struct TimelineEventBlock: View {
                     Text(blockTitle)
                         .font(compactPadding ? Font.system(size: 11, weight: .medium) : HearthTypography.eventBlock)
                         .foregroundStyle(colors.text)
-                        .lineLimit(showTimePrefix ? 2 : 3)
+                        .lineLimit(event.isAllDay ? 1 : (showTimePrefix ? 2 : 3))
+                        .minimumScaleFactor(compactPadding ? 0.88 : 1)
                         .multilineTextAlignment(.leading)
 
                     if showTimePrefix, let location = event.location, !location.isEmpty, event.durationMinutes >= 45 {
@@ -169,13 +150,14 @@ struct TimelineEventBlock: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(event.title), \(event.timeDescription(in: store.activeCalendar))")
         .accessibilityIdentifier("calendarBlock_\(event.id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var blockTitle: String {
         if showTimePrefix {
-            return "\(CalendarDateFormatters.timeShort.string(from: event.startDate)) · \(event.title)"
+            return "\(CalendarDateFormatters.formatTimeShort(event.startDate, calendar: store.activeCalendar)) · \(event.title)"
         }
         return event.title
     }

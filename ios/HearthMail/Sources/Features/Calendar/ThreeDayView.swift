@@ -2,9 +2,10 @@ import SwiftUI
 
 /// Multi-day side-by-side proportional timeline starting at `store.selectedDate`
 /// with consistent per-event tone colors, generous bottom scroll padding, and scroll activity reporting.
-/// Automatically expands from 3 Days (Compact / Split partner) to 5 Days in full Duo Calendar mode.
+/// Automatically expands from 3 Days to 5 Days only when the usable pane width comfortably fits.
 public struct ThreeDayView: View {
     public let isSplitPartner: Bool
+    public let availableWidth: CGFloat?
 
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
@@ -12,24 +13,30 @@ public struct ThreeDayView: View {
     @Environment(\.hearthLayoutMetrics) private var metrics
 
     private let scrollSpace = "calendarThreeDayScroll"
-    private let hourHeight: CGFloat = 68
+    private let hourHeight: CGFloat = 76
     private let topPadding: CGFloat = 12
+    public static let minimumFiveDayColumnWidth: CGFloat = 110
 
-    public init(isSplitPartner: Bool = false) {
+    public init(isSplitPartner: Bool = false, availableWidth: CGFloat? = nil) {
         self.isSplitPartner = isSplitPartner
+        self.availableWidth = availableWidth
     }
 
-    /// Returns 5 columns in full Duo Calendar mode, and 3 columns in Compact or Split-partner mode.
-    public static func dayCount(for layoutMode: HearthLayoutMode, isSplitPartner: Bool = false) -> Int {
-        (layoutMode == .duo && !isSplitPartner) ? 5 : 3
+    /// Returns 5 columns in full Duo Calendar mode only when available width comfortably
+    /// fits (~>= 110pt per day column); otherwise returns 3 columns.
+    public static func dayCount(
+        for layoutMode: HearthLayoutMode,
+        isSplitPartner: Bool = false,
+        availableWidth: CGFloat? = nil
+    ) -> Int {
+        guard layoutMode == .duo && !isSplitPartner else { return 3 }
+        guard let availableWidth, availableWidth > 0 else { return 5 }
+        let usableWidth = availableWidth - 20 - 38
+        return (usableWidth / 5) >= minimumFiveDayColumnWidth ? 5 : 3
     }
 
     private var usesInlineInspector: Bool {
         layoutMode == .duo && !isSplitPartner
-    }
-
-    private var dayCount: Int {
-        Self.dayCount(for: layoutMode, isSplitPartner: isSplitPartner)
     }
 
     private var gutterWidth: CGFloat {
@@ -46,115 +53,96 @@ public struct ThreeDayView: View {
         return 14
     }
 
-    private var days: [Date] {
-        let cal = SampleData.referenceCalendar
-        let base = cal.startOfDay(for: store.selectedDate)
-        return (0..<dayCount).compactMap { cal.date(byAdding: .day, value: $0, to: base) }
+    private func resolvedDayCount(for measuredWidth: CGFloat) -> Int {
+        let width = measuredWidth > 0 ? measuredWidth : availableWidth
+        return Self.dayCount(for: layoutMode, isSplitPartner: isSplitPartner, availableWidth: width)
+    }
+
+    private func days(count: Int, calendar: Calendar) -> [Date] {
+        let base = calendar.startOfDay(for: store.selectedDate)
+        return (0..<count).compactMap { calendar.date(byAdding: .day, value: $0, to: base) }
     }
 
     public var body: some View {
-        let perDayEvents = days.map { store.events(on: $0) }
-        let allVisibleEvents = perDayEvents.flatMap { $0 }
-        let bounds = CalendarDateFormatters.hourBounds(for: allVisibleEvents)
-        let totalHours = bounds.endHour - bounds.startHour
-        let totalHeight = CGFloat(totalHours) * hourHeight + topPadding + 24
+        let calendar = store.activeCalendar
+        GeometryReader { proxy in
+            let count = resolvedDayCount(for: proxy.size.width)
+            let visibleDays = days(count: count, calendar: calendar)
+            let layouts = visibleDays.map { ScheduleLayout(day: $0, events: store.events(on: $0), calendar: calendar) }
+            let bounds = ScheduleLayout.bounds(layouts)
+            let totalHours = bounds.endHour - bounds.startHour
+            let totalHeight = CGFloat(totalHours) * hourHeight + topPadding + 24
 
-        VStack(spacing: 0) {
-            // Fixed multi-day column headers (3 Days in Compact, 5 Days in Duo)
-            HStack(spacing: 0) {
-                Spacer()
-                    .frame(width: gutterWidth)
+            VStack(spacing: 0) {
+                // Fixed multi-day column headers (3 Days on narrow/constrained panes, 5 Days when wide enough)
+                HStack(spacing: 0) {
+                    Spacer()
+                        .frame(width: gutterWidth)
 
-                ForEach(Array(days.enumerated()), id: \.offset) { idx, day in
-                    let isToday = SampleData.referenceCalendar.isDate(day, inSameDayAs: SampleData.referenceToday)
-                    Text(CalendarDateFormatters.shortWeekdayDay.string(from: day))
-                        .font(.system(size: dayCount == 5 ? 11.5 : 12, weight: idx == 0 || isToday ? .semibold : .medium))
-                        .foregroundStyle(idx == 0 ? palette.ink : palette.muted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .accessibilityIdentifier("multiDayColumnHeader_\(idx)")
+                    ForEach(Array(visibleDays.enumerated()), id: \.offset) { idx, day in
+                        let isToday = calendar.isDate(day, inSameDayAs: store.today)
+                        Text(CalendarDateFormatters.formatShortWeekdayDay(day, calendar: calendar))
+                            .font(.caption.weight(idx == 0 || isToday ? .semibold : .medium))
+                            .foregroundStyle(idx == 0 ? palette.ink : palette.muted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .accessibilityIdentifier("multiDayColumnHeader_\(idx)")
+                    }
                 }
-            }
-            .padding(.horizontal, horizontalPadding)
+                .padding(.horizontal, horizontalPadding)
 
-            ScrollView(.vertical, showsIndicators: false) {
-                CalendarScrollTracker(coordinateSpaceName: scrollSpace) {
-                    store.reportScrollActivity()
-                }
+                AllDayStrip(days: layouts, gutter: gutterWidth, inline: usesInlineInspector)
+                    .padding(.horizontal, horizontalPadding)
 
-                ZStack(alignment: .topLeading) {
-                    // Hourly grid lines & labels
-                    ForEach(0...totalHours, id: \.self) { offset in
-                        let hour = bounds.startHour + offset
-                        let y = topPadding + CGFloat(offset) * hourHeight
-
-                        HStack(alignment: .center, spacing: 6) {
-                            Text(CalendarDateFormatters.compactHourLabel(hour))
-                                .font(HearthTypography.hourLabel)
-                                .foregroundStyle(palette.muted)
-                                .frame(width: gutterWidth - 6, alignment: .trailing)
-
-                            Rectangle()
-                                .fill(palette.line)
-                                .frame(height: 1)
-                        }
-                        .offset(y: y - 6)
+                ScrollView(.vertical, showsIndicators: false) {
+                    CalendarScrollTracker(coordinateSpaceName: scrollSpace) {
+                        store.reportScrollActivity()
                     }
 
-                    // Multi-day columns
-                    HStack(spacing: 0) {
-                        Spacer()
-                            .frame(width: gutterWidth)
+                    ZStack(alignment: .topLeading) {
+                        // Hourly grid lines & labels
+                        ForEach(0...totalHours, id: \.self) { offset in
+                            let hour = bounds.startHour + offset
+                            let y = topPadding + CGFloat(offset) * hourHeight
 
-                        ForEach(Array(days.enumerated()), id: \.offset) { idx, _ in
-                            let events = perDayEvents[idx]
-                            GeometryReader { colProxy in
-                                ZStack(alignment: .topLeading) {
-                                    // Column leading divider
-                                    Rectangle()
-                                        .fill(palette.line)
-                                        .frame(width: 1, height: totalHeight)
+                            HStack(alignment: .center, spacing: 6) {
+                                Text(CalendarDateFormatters.compactHourLabel(hour))
+                                    .font(HearthTypography.hourLabel)
+                                    .foregroundStyle(palette.muted)
+                                    .frame(width: gutterWidth - 6, alignment: .trailing)
 
-                                    ForEach(events) { event in
-                                        let startMin = CalendarDateFormatters.minutesSinceMidnight(event.startDate)
-                                        let offsetMinutes = CGFloat(startMin - bounds.startHour * 60)
-                                        let y = topPadding + (offsetMinutes / 60.0) * hourHeight
-                                        let height = max(26, (CGFloat(event.durationMinutes) / 60.0) * hourHeight - 2)
-                                        let isSelected = usesInlineInspector && store.selectedEventId == event.id
-
-                                        TimelineEventBlock(
-                                            event: event,
-                                            showTimePrefix: false,
-                                            isSelected: isSelected,
-                                            compactPadding: dayCount == 5
-                                        ) {
-                                            if usesInlineInspector {
-                                                withAnimation(.easeOut(duration: 0.16)) {
-                                                    store.selectedEventId = event.id
-                                                }
-                                            } else {
-                                                store.presentedSheet = .eventDetail(eventId: event.id)
-                                            }
-                                        }
-                                        .frame(width: max(0, colProxy.size.width - (dayCount == 5 ? 4 : 5)), height: height)
-                                        .offset(x: dayCount == 5 ? 2 : 3, y: y)
-                                    }
-                                }
+                                Rectangle()
+                                    .fill(palette.line)
+                                    .frame(height: 1)
                             }
-                            .frame(maxWidth: .infinity, minHeight: totalHeight, maxHeight: totalHeight)
+                            .offset(y: y - 6)
                         }
+
+                        // Multi-day columns
+                        HStack(spacing: 0) {
+                            Spacer()
+                                .frame(width: gutterWidth)
+
+                            ForEach(Array(visibleDays.enumerated()), id: \.offset) { idx, _ in
+                                ScheduleColumn(layout: layouts[idx], startHour: bounds.startHour, topPadding: topPadding,
+                                               hourHeight: hourHeight, inline: usesInlineInspector, singleDay: false)
+                                .overlay(alignment: .leading) { Rectangle().fill(palette.line).frame(width: 1) }
+                                .frame(maxWidth: .infinity, minHeight: totalHeight, maxHeight: totalHeight)
+                            }
+                        }
+                        .frame(height: totalHeight)
                     }
                     .frame(height: totalHeight)
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.bottom, metrics.hasStatusRail ? 24 : 112)
                 }
-                .frame(height: totalHeight)
-                .padding(.horizontal, horizontalPadding)
-                .padding(.bottom, metrics.hasTrailingCoverCutout ? 24 : 112)
+                .coordinateSpace(name: scrollSpace)
             }
-            .coordinateSpace(name: scrollSpace)
+            .background(palette.paper)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(count == 5 ? "calendarFiveDayGrid" : "calendarThreeDayGrid")
         }
-        .background(palette.paper)
-        .accessibilityIdentifier(dayCount == 5 ? "calendarFiveDayGrid" : "calendarThreeDayGrid")
     }
 }

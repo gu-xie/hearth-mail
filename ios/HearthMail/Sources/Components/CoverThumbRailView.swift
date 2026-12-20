@@ -1,10 +1,7 @@
 import SwiftUI
 
-/// Dedicated Right-Edge Thumb Rail for iPhone Duo Closed cover displays (`hasTrailingCoverCutout`).
-/// Embraces the right hardware cutout column cleanly:
-/// - Top zone clears the system clock and circular Wi-Fi/signal ring (`coverRailCutoutTopHeight`).
-/// - Middle ergonomic thumb zone houses Inbox, Calendar, hairline divider, Mailboxes, and Settings.
-/// - Bottom foot reserves a clean centered slot for the 56pt Hearth Flame action button.
+/// Bottom-anchored controls leave room for the system clock and Live
+/// Activities. The open Duo keeps the three tabs in its header.
 public struct CoverThumbRailView: View {
     public let onSelectTab: (RootTab) -> Void
 
@@ -48,13 +45,39 @@ public struct CoverThumbRailView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Top zone: clear spacer for the system clock and circular Wi-Fi/signal ring
-            Color.clear
-                .frame(height: metrics.coverRailCutoutTopHeight)
-                .accessibilityHidden(true)
+            Spacer(minLength: 0)
+            // The open shortcut menu replaces the rail buttons, including
+            // their VoiceOver targets. Its fixed footer stays in place.
+            if !store.isActionMenuOpen {
+                controls.transition(.opacity)
+            }
 
-            // Middle ergonomic thumb zone
-            VStack(spacing: 10) {
+            Color.clear
+                .frame(height: HearthActionButton.buttonSize + HearthActionButton.bottomInset + HearthLayoutMetrics.railFlameGap)
+                .accessibilityHidden(true)
+        }
+        .frame(width: metrics.statusRailWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background {
+            ZStack {
+                palette.paper
+                palette.card.opacity(palette.isDark ? 0.42 : 0.88)
+            }
+            .ignoresSafeArea(edges: [.top, .bottom, .trailing])
+        }
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(palette.line)
+                .frame(width: 1)
+                .ignoresSafeArea(edges: [.top, .bottom])
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("coverThumbRail")
+    }
+
+    private var controls: some View {
+        VStack(spacing: HearthLayoutMetrics.railButtonSpacing) {
+            if metrics.mode == .compact {
                 railButton(
                     systemImage: isInboxActive ? "tray.fill" : "tray",
                     label: "Inbox",
@@ -80,53 +103,30 @@ public struct CoverThumbRailView: View {
                     .frame(width: 24, height: 1)
                     .padding(.vertical, 4)
                     .accessibilityHidden(true)
-
-                railButton(
-                    systemImage: "archivebox",
-                    label: "Mailboxes",
-                    identifier: "coverRailMailboxesButton",
-                    isActive: isMailboxesOpen,
-                    showBadgeDot: store.selectedAccountId != nil
-                ) {
-                    store.isActionMenuOpen = false
-                    store.presentedSheet = .mailboxes
-                }
-
-                railButton(
-                    systemImage: "gearshape",
-                    label: "Settings",
-                    identifier: "coverRailSettingsButton",
-                    isActive: isSettingsOpen,
-                    showBadgeDot: false
-                ) {
-                    store.isActionMenuOpen = false
-                    store.presentedSheet = .settings
-                }
             }
 
-            Spacer(minLength: 12)
-
-            // Bottom foot: reserved centered slot for the 56pt Hearth Flame action button
-            Color.clear
-                .frame(height: HearthActionButton.buttonSize + HearthActionButton.bottomInset)
-                .accessibilityHidden(true)
-        }
-        .frame(width: metrics.coverRailWidth)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background {
-            ZStack {
-                palette.paper
-                palette.card.opacity(palette.isDark ? 0.42 : 0.88)
+            railButton(
+                systemImage: "archivebox",
+                label: "Mailboxes",
+                identifier: metrics.mode == .compact ? "coverRailMailboxesButton" : "headerMailboxesButton",
+                isActive: isMailboxesOpen,
+                showBadgeDot: store.selectedAccountId != nil
+            ) {
+                store.isActionMenuOpen = false
+                store.presentedSheet = .mailboxes
             }
-            .ignoresSafeArea(edges: [.top, .bottom, .trailing])
+
+            railButton(
+                systemImage: "gearshape",
+                label: "Settings",
+                identifier: metrics.mode == .compact ? "coverRailSettingsButton" : "headerSettingsButton",
+                isActive: isSettingsOpen,
+                showBadgeDot: false
+            ) {
+                store.isActionMenuOpen = false
+                store.presentedSheet = .settings
+            }
         }
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(palette.line)
-                .frame(width: 1)
-                .ignoresSafeArea(edges: [.top, .bottom])
-        }
-        .accessibilityIdentifier("coverThumbRail")
     }
 
     private func railButton(
@@ -160,7 +160,7 @@ public struct CoverThumbRailView: View {
                         }
                     }
             }
-            .frame(width: 44, height: 44)
+            .frame(width: HearthLayoutMetrics.railButtonSize, height: HearthLayoutMetrics.railButtonSize)
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
