@@ -8,6 +8,7 @@ public struct MessageRowView: View {
     public let thread: MailThread
     public let swipeDirection: SwipeDirectionSetting
     public let isSelected: Bool
+    public let accountBadge: String?
     public let onTap: () -> Void
     public let onInspectClassification: () -> Void
     public let onArchive: () -> Void
@@ -34,6 +35,7 @@ public struct MessageRowView: View {
         thread: MailThread,
         swipeDirection: SwipeDirectionSetting,
         isSelected: Bool = false,
+        accountBadge: String? = nil,
         onTap: @escaping () -> Void,
         onInspectClassification: @escaping () -> Void,
         onArchive: @escaping () -> Void,
@@ -45,6 +47,7 @@ public struct MessageRowView: View {
         self.thread = thread
         self.swipeDirection = swipeDirection
         self.isSelected = isSelected
+        self.accountBadge = accountBadge
         self.onTap = onTap
         self.onInspectClassification = onInspectClassification
         self.onArchive = onArchive
@@ -213,6 +216,16 @@ public struct MessageRowView: View {
                     Image(systemName: "star.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(palette.ember)
+                }
+
+                if let accountBadge, !accountBadge.isEmpty {
+                    Text(accountBadge)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(palette.muted)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(palette.chip, in: Capsule())
+                        .lineLimit(1)
                 }
 
                 Spacer(minLength: 4)

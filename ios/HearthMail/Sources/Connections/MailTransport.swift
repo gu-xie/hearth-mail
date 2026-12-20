@@ -149,13 +149,16 @@ final class PrivateHTTP: NSObject, HTTPTransport, URLSessionTaskDelegate {
             guard let http = response as? HTTPURLResponse else { throw ConnectionError.invalidResponse }
             let gmail = request.url?.host == "gmail.googleapis.com"
             let calendar = request.url?.host == "www.googleapis.com" && request.url?.path.hasPrefix("/calendar/v3/") == true
-            let google = gmail || calendar
+            let people = request.url?.host == "people.googleapis.com"
+            let oauth = request.url?.host == "oauth2.googleapis.com" || request.url?.host == "openidconnect.googleapis.com"
+            let google = gmail || calendar || people || oauth
             switch http.statusCode {
             case 200..<300:
                 guard data.count <= (google ? 32_000_000 : 2_000_000) else { throw ConnectionError.invalidResponse }
                 return data
             case 401: throw google ? ConnectionError.expired : .rejectedKey
             case 403 where calendar: throw ConnectionError.calendarForbidden
+            case 403 where people: throw ConnectionError.permissions
             case 403:
                 if gmail && Self.isGmailRateLimitReason(Self.parseGmailForbiddenReason(from: data)) {
                     if let host = request.url?.host {

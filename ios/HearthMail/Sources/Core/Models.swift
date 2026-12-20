@@ -389,7 +389,7 @@ public struct ThreadMessage: Identifiable, Equatable, Codable, Sendable {
 
 public struct MailThread: Identifiable, Equatable, Codable, Sendable {
     public let id: String
-    public let accountId: String
+    public var accountId: String
     public let senderName: String
     public let senderEmail: String
     public let subject: String

@@ -1,8 +1,8 @@
 import SwiftUI
 import GoogleSignInSwift
 
-/// Step one explains the Google permission. Step two keeps mail on the phone
-/// until the user chooses whether either model may receive any of it.
+/// Single-step onboarding: signing in with Google connects Gmail, Calendar,
+/// and Contacts together and drops straight into the live syncing inbox.
 struct InboxSetup: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
@@ -20,20 +20,13 @@ struct InboxSetup: View {
                             HearthFlameIcon(size: 30, palette: palette)
                             Text("Hearth Mail").font(.headline)
                             Spacer()
-                            HStack(spacing: 4) {
-                                Capsule().fill(palette.ink)
-                                Capsule().fill(store.connected ? palette.ink : palette.track)
-                            }
-                            .frame(width: 52, height: 4)
-                            .accessibilityElement()
-                            .accessibilityLabel(store.connected ? "Step 2 of 2" : "Step 1 of 2")
                         }
                         Spacer(minLength: 0)
                         if store.storageBlocked {
                             heading("Your mail is locked.", "Unlock your device and try again. Your saved mailbox hasn’t been replaced.")
                             Button("Try again") { store.restoreAccount() }
                                 .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
-                        } else if let connection = store.connection {
+                        } else if let connection = store.connection, connection.requiresSetup {
                             models(connection)
                         } else {
                             welcome
@@ -61,9 +54,9 @@ struct InboxSetup: View {
 
     private var welcome: some View {
         Group {
-            heading("Connect your inbox.", "Use Gmail or Google Workspace. Start with your 25 most recent conversations.")
+            heading("Connect your inbox.", "Sign in once with Google to sync Gmail, Calendar, and Contacts together. Add more Gmail accounts anytime in Settings.")
             VStack(alignment: .leading, spacing: 20) {
-                point("arrow.triangle.2.circlepath", "Changes go both ways", "Archive, Undo, stars and read status sync with Gmail. Opening a conversation marks it read.")
+                point("arrow.triangle.2.circlepath", "Mail, Calendar & Contacts in one tap", "Your inbox, primary calendar, and contacts connect simultaneously—no second setup screen.")
                 point("paperplane", "You control Send", "Drafts stay on this device. Only tapping Send submits mail to Gmail, after five seconds to undo.")
                 point("lock", "You choose what AI sees", "Sorting starts on this device. External models are optional and off by default.")
             }
@@ -73,7 +66,12 @@ struct InboxSetup: View {
                     ProgressView("Waiting for Google…").padding(.vertical, 10)
                 } else if store.services.auth.available {
                     GoogleSignInButton(scheme: palette.isDark ? .dark : .light, style: .wide) {
-                        Task { await store.connectGoogle() }
+                        Task {
+                            await store.connectGoogle(autoFinishSetup: true)
+                            if store.connected && store.connection?.requiresSetup == false {
+                                finish()
+                            }
+                        }
                     }
                     .accessibilityIdentifier("googleSignIn")
                 } else {
@@ -105,7 +103,6 @@ struct InboxSetup: View {
         }
         .font(.subheadline)
         ModelLinks(explain: true)
-        CalendarSyncButton()
         Spacer(minLength: 0)
         VStack(spacing: 12) {
             if let problem = session.problem { notice(problem.localizedDescription) }
@@ -114,7 +111,7 @@ struct InboxSetup: View {
             }
             .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
             .accessibilityIdentifier("syncMyInbox")
-            Text("Mail and connected calendars sync when you open Hearth or pull to refresh.")
+            Text("Mail, calendar, and contacts sync automatically when you open Hearth or pull to refresh.")
                 .font(.footnote).foregroundStyle(palette.muted).multilineTextAlignment(.center)
         }
     }

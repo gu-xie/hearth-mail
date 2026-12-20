@@ -62,7 +62,7 @@ struct GoogleCalendarClient: Sendable {
         let deleted: Bool?
     }
 
-    func sources(token: String) async throws -> [GoogleCalendarSource] {
+    func sources(token: String, accountID: String? = nil) async throws -> [GoogleCalendarSource] {
         let records = try await list(Entry.self, path: ["users", "me", "calendarList"], token: token, query: [
             URLQueryItem(name: "minAccessRole", value: "reader"),
             URLQueryItem(name: "maxResults", value: "250"),
@@ -80,7 +80,7 @@ struct GoogleCalendarClient: Sendable {
             let tones = CalendarEventTone.allCases
             let name = entry.summaryOverride ?? entry.summary ?? entry.id
             return GoogleCalendarSource(id: entry.id, name: name.isEmpty ? entry.id : name, role: entry.accessRole,
-                                        primary: entry.primary == true, tone: tones[index % tones.count])
+                                        primary: entry.primary == true, tone: tones[index % tones.count], accountID: accountID)
         }
     }
 

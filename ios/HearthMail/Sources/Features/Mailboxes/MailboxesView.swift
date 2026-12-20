@@ -84,16 +84,19 @@ public struct MailboxesView: View {
             VStack(alignment: .leading, spacing: 18) {
                 searchBar(placeholder: "Search mail & drafts")
 
-                if store.connected {
-                    Text("Search covers downloaded conversations and local drafts. Sent and Archive show recent messages sent or archived on this device.")
-                        .font(.footnote).foregroundStyle(palette.muted)
-                } else {
-                    HStack(spacing: 8) {
-                        accountChip(title: "All", accountId: nil)
-                        ForEach(store.accounts) { account in
-                            accountChip(title: account.name, accountId: account.id)
+                if store.accounts.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            accountChip(title: "All", accountId: nil)
+                            ForEach(store.accounts) { account in
+                                accountChip(title: account.name, accountId: account.id)
+                            }
                         }
                     }
+                }
+                if store.connected {
+                    Text("Search covers downloaded conversations and local drafts across all connected Gmail accounts.")
+                        .font(.footnote).foregroundStyle(palette.muted)
                 }
                 if !trimmedQuery.isEmpty || searchUnreadOnly || searchStarredOnly {
                     searchFilterChips
@@ -225,9 +228,33 @@ public struct MailboxesView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if idx < store.accounts.count - 1 {
+                    if idx < store.accounts.count - 1 || (store.connected && store.services.auth.available) {
                         Divider().overlay(palette.line).padding(.leading, 14)
                     }
+                }
+                if store.connected && store.services.auth.available {
+                    Button {
+                        Task { _ = await store.addGoogleAccount() }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(palette.ember)
+                            Text("Add another Gmail account")
+                                .font(HearthTypography.body)
+                                .foregroundStyle(palette.ink)
+                            Spacer()
+                            if store.signingIn {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.signingIn || store.anyCalendarAuthorizing)
+                    .accessibilityIdentifier("mailboxesAddGmailAccount")
                 }
             }
             .hearthCard(cornerRadius: 16)

@@ -39,6 +39,8 @@ public struct ComposeView: View {
     @State private var proposedSelectionRange: NSRange?
     @State private var proposedProvenance: String = "ON DEVICE"
     @State private var lastSavedSnapshot: DraftMessage
+    private enum RecipientField: Hashable { case to, cc, bcc }
+    @FocusState private var focusedRecipientField: RecipientField?
 
     public init(draft: DraftMessage) {
         _draft = State(initialValue: draft)
@@ -491,7 +493,7 @@ public struct ComposeView: View {
                     .foregroundStyle(palette.muted)
                     .frame(width: 52, alignment: .leading)
 
-                if store.connected {
+                if store.accounts.count <= 1 {
                     Text(selectedAccount?.email ?? "Gmail")
                         .font(HearthTypography.body)
                         .foregroundStyle(palette.ink)
@@ -502,6 +504,7 @@ public struct ComposeView: View {
                         ForEach(store.accounts) { account in
                             Button {
                                 draft.accountId = account.id
+                                draft.googleOwnerID = store.resolveGoogleConnection(forAccountID: account.id)?.account.id
                             } label: {
                                 HStack {
                                     Text("\(account.name) · \(account.email)")
@@ -526,6 +529,7 @@ public struct ComposeView: View {
                                 .foregroundStyle(palette.muted)
                         }
                     }
+                    .accessibilityIdentifier("composeFromPicker")
                 }
                 Spacer()
 
@@ -548,8 +552,10 @@ public struct ComposeView: View {
                 label: "To",
                 placeholder: "recipient@example.com",
                 text: $draft.to,
-                isEmail: true
+                isEmail: true,
+                recipientField: .to
             )
+            recipientSuggestionBar(for: .to, text: $draft.to)
 
             if showCcBcc {
                 Divider().overlay(palette.line)
@@ -557,16 +563,20 @@ public struct ComposeView: View {
                     label: "Cc",
                     placeholder: "cc@example.com",
                     text: $draft.cc,
-                    isEmail: true
+                    isEmail: true,
+                    recipientField: .cc
                 )
+                recipientSuggestionBar(for: .cc, text: $draft.cc)
 
                 Divider().overlay(palette.line)
                 fieldRow(
                     label: "Bcc",
                     placeholder: "bcc@example.com",
                     text: $draft.bcc,
-                    isEmail: true
+                    isEmail: true,
+                    recipientField: .bcc
                 )
+                recipientSuggestionBar(for: .bcc, text: $draft.bcc)
             }
 
             Divider().overlay(palette.line)
@@ -575,9 +585,62 @@ public struct ComposeView: View {
                 label: "Subject",
                 placeholder: "Subject",
                 text: $draft.subject,
-                isEmail: false
+                isEmail: false,
+                recipientField: nil
             )
         }
+    }
+
+    @ViewBuilder
+    private func recipientSuggestionBar(for field: RecipientField, text: Binding<String>) -> some View {
+        let suggestions = focusedRecipientField == field ? store.contactSuggestions(matching: text.wrappedValue) : []
+        if !suggestions.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(suggestions) { contact in
+                        Button {
+                            applyContactSuggestion(contact, to: text)
+                        } label: {
+                            HStack(spacing: 6) {
+                                SenderAvatarView(name: contact.name, email: contact.email, size: 22)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(contact.name)
+                                        .font(HearthTypography.chip)
+                                        .foregroundStyle(palette.ink)
+                                        .lineLimit(1)
+                                    if contact.name.caseInsensitiveCompare(contact.email) != .orderedSame {
+                                        Text(contact.email)
+                                            .font(.caption2)
+                                            .foregroundStyle(palette.muted)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(palette.chip, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("contactSuggestion_\(contact.email)")
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private func applyContactSuggestion(_ contact: SyncedContact, to text: Binding<String>) {
+        var parts = text.wrappedValue.split(separator: ",", omittingEmptySubsequences: false).map {
+            String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if parts.isEmpty {
+            parts = [contact.email]
+        } else {
+            parts[parts.count - 1] = contact.email
+        }
+        let joined = parts.filter { !$0.isEmpty }.joined(separator: ", ")
+        text.wrappedValue = joined + ", "
+        validationError = nil
     }
 
     @ViewBuilder
@@ -585,7 +648,8 @@ public struct ComposeView: View {
         label: String,
         placeholder: String,
         text: Binding<String>,
-        isEmail: Bool
+        isEmail: Bool,
+        recipientField: RecipientField?
     ) -> some View {
         HStack(spacing: 10) {
             Text(label)
@@ -604,6 +668,7 @@ public struct ComposeView: View {
             .keyboardType(isEmail ? .emailAddress : .default)
             .textInputAutocapitalization(isEmail ? .never : .sentences)
             .autocorrectionDisabled(isEmail)
+            .focused($focusedRecipientField, equals: recipientField)
             .onChange(of: text.wrappedValue) { _, _ in
                 validationError = nil
             }

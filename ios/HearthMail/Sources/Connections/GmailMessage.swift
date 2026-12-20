@@ -449,7 +449,7 @@ struct GmailThread: Decodable {
         return result
     }
 
-    func mail(now: Date, calendar: Calendar = .autoupdatingCurrent) -> MailThread? {
+    func mail(accountID: String = "google", now: Date, calendar: Calendar = .autoupdatingCurrent) -> MailThread? {
         let ordered = messages.enumerated()
             .filter { !$0.element.has("DRAFT") && !$0.element.has("SPAM") && !$0.element.has("TRASH") }
             .sorted { lhs, rhs in
@@ -478,7 +478,7 @@ struct GmailThread: Decodable {
         var remaining = 48_000
         let recent = ordered.suffix(40).reversed().map { $0.asMessage(now: now, calendar: calendar, remaining: &remaining) }
         var mail = MailThread(
-            id: id, accountId: "google", senderName: sender.name, senderEmail: sender.email,
+            id: id, accountId: accountID, senderName: sender.name, senderEmail: sender.email,
             subject: subject.isEmpty ? "(No subject)" : subject, preview: String(preview.prefix(300)),
             timestampLabel: Self.label(latestActivityDate, now, calendar: calendar),
             ageDays: Self.age(latestActivityDate, now, calendar: calendar),
@@ -488,7 +488,8 @@ struct GmailThread: Decodable {
         )
         mail.gmail = GmailThreadState(historyID: historyId, received: latestActivityDate,
                                       inboxIDs: inbox.map(\.id), unreadIDs: unreadIDs,
-                                      starredIDs: starredIDs, allMessageIDs: allIDs)
+                                      starredIDs: starredIDs, allMessageIDs: allIDs,
+                                      remoteThreadID: id)
         mail.gmail?.reply = GmailReply(subject: subject, replyTo: last.payload?.header("Reply-To") ?? "",
                                        messageID: last.payload?.header("Message-ID") ?? "",
                                        references: last.payload?.header("References") ?? "")

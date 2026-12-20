@@ -45,9 +45,10 @@ public struct InboxView: View {
 
             filterChipStrip
 
-            if let session = store.connection {
-                if let problem = session.problem {
-                    syncWarning(session, error: problem)
+            if store.connected {
+                if let troubled = store.connections.first(where: { $0.problem != nil }),
+                   let problem = troubled.problem {
+                    syncWarning(troubled, error: problem)
                 }
                 Group {
                     if store.filteredInboxThreads.isEmpty { emptyStateView }
@@ -169,10 +170,14 @@ public struct InboxView: View {
 
                 ForEach(store.filteredInboxThreads) { thread in
                     let isSelectedInDuo = layoutMode == .duo && store.selectedThreadId == thread.id
+                    let badge: String? = (store.connected && store.accounts.count > 1 && store.selectedAccountId == nil)
+                        ? store.accounts.first(where: { $0.id == thread.accountId })?.name
+                        : nil
                     MessageRowView(
                         thread: thread,
                         swipeDirection: store.settings.swipeDirection,
                         isSelected: isSelectedInDuo,
+                        accountBadge: badge,
                         onTap: {
                             store.markRead(threadId: thread.id, isRead: true)
                             store.selectedThreadId = thread.id
@@ -357,14 +362,16 @@ public struct InboxView: View {
     }
 
     @ViewBuilder private func paging(_ session: MailConnection) -> some View {
-        if session.busy {
+        let isBusy = store.anyConnectionBusy
+        let hasMore = store.anyConnectionHasMore
+        if isBusy {
             ProgressView().padding(12)
-        } else if session.hasMore && session.limit < GmailClient.maximum {
+        } else if hasMore && store.connections.contains(where: { $0.hasMore && $0.limit < GmailClient.maximum }) {
             Button("Load earlier mail") { store.refreshMailbox(loadMore: true) }
                 .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
                 .padding(.top, 14)
                 .accessibilityIdentifier("loadEarlier")
-        } else if session.hasMore {
+        } else if hasMore {
             Text("Showing the latest \(session.limit) conversations. Earlier mail stays in Gmail.")
                 .multilineTextAlignment(.center).font(.footnote).foregroundStyle(palette.muted).padding()
         } else if session.lastSync != nil {

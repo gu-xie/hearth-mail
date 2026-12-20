@@ -115,7 +115,7 @@ public struct CalendarView: View {
                 .padding(.horizontal, horizontalInset)
                 .padding(.bottom, 8)
 
-            if store.connection?.calendarProblem != nil && store.calendarLink != nil {
+            if store.calendarProblem != nil && store.calendarLink != nil {
                 Button {
                     store.refreshCalendar()
                 } label: {

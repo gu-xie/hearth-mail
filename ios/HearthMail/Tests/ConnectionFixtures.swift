@@ -116,6 +116,10 @@ actor FixtureTransport: HTTPTransport {
             data = override
         } else if url.host == "www.googleapis.com" && path.hasPrefix("/calendar/v3/") {
             data = try calendar.data(for: request)
+        } else if url.host == "people.googleapis.com" && path.contains("/connections") {
+            data = Data(#"{"connections":[{"names":[{"displayName":"Maya Lin"}],"emailAddresses":[{"value":"maya@example.com"}]}]}"#.utf8)
+        } else if url.host == "people.googleapis.com" && path.contains("/otherContacts") {
+            data = Data(#"{"otherContacts":[]}"#.utf8)
         } else if path.hasSuffix("/threads") {
             data = labels.contains("INBOX") || additional
                 ? Data("{\"threads\":[{\"id\":\"abc\",\"historyId\":\"\(version)\"}]}".utf8)
@@ -168,6 +172,8 @@ struct ConnectionFixture {
         await app.connectGoogle()
         app.finishSetup()
         await app.syncWorker?.value
+        await app.calendarWorker?.value
+        await app.contactsWorker?.value
         return app
     }
 

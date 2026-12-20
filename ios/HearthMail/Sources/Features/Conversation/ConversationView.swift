@@ -1,11 +1,14 @@
 import SwiftUI
+import UIKit
 
 /// Full conversation reader with expandable messages, star, reclassify label,
-/// archive/snooze actions, attachment preview sheet, and Reply & Forward buttons.
+/// archive/snooze actions, attachment preview sheet, interactive left-edge swipe back,
+/// horizontal swipe between adjacent conversations, and Reply & Forward buttons.
 /// Adapts seamlessly between Compact full-screen presentation and Duo split-pane embedding.
 public struct ConversationView: View {
     public let threadId: String
     public let isEmbeddedInSplit: Bool
+    private let onInteractiveDismissProgress: ((CGFloat) -> Void)?
 
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
@@ -13,14 +16,32 @@ public struct ConversationView: View {
     @Environment(\.hearthLayoutMetrics) private var metrics
     @Environment(\.hearthIsEmbeddedInSplit) private var envEmbeddedInSplit
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var manuallyExpandedIds: Set<String> = []
     @State private var manuallyCollapsedIds: Set<String> = []
     @State private var previewAttachment: MailAttachment? = nil
     @State private var paneWidth: CGFloat = 0
 
-    public init(threadId: String, isEmbeddedInSplit: Bool = false) {
+    // Interactive gesture states
+    private enum ActiveHorizontalGesture {
+        case none, edgeBack, pager
+    }
+    @State private var activeGesture: ActiveHorizontalGesture = .none
+    @State private var dismissOffset: CGFloat = 0
+    @State private var pagerOffset: CGFloat = 0
+    @State private var didTriggerSwipeHaptic: Bool = false
+
+    private let edgeBackZoneWidth: CGFloat = 36
+    private let pagerThreshold: CGFloat = 72
+
+    public init(
+        threadId: String,
+        isEmbeddedInSplit: Bool = false,
+        onInteractiveDismissProgress: ((CGFloat) -> Void)? = nil
+    ) {
         self.threadId = threadId
         self.isEmbeddedInSplit = isEmbeddedInSplit
+        self.onInteractiveDismissProgress = onInteractiveDismissProgress
     }
 
     private var isEmbedded: Bool {
@@ -72,9 +93,33 @@ public struct ConversationView: View {
                     }
                 )
                 .background(palette.paper.ignoresSafeArea())
+                .overlay(alignment: .leading) {
+                    if activeGesture == .pager, pagerOffset > 14, let prev = store.neighborThreads(for: threadId).previous {
+                        pagerPreviewPill(direction: .previous, thread: prev, active: pagerOffset >= pagerThreshold)
+                            .padding(.leading, 12)
+                            .transition(.opacity)
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if activeGesture == .pager, pagerOffset < -14, let next = store.neighborThreads(for: threadId).next {
+                        pagerPreviewPill(direction: .next, thread: next, active: -pagerOffset >= pagerThreshold)
+                            .padding(.trailing, 12)
+                            .transition(.opacity)
+                    }
+                }
+                .offset(x: dismissOffset + pagerOffset)
+                .shadow(color: dismissOffset > 0 ? Color.black.opacity(0.16) : .clear, radius: 14, x: -4, y: 0)
+                .simultaneousGesture(conversationSwipeGesture)
                 .onChange(of: threadId) { _, _ in
                     manuallyExpandedIds.removeAll()
                     manuallyCollapsedIds.removeAll()
+                    dismissOffset = 0
+                    pagerOffset = 0
+                    activeGesture = .none
+                    onInteractiveDismissProgress?(0)
+                }
+                .onDisappear {
+                    onInteractiveDismissProgress?(0)
                 }
                 .onChange(of: thread.messages.count) { _, _ in
                     if let latest = thread.messages.last {
@@ -105,10 +150,11 @@ public struct ConversationView: View {
     // MARK: - Top Bar
 
     private func topBar(_ thread: MailThread) -> some View {
-        HStack {
+        let neighbors = store.neighborThreads(for: thread.id)
+        return HStack(spacing: 4) {
             if !isEmbedded {
                 Button {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.88)) {
                         store.selectedThreadId = nil
                     }
                 } label: {
@@ -131,6 +177,36 @@ public struct ConversationView: View {
             }
 
             Spacer()
+
+            if neighbors.previous != nil || neighbors.next != nil {
+                HStack(spacing: 0) {
+                    Button {
+                        navigateToNeighbor(neighbors.previous, direction: .previous)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 34, height: 36)
+                            .foregroundStyle(neighbors.previous != nil ? palette.ink : palette.muted.opacity(0.35))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(neighbors.previous == nil)
+                    .accessibilityLabel("Previous conversation")
+                    .accessibilityIdentifier("conversationPrevButton")
+
+                    Button {
+                        navigateToNeighbor(neighbors.next, direction: .next)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 34, height: 36)
+                            .foregroundStyle(neighbors.next != nil ? palette.ink : palette.muted.opacity(0.35))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(neighbors.next == nil)
+                    .accessibilityLabel("Next conversation")
+                    .accessibilityIdentifier("conversationNextButton")
+                }
+            }
 
             Button {
                 store.markRead(threadId: thread.id, isRead: thread.isUnread)
@@ -195,6 +271,11 @@ public struct ConversationView: View {
                 if let snoozed = thread.snoozedUntil {
                     HearthTagView("Snoozed · \(snoozed)")
                 }
+
+                if store.accounts.count > 1,
+                   let account = store.accounts.first(where: { $0.id == thread.accountId }) {
+                    HearthTagView(account.name)
+                }
             }
         }
     }
@@ -235,6 +316,7 @@ public struct ConversationView: View {
                         }
                     } label: {
                         HStack(alignment: .center, spacing: 10) {
+                            SenderAvatarView(name: message.senderName, email: message.senderEmail, size: 32)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(message.senderName)
                                     .font(HearthTypography.senderName)
@@ -452,7 +534,7 @@ public struct ConversationView: View {
                         Label("Snooze", systemImage: "clock")
                     }
                     Button {
-                        store.archive(threadIds: [thread.id])
+                        archiveAndAdvance(thread)
                     } label: {
                         Label("Archive", systemImage: "archivebox")
                     }
@@ -486,7 +568,7 @@ public struct ConversationView: View {
     @ViewBuilder
     private func leadingActionTools(_ thread: MailThread) -> some View {
         if thread.isInInbox {
-            tool("Archive", "archivebox") { store.archive(threadIds: [thread.id]) }
+            tool("Archive", "archivebox") { archiveAndAdvance(thread) }
             tool("Snooze", "clock") { store.presentedSheet = .snooze(threadId: thread.id) }
         } else {
             tool("Move to Inbox", "tray.and.arrow.down") {
@@ -497,6 +579,170 @@ public struct ConversationView: View {
         tool("Forward", "arrowshape.turn.up.right") {
             store.presentedSheet = .compose(store.makeForwardDraft(for: thread))
         }
+    }
+
+    // MARK: - Interactive Swipe Navigation & Auto-Advance
+
+    private enum PagerDirection {
+        case previous, next
+    }
+
+    private func archiveAndAdvance(_ thread: MailThread) {
+        let nextNeighbor = store.neighborThreads(for: thread.id).next ?? store.neighborThreads(for: thread.id).previous
+        store.archive(threadIds: [thread.id])
+        if !isEmbedded, let next = nextNeighbor, store.thread(byId: next.id)?.isInInbox == true {
+            store.markRead(threadId: next.id, isRead: true)
+            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                store.selectedThreadId = next.id
+            }
+        }
+    }
+
+    private func navigateToNeighbor(_ target: MailThread?, direction: PagerDirection) {
+        guard let target else { return }
+        store.markRead(threadId: target.id, isRead: true)
+        if reduceMotion {
+            pagerOffset = 0
+            store.selectedThreadId = target.id
+            return
+        }
+        let width = max(paneWidth, metrics.containerSize.width, 320)
+        let exitOffset: CGFloat = direction == .next ? -width * 0.25 : width * 0.25
+        withAnimation(.easeOut(duration: 0.12)) {
+            pagerOffset = exitOffset
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
+            store.selectedThreadId = target.id
+            pagerOffset = -exitOffset
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                pagerOffset = 0
+            }
+        }
+    }
+
+    private func pagerPreviewPill(direction: PagerDirection, thread: MailThread, active: Bool) -> some View {
+        HStack(spacing: 6) {
+            if direction == .previous {
+                Image(systemName: "chevron.left")
+                    .font(.caption.weight(.bold))
+            }
+            VStack(alignment: direction == .previous ? .leading : .trailing, spacing: 1) {
+                Text(direction == .previous ? "Previous" : "Next")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(active ? palette.paper.opacity(0.85) : palette.muted)
+                Text(thread.senderName)
+                    .font(HearthTypography.chip)
+                    .foregroundStyle(active ? palette.paper : palette.ink)
+                    .lineLimit(1)
+            }
+            if direction == .next {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+            }
+        }
+        .foregroundStyle(active ? palette.paper : palette.ink)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(active ? palette.ink : palette.card, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(palette.line, lineWidth: active ? 0 : 1)
+        }
+        .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
+        .scaleEffect(active ? 1.04 : 0.96)
+        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.78), value: active)
+        .allowsHitTesting(false)
+    }
+
+    private var conversationSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .local)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let width = max(paneWidth, metrics.containerSize.width, 320)
+
+                if activeGesture == .none {
+                    guard abs(dx) > abs(dy) * 1.3 else { return }
+                    if !isEmbedded && value.startLocation.x <= edgeBackZoneWidth && dx > 0 {
+                        activeGesture = .edgeBack
+                    } else {
+                        activeGesture = .pager
+                    }
+                    didTriggerSwipeHaptic = false
+                }
+
+                switch activeGesture {
+                case .edgeBack:
+                    let clamped = max(0, dx)
+                    dismissOffset = clamped
+                    let progress = min(1, clamped / width)
+                    onInteractiveDismissProgress?(progress)
+                    let crossed = clamped >= width * 0.30
+                    if crossed && !didTriggerSwipeHaptic {
+                        didTriggerSwipeHaptic = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    } else if !crossed {
+                        didTriggerSwipeHaptic = false
+                    }
+
+                case .pager:
+                    let neighbors = store.neighborThreads(for: threadId)
+                    let hasTarget = dx > 0 ? (neighbors.previous != nil) : (neighbors.next != nil)
+                    let damped = hasTarget ? max(-140, min(140, dx * 0.65)) : (dx * 0.16)
+                    pagerOffset = damped
+                    let crossed = hasTarget && abs(damped) >= pagerThreshold
+                    if crossed && !didTriggerSwipeHaptic {
+                        didTriggerSwipeHaptic = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    } else if !crossed {
+                        didTriggerSwipeHaptic = false
+                    }
+
+                case .none:
+                    break
+                }
+            }
+            .onEnded { value in
+                let gesture = activeGesture
+                activeGesture = .none
+                didTriggerSwipeHaptic = false
+
+                let width = max(paneWidth, metrics.containerSize.width, 320)
+                switch gesture {
+                case .edgeBack:
+                    let shouldDismiss = dismissOffset >= width * 0.30 || value.predictedEndTranslation.width >= width * 0.48
+                    if shouldDismiss {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.90)) {
+                            dismissOffset = width
+                            onInteractiveDismissProgress?(1)
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0 : 0.16)) {
+                            store.selectedThreadId = nil
+                            dismissOffset = 0
+                            onInteractiveDismissProgress?(0)
+                        }
+                    } else {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
+                            dismissOffset = 0
+                            onInteractiveDismissProgress?(0)
+                        }
+                    }
+
+                case .pager:
+                    let neighbors = store.neighborThreads(for: threadId)
+                    if pagerOffset >= pagerThreshold, let prev = neighbors.previous {
+                        navigateToNeighbor(prev, direction: .previous)
+                    } else if pagerOffset <= -pagerThreshold, let next = neighbors.next {
+                        navigateToNeighbor(next, direction: .next)
+                    } else {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
+                            pagerOffset = 0
+                        }
+                    }
+
+                case .none:
+                    break
+                }
+            }
     }
 
     private func replyButton(_ thread: MailThread, compact: Bool) -> some View {

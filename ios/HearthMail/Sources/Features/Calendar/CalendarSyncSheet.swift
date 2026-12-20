@@ -11,7 +11,7 @@ struct CalendarSyncButton: View {
     var body: some View {
         Button { showing = true } label: {
             if compact {
-                if store.calendarLink == nil && store.connection?.calendarProblem == nil && !store.calendarBusy &&
+                if store.calendarLink == nil && store.calendarProblem == nil && !store.calendarBusy &&
                     store.calendarEvents.isEmpty && store.activeCalendar.isDate(store.selectedDate, inSameDayAs: store.today) {
                     HStack(spacing: 5) {
                         icon
@@ -47,7 +47,7 @@ struct CalendarSyncButton: View {
     @ViewBuilder private var icon: some View {
         if store.calendarBusy {
             ProgressView().controlSize(.small)
-        } else if store.connection?.calendarProblem != nil {
+        } else if store.calendarProblem != nil {
             Image(systemName: "exclamationmark.triangle").foregroundStyle(palette.danger)
         } else {
             Image(systemName: store.calendarLink == nil ? "calendar.badge.plus" : "calendar.badge.checkmark")
@@ -59,8 +59,8 @@ struct CalendarSyncButton: View {
         if let failed = store.calendarLink?.failedSourceIDs, !failed.isEmpty {
             return "Some calendars couldn’t refresh"
         }
-        if store.connection?.calendarProblem != nil { return "Sync needs attention" }
-        guard let link = store.calendarLink else { return "Optional · Connect your schedule" }
+        if store.calendarProblem != nil { return "Sync needs attention" }
+        guard let link = store.calendarLink else { return "Connects automatically with Gmail" }
         if link.selectedIDs.isEmpty { return "Choose calendars to sync" }
         return "\(link.selectedIDs.count) selected · Updated \(link.lastSync.formatted(date: .omitted, time: .shortened))"
     }
@@ -78,11 +78,14 @@ struct CalendarSyncSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if let account = store.connection?.account {
-                        Label(account.email, systemImage: "person.crop.circle")
-                            .font(.subheadline).lineLimit(1).truncationMode(.middle)
+                    if !store.connections.isEmpty {
+                        Label(
+                            store.connections.map(\.account.email).joined(separator: ", "),
+                            systemImage: "person.crop.circle"
+                        )
+                        .font(.subheadline).lineLimit(2).truncationMode(.middle)
                     }
-                    if let problem = store.connection?.calendarProblem {
+                    if let problem = store.calendarProblem {
                         let failedNames = store.calendarLink?.sources
                             .filter { store.calendarLink?.failedSourceIDs?.contains($0.id) == true }
                             .map(\.name) ?? []
@@ -109,7 +112,7 @@ struct CalendarSyncSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.disabled(store.connection?.calendarAuthorizing == true)
+                    Button("Done") { dismiss() }.disabled(store.anyCalendarAuthorizing)
                 }
             }
             .confirmationDialog("Turn off Google Calendar?", isPresented: $confirmOff, titleVisibility: .visible) {
@@ -121,7 +124,7 @@ struct CalendarSyncSheet: View {
                 Text("Google events will be removed from this device. Google keeps the originals. Gmail and local events stay here. Manage Google permissions in your Google Account.")
             }
         }
-        .interactiveDismissDisabled(store.connection?.calendarAuthorizing == true)
+        .interactiveDismissDisabled(store.anyCalendarAuthorizing)
         .tint(palette.ink)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -143,7 +146,7 @@ struct CalendarSyncSheet: View {
     private func sources(_ link: CalendarLink) -> some View {
         let selection = selected ?? link.selectedIDs
         let changes = selection != link.selectedIDs
-        let problem = store.connection?.calendarProblem
+        let problem = store.calendarProblem
         let reconnect = problem == .calendarPermission || problem == .calendarForbidden
         return VStack(alignment: .leading, spacing: 16) {
             Text("Calendars to sync").font(HearthTypography.sectionHeading)
@@ -187,7 +190,7 @@ struct CalendarSyncSheet: View {
             Button("Turn off Calendar sync", role: .destructive) { confirmOff = true }
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .foregroundStyle(palette.danger)
-                .disabled(store.connection?.calendarAuthorizing == true || store.connection?.calendarWriting == true)
+                .disabled(store.anyCalendarAuthorizing || store.anyCalendarWriting)
         }
     }
 
@@ -198,7 +201,7 @@ struct CalendarSyncSheet: View {
             Task {
                 await store.calendarWorker?.value
                 syncing = false
-                if store.connection?.calendarProblem == nil { selected = nil }
+                if store.calendarProblem == nil { selected = nil }
             }
         }
         .buttonStyle(HearthPrimaryButtonStyle(palette: palette))

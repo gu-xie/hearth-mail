@@ -105,7 +105,8 @@ final class ModelRoutingTests: XCTestCase {
         try store.configure(.decision, profile: ConnectionFixture.model(.systemOne), key: "")
         store.classifyDownloaded(Set(heldTargets), profileID: old)
         let requests = await f.transport.requests
-        XCTAssertTrue(requests.allSatisfy { $0.url?.host == "gmail.googleapis.com" })
+        let googleHosts: Set<String> = ["gmail.googleapis.com", "www.googleapis.com", "people.googleapis.com"]
+        XCTAssertTrue(requests.allSatisfy { googleHosts.contains($0.url?.host ?? "") })
         store.classifyDownloaded(Set(heldTargets), profileID: store.profile(.decision).revision)
         await store.decisionWorker?.value
         XCTAssertEqual(store.inboxThreads.first?.category, .shipping)
@@ -124,7 +125,8 @@ final class ModelRoutingTests: XCTestCase {
         await restarted.syncWorker?.value
         await restarted.decisionWorker?.value
         let requests = await f.transport.requests
-        XCTAssertTrue(requests.allSatisfy { $0.url?.host == "gmail.googleapis.com" })
+        let googleHosts: Set<String> = ["gmail.googleapis.com", "www.googleapis.com", "people.googleapis.com"]
+        XCTAssertTrue(requests.allSatisfy { googleHosts.contains($0.url?.host ?? "") })
         XCTAssertEqual(restarted.unclassifiedForCurrentModel, ["abc"])
         await f.transport.replyArrived()
         await restarted.refreshAndWait()

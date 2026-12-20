@@ -484,7 +484,7 @@ def generate() -> None:
 \t\t{app_debug_id} /* Debug */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
-\t\t\t\tCURRENT_PROJECT_VERSION = 5;
+\t\t\t\tCURRENT_PROJECT_VERSION = 6;
 \t\t\t\tGENERATE_INFOPLIST_FILE = YES;
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
@@ -513,7 +513,7 @@ def generate() -> None:
 \t\t{app_release_id} /* Release */ = {{
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
-\t\t\t\tCURRENT_PROJECT_VERSION = 5;
+\t\t\t\tCURRENT_PROJECT_VERSION = 6;
 \t\t\t\tGENERATE_INFOPLIST_FILE = YES;
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
@@ -543,7 +543,7 @@ def generate() -> None:
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
 \t\t\t\tBUNDLE_LOADER = "$(TEST_HOST)";
-\t\t\t\tCURRENT_PROJECT_VERSION = 5;
+\t\t\t\tCURRENT_PROJECT_VERSION = 6;
 \t\t\t\tGENERATE_INFOPLIST_FILE = YES;
 \t\t\t\tMARKETING_VERSION = 0.1.0;
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.hearthmail.ios.tests;
@@ -558,7 +558,7 @@ def generate() -> None:
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {{
 \t\t\t\tBUNDLE_LOADER = "$(TEST_HOST)";
-\t\t\t\tCURRENT_PROJECT_VERSION = 5;
+\t\t\t\tCURRENT_PROJECT_VERSION = 6;
 \t\t\t\tGENERATE_INFOPLIST_FILE = YES;
 \t\t\t\tMARKETING_VERSION = 0.1.0;
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.hearthmail.ios.tests;
