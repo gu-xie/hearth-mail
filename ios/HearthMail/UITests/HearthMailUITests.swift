@@ -273,6 +273,53 @@ final class HearthMailUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Lake walk"].waitForExistence(timeout: 5))
     }
 
+    func testCalendarMeetingJoinButtonsAndLocationCleanup() {
+        start("calendar-agenda")
+        // Video events show one-click Join buttons directly on Agenda rows; in-person events stay uncluttered.
+        let meetJoin = app.buttons["agendaJoin_evt-studio-planning"].firstMatch
+        let zoomJoin = app.buttons["agendaJoin_evt-print-review"].firstMatch
+        XCTAssertTrue(meetJoin.waitForExistence(timeout: 8))
+        XCTAssertTrue(zoomJoin.exists)
+        XCTAssertFalse(app.buttons["agendaJoin_evt-coffee-maya"].exists)
+        XCTAssertFalse(app.buttons["agendaJoin_evt-pick-up-samples"].exists)
+
+        // Open the Zoom event (sheet on phone/cover, inline inspector on Duo) and verify hero Join + Copy link.
+        tap("agendaEvent_evt-print-review")
+        let detailJoin = app.buttons["detailJoinMeetingButton"].firstMatch
+        let inspectorJoin = app.buttons["inspectorJoinMeetingButton"].firstMatch
+        let isInspector = inspectorJoin.waitForExistence(timeout: 3)
+        if isInspector {
+            XCTAssertTrue(inspectorJoin.label.contains("Zoom"))
+            tap("inspectorCopyMeetingLinkButton")
+            XCTAssertTrue(app.staticTexts["Zoom link copied"].waitForExistence(timeout: 4))
+            // Verify Duo Day Summary also surfaces one-click Join buttons.
+            tap("inspectorShowDaySummaryButton")
+            XCTAssertTrue(app.buttons["inspectorSummaryJoin_evt-studio-planning"].waitForExistence(timeout: 4))
+        } else {
+            XCTAssertTrue(detailJoin.waitForExistence(timeout: 5))
+            XCTAssertTrue(detailJoin.label.contains("Zoom"))
+            tap("detailCopyMeetingLinkButton")
+            XCTAssertTrue(app.staticTexts["Zoom link copied"].waitForExistence(timeout: 4))
+            tap("Close")
+        }
+
+        // Create a local event with a Microsoft Teams URL in Location and verify live detection + Join Teams CTA.
+        tap("hearthActionButton")
+        tap("hearthQuickPill_new-event")
+        let title = app.textFields["newEventTitleField"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        title.typeText("Teams Sync")
+        let location = app.textFields["newEventLocationField"]
+        XCTAssertTrue(location.waitForExistence(timeout: 4))
+        location.tap()
+        location.typeText("https://teams.microsoft.com/meet/212345678901")
+        XCTAssertTrue(app.staticTexts["Teams link detected · One-tap Join enabled"].waitForExistence(timeout: 4))
+        tap("addEventSubmitButton")
+        let teamsJoin = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Teams")).firstMatch
+        XCTAssertTrue(teamsJoin.waitForExistence(timeout: 5))
+    }
+
     func testFromSweepToInboxZeroAndBack() {
         start("inbox")
         tap("hearthActionButton")

@@ -754,10 +754,38 @@ public struct CalendarEvent: Identifiable, Equatable, Codable, Sendable {
     public var relatedEmailSubject: String?
     public var invitationStatus: EventInvitationStatus
     public var tone: CalendarEventTone
+    public var meetingLink: MeetingLink?
     var google: GoogleEventReference?
 
     public var endDate: Date {
         startDate.addingTimeInterval(TimeInterval(durationMinutes * 60))
+    }
+
+    /// Validated video-conferencing link resolved from structured meeting data,
+    /// legacy cached Google Meet URLs, or a meeting link pasted in `location`.
+    public var resolvedMeetingLink: MeetingLink? {
+        if let meetingLink, let validated = MeetingLink.from(url: meetingLink.url) {
+            return validated
+        }
+        if let legacyURL = google?.meeting, let validated = MeetingLink.from(url: legacyURL) {
+            return validated
+        }
+        if let location, let extracted = MeetingLink.extract(from: location) {
+            return extracted
+        }
+        return nil
+    }
+
+    /// Human-readable location text with redundant raw video-meeting URLs removed
+    /// when a one-click Join action is already surfaced.
+    public var displayLocation: String? {
+        guard let raw = location?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        guard let meeting = resolvedMeetingLink else {
+            return raw
+        }
+        return MeetingLink.cleanedLocation(from: raw, matching: meeting.provider)
     }
 
     public init(
@@ -771,7 +799,8 @@ public struct CalendarEvent: Identifiable, Equatable, Codable, Sendable {
         reminderLabel: String = "15 min before",
         relatedEmailSubject: String? = nil,
         invitationStatus: EventInvitationStatus = .none,
-        tone: CalendarEventTone
+        tone: CalendarEventTone,
+        meetingLink: MeetingLink? = nil
     ) {
         self.id = id
         self.title = title
@@ -784,6 +813,7 @@ public struct CalendarEvent: Identifiable, Equatable, Codable, Sendable {
         self.relatedEmailSubject = relatedEmailSubject
         self.invitationStatus = invitationStatus
         self.tone = tone
+        self.meetingLink = meetingLink
     }
 }
 

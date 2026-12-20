@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 extension CalendarEvent {
     var lastDisplayedDay: Date { isAllDay ? endDate.addingTimeInterval(-1) : endDate }
@@ -35,6 +36,94 @@ extension HearthAppStore {
     }
 }
 
+/// Prominent one-click Join CTA + Copy Link button for EventDetailSheet and Duo EventInspectorPane.
+struct MeetingJoinBar: View {
+    let meeting: MeetingLink
+    let accessibilityID: String
+    let copyAccessibilityID: String
+
+    @EnvironmentObject private var store: HearthAppStore
+    @Environment(\.hearthPalette) private var palette
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button {
+                HearthHaptics.commit()
+                openURL(meeting.url)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: meeting.provider.systemImage)
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(meeting.provider.joinButtonTitle)
+                        .lineLimit(1)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .opacity(0.72)
+                }
+            }
+            .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
+            .accessibilityLabel(meeting.provider.accessibilityJoinLabel)
+            .accessibilityIdentifier(accessibilityID)
+
+            Button {
+                HearthHaptics.selection()
+                UIPasteboard.general.url = meeting.url
+                store.showToast(
+                    "\(meeting.provider.displayName) link copied",
+                    actionLabel: nil,
+                    duration: 2.5,
+                    confirmationIcon: "doc.on.doc"
+                )
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(palette.ink)
+                    .frame(width: 44, height: 44)
+                    .hearthGlass(.thinMaterial, in: Circle(), elevation: .resting)
+            }
+            .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.92))
+            .accessibilityLabel("Copy \(meeting.provider.displayName) link")
+            .accessibilityIdentifier(copyAccessibilityID)
+        }
+    }
+}
+
+/// Compact Warm Glass one-click Join pill for Agenda rows and Duo Day Summary cards.
+struct MeetingJoinPill: View {
+    let meeting: MeetingLink
+    var compact: Bool = false
+    let accessibilityID: String
+
+    @Environment(\.hearthPalette) private var palette
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            HearthHaptics.tap()
+            openURL(meeting.url)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: meeting.provider.systemImage)
+                    .font(.system(size: compact ? 10 : 10.5, weight: .semibold))
+                Text(compact ? meeting.provider.compactJoinTitle : meeting.provider.joinButtonTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(palette.ink)
+            .padding(.horizontal, compact ? 9 : 10)
+            .padding(.vertical, compact ? 6 : 7)
+            .hearthGlass(.thinMaterial, in: Capsule(), elevation: .resting)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.94))
+        .accessibilityLabel(meeting.provider.accessibilityJoinLabel)
+        .accessibilityIdentifier(accessibilityID)
+    }
+}
+
 /// The full-screen sheet and Duo inspector share all mutation safeguards.
 struct EventActions: View {
     let event: CalendarEvent
@@ -51,10 +140,6 @@ struct EventActions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let url = event.google?.meeting {
-                Link(destination: url) { Label("Join Google Meet", systemImage: "video") }
-                    .font(HearthTypography.controlBold)
-            }
             if let problem { Text(problem).font(.footnote).foregroundStyle(palette.danger) }
             if event.invitationStatus != .none && (event.google == nil || event.google?.responseEmail != nil) {
                 responses

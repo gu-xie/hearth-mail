@@ -432,7 +432,8 @@ public enum SampleData {
                 location: "Studio desk",
                 organizer: "Alex",
                 calendarName: "Studio",
-                tone: .sky
+                tone: .sky,
+                meetingLink: MeetingLink.from(string: "https://meet.google.com/abc-defg-hij")
             ),
             CalendarEvent(
                 id: "evt-print-review",
@@ -444,7 +445,8 @@ public enum SampleData {
                 calendarName: "Studio",
                 relatedEmailSubject: "The print journal",
                 invitationStatus: .pending,
-                tone: .sage
+                tone: .sage,
+                meetingLink: MeetingLink.from(string: "https://us02web.zoom.us/j/80000000000")
             ),
             CalendarEvent(
                 id: "evt-coffee-maya",
@@ -477,7 +479,8 @@ public enum SampleData {
                 organizer: "Studio North",
                 calendarName: "Studio",
                 invitationStatus: .accepted,
-                tone: .sage
+                tone: .sage,
+                meetingLink: MeetingLink.from(string: "https://teams.microsoft.com/l/meetup-join/19%3ameeting_hearthdemo%40thread.v2/0")
             ),
             CalendarEvent(
                 id: "evt-print-pickup",

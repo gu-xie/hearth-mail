@@ -46,12 +46,20 @@ public struct EventDetailSheet: View {
                                 .foregroundStyle(palette.ink)
 
                             Text(event.timeDescription(in: store.activeCalendar))
-                            .font(HearthTypography.body)
-                            .foregroundStyle(palette.muted)
+                                .font(HearthTypography.body)
+                                .foregroundStyle(palette.muted)
+                        }
+
+                        if let meeting = event.resolvedMeetingLink {
+                            MeetingJoinBar(
+                                meeting: meeting,
+                                accessibilityID: "detailJoinMeetingButton",
+                                copyAccessibilityID: "detailCopyMeetingLinkButton"
+                            )
                         }
 
                         VStack(spacing: 0) {
-                            if let location = event.location, !location.isEmpty {
+                            if let location = event.displayLocation, !location.isEmpty {
                                 detailRow(title: "Location", value: location)
                             }
                             if let organizer = event.organizer, !organizer.isEmpty {

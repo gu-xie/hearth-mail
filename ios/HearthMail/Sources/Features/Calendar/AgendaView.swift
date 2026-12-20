@@ -129,90 +129,105 @@ private struct AgendaEventRow: View {
 
     var body: some View {
         let colors = palette.eventColors(for: event.tone)
+        let meeting = event.resolvedMeetingLink
 
-        Button(action: onTap) {
-            VStack(spacing: 0) {
-                if !isSelected {
-                    Rectangle()
-                        .fill(palette.hairline)
-                        .frame(height: 1 / displayScale)
-                }
+        VStack(spacing: 0) {
+            if !isSelected {
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 1 / displayScale)
+            }
 
-                HStack(alignment: .center, spacing: compactLayout ? 9 : 12) {
-                    Text(event.isAllDay ? "All day" : CalendarDateFormatters.formatTimeShort(event.startDate, calendar: store.activeCalendar))
-                        .font(.system(size: compactLayout ? 12 : 13, weight: .regular))
-                        .foregroundStyle(palette.muted)
-                        .frame(width: compactLayout ? 58 : 66, alignment: .leading)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+            HStack(alignment: .center, spacing: compactLayout ? 8 : 8) {
+                Button(action: onTap) {
+                    HStack(alignment: .center, spacing: compactLayout ? 8 : 10) {
+                        Text(event.isAllDay ? "All day" : CalendarDateFormatters.formatTimeShort(event.startDate, calendar: store.activeCalendar))
+                            .font(.system(size: compactLayout ? 12 : 13, weight: .regular))
+                            .foregroundStyle(palette.muted)
+                            .frame(width: compactLayout ? 55 : 60, alignment: .leading)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
 
-                    Capsule()
-                        .fill(colors.edge)
-                        .frame(width: 3.5)
-                        .frame(minHeight: 38)
+                        Capsule()
+                            .fill(colors.edge)
+                            .frame(width: 3.5)
+                            .frame(minHeight: 38)
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(event.title)
-                                .font(.system(size: compactLayout ? 15 : 16, weight: .medium))
-                                .foregroundStyle(palette.ink)
-                                .multilineTextAlignment(.leading)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(event.title)
+                                    .font(.system(size: compactLayout ? 15 : 16, weight: .medium))
+                                    .foregroundStyle(palette.ink)
+                                    .multilineTextAlignment(.leading)
+                                    .layoutPriority(1)
 
-                            if event.invitationStatus != .none {
-                                Text(event.invitationStatus.displayName)
-                                    .font(HearthTypography.tag)
-                                    .foregroundStyle(
-                                        event.invitationStatus == .pending ? palette.replyText : palette.muted
-                                    )
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        event.invitationStatus == .pending ? palette.replyBackground : palette.chip,
-                                        in: Capsule()
-                                    )
+                                if event.invitationStatus != .none {
+                                    Text(event.invitationStatus.displayName)
+                                        .font(HearthTypography.tag)
+                                        .foregroundStyle(
+                                            event.invitationStatus == .pending ? palette.replyText : palette.muted
+                                        )
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            event.invitationStatus == .pending ? palette.replyBackground : palette.chip,
+                                            in: Capsule()
+                                        )
+                                        .fixedSize()
+                                }
                             }
+
+                            Text(subtitleText)
+                                .font(HearthTypography.timestamp)
+                                .foregroundStyle(palette.muted)
+                                .lineLimit(1)
                         }
 
-                        Text(subtitleText)
-                            .font(HearthTypography.timestamp)
-                            .foregroundStyle(palette.muted)
-                            .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
+                    .padding(.vertical, compactLayout ? 13 : 16)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
+                .accessibilityIdentifier("agendaEvent_\(event.id)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
 
-                    Spacer(minLength: 0)
+                if let meeting {
+                    MeetingJoinPill(
+                        meeting: meeting,
+                        compact: compactLayout,
+                        accessibilityID: "agendaJoin_\(event.id)"
+                    )
+                    .fixedSize()
                 }
-                .padding(.horizontal, isSelected ? 10 : 0)
-                .padding(.vertical, compactLayout ? 13 : 16)
-                .background {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(palette.selected)
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(
-                                        palette.isHighContrast ? palette.ink : palette.specularTop,
-                                        lineWidth: palette.isHighContrast ? 1.25 : 0.75
-                                    )
-                            }
-                            .hearthElevation(.resting)
-                    }
+            }
+            .padding(.horizontal, isSelected ? 10 : 0)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.selected)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(
+                                    palette.isHighContrast ? palette.ink : palette.specularTop,
+                                    lineWidth: palette.isHighContrast ? 1.25 : 0.75
+                                )
+                        }
+                        .hearthElevation(.resting)
                 }
-                .contentShape(Rectangle())
             }
         }
-        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.985))
-        .accessibilityIdentifier("agendaEvent_\(event.id)")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var subtitleText: String {
         let duration = event.isAllDay ? nil : "\(event.durationMinutes) min"
+        let cleanedLocation = event.displayLocation
         if event.google != nil {
-            let parts = [duration, event.calendarName, event.location]
+            let parts = [duration, event.calendarName, cleanedLocation]
                 .compactMap { $0 }.filter { !$0.isEmpty }
             return parts.isEmpty ? "All day" : parts.joined(separator: " · ")
         }
-        let parts = [duration, event.isAllDay ? event.calendarName : nil, event.location]
+        let parts = [duration, event.isAllDay ? event.calendarName : nil, cleanedLocation]
             .compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? "All day" : parts.joined(separator: " · ")
     }

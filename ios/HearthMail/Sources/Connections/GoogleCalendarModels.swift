@@ -203,10 +203,18 @@ struct GoogleEvent: Decodable, Sendable {
             case isSelf = "self"
         }
     }
+    struct ConferenceData: Decodable, Sendable {
+        struct EntryPoint: Decodable, Sendable {
+            let entryPointType: String?
+            let uri: String?
+        }
+        let entryPoints: [EntryPoint]?
+    }
     let id: String
     let etag: String?
     let status: String?
     let summary: String?
+    let description: String?
     let location: String?
     let start: GoogleEventDate?
     let end: GoogleEventDate?
@@ -218,6 +226,7 @@ struct GoogleEvent: Decodable, Sendable {
     let eventType: String?
     let recurringEventId: String?
     let hangoutLink: String?
+    let conferenceData: ConferenceData?
 
     func event(in source: GoogleCalendarSource, calendar: Calendar = .autoupdatingCurrent) throws -> CalendarEvent? {
         if status == "cancelled" { return nil }
@@ -237,18 +246,21 @@ struct GoogleEvent: Decodable, Sendable {
         case "needsAction": .pending
         default: .none
         }
-        let meet = hangoutLink.flatMap { URL(string: $0) }.flatMap { url -> URL? in
-            guard url.scheme == "https", url.host == "meet.google.com", url.user == nil, url.password == nil,
-                  url.port == nil else { return nil }
-            return url
-        }
+        let conferenceEntries = conferenceData?.entryPoints?.map { (type: $0.entryPointType, uri: $0.uri) } ?? []
+        let resolvedMeeting = MeetingLink.resolve(
+            conferenceEntryPoints: conferenceEntries,
+            hangoutLink: hangoutLink,
+            location: location,
+            description: description
+        )
         let label = summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let ownerPrefix = source.accountID.map { "\($0)-" } ?? ""
         var event = CalendarEvent(
             id: "google-\(ownerPrefix)\(source.id.utf8.count)-\(source.id)-\(id)", title: label.isEmpty ? "(No title)" : label,
             startDate: begins, durationMinutes: max(1, Int(ceil(finishes.timeIntervalSince(begins) / 60))),
             location: location, organizer: owner ? "You" : (organizer?.displayName ?? organizer?.email),
-            calendarName: source.name, reminderLabel: "Managed in Google Calendar", invitationStatus: response, tone: source.tone
+            calendarName: source.name, reminderLabel: "Managed in Google Calendar", invitationStatus: response,
+            tone: source.tone, meetingLink: resolvedMeeting
         )
         event.google = GoogleEventReference(
             sourceID: source.id,
@@ -258,7 +270,7 @@ struct GoogleEvent: Decodable, Sendable {
             free: transparency == "transparent",
             editable: mutable && owner && !hasGuests,
             responseEmail: mutable && response != .none && source.primary ? attendee?.email : nil,
-            meeting: meet,
+            meeting: resolvedMeeting?.url,
             recurring: recurringEventId != nil,
             accountID: source.accountID,
             rawSummary: summary,

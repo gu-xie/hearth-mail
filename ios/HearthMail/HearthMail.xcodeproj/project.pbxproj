@@ -45,6 +45,7 @@
 		57C1FC2FFD02D5470B78135B /* AISuggester.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A9448D456A4E0724C4938D /* AISuggester.swift */; };
 		1DEAE6CC8B5D1161FF1C1B26 /* ClassifierEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9516F2973F2E704736F4FC3D /* ClassifierEngine.swift */; };
 		757FFF519B2A7BF59415699F /* HearthAppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D951C266CA79FB759BA2BE4 /* HearthAppStore.swift */; };
+		A4B9EE05362548A82C34FAE1 /* MeetingLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0433FC313802CB5CC6407677 /* MeetingLink.swift */; };
 		745F05C90CD8277679D528F0 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84B00D49C4C5922836954E77 /* Models.swift */; };
 		1FA6BAE4A3301BF3F847AEAF /* Protocols.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4A7743232222A9708838B28 /* Protocols.swift */; };
 		17DD4B077B2A326E42E3CD27 /* SampleData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93B73C1DCB075067F4048521 /* SampleData.swift */; };
@@ -87,6 +88,7 @@
 		1B231FD3CFCD0D847AF8D2A7 /* GoogleCalendarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86834F21534FA01DFDCFFF80 /* GoogleCalendarTests.swift */; };
 		865F980785BA3C57CCB4830B /* HearthCoreUnitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADFCDDD973A5D90565C5705F /* HearthCoreUnitTests.swift */; };
 		CC530A9646193D9BB07B7991 /* MailLoopbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B54985A35795AF200C4643E5 /* MailLoopbackTests.swift */; };
+		DD55F1F73AED02592CC343E7 /* MeetingLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDC01D5926986DB4B8AC1C0C /* MeetingLinkTests.swift */; };
 		085B562A924866E5EC5EFCC7 /* ModelRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA5D6E89CEEDC198C137384F /* ModelRoutingTests.swift */; };
 		C85780678C6513B6BE56618C /* MultiGmailAndNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE2BF63FB80641FA85E3CD32 /* MultiGmailAndNavigationTests.swift */; };
 		59211B1338BA75ECE47F816B /* PreviewSafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F6E80208567B30524A3ABD3 /* PreviewSafetyTests.swift */; };
@@ -136,6 +138,7 @@
 		F0A9448D456A4E0724C4938D /* AISuggester.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/AISuggester.swift; sourceTree = SOURCE_ROOT; };
 		9516F2973F2E704736F4FC3D /* ClassifierEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/ClassifierEngine.swift; sourceTree = SOURCE_ROOT; };
 		5D951C266CA79FB759BA2BE4 /* HearthAppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/HearthAppStore.swift; sourceTree = SOURCE_ROOT; };
+		0433FC313802CB5CC6407677 /* MeetingLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/MeetingLink.swift; sourceTree = SOURCE_ROOT; };
 		84B00D49C4C5922836954E77 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/Models.swift; sourceTree = SOURCE_ROOT; };
 		B4A7743232222A9708838B28 /* Protocols.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/Protocols.swift; sourceTree = SOURCE_ROOT; };
 		93B73C1DCB075067F4048521 /* SampleData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Core/SampleData.swift; sourceTree = SOURCE_ROOT; };
@@ -178,6 +181,7 @@
 		86834F21534FA01DFDCFFF80 /* GoogleCalendarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/GoogleCalendarTests.swift; sourceTree = SOURCE_ROOT; };
 		ADFCDDD973A5D90565C5705F /* HearthCoreUnitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/HearthCoreUnitTests.swift; sourceTree = SOURCE_ROOT; };
 		B54985A35795AF200C4643E5 /* MailLoopbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MailLoopbackTests.swift; sourceTree = SOURCE_ROOT; };
+		EDC01D5926986DB4B8AC1C0C /* MeetingLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MeetingLinkTests.swift; sourceTree = SOURCE_ROOT; };
 		FA5D6E89CEEDC198C137384F /* ModelRoutingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ModelRoutingTests.swift; sourceTree = SOURCE_ROOT; };
 		CE2BF63FB80641FA85E3CD32 /* MultiGmailAndNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MultiGmailAndNavigationTests.swift; sourceTree = SOURCE_ROOT; };
 		1F6E80208567B30524A3ABD3 /* PreviewSafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/PreviewSafetyTests.swift; sourceTree = SOURCE_ROOT; };
@@ -279,6 +283,7 @@
 				F0A9448D456A4E0724C4938D /* AISuggester.swift */,
 				9516F2973F2E704736F4FC3D /* ClassifierEngine.swift */,
 				5D951C266CA79FB759BA2BE4 /* HearthAppStore.swift */,
+				0433FC313802CB5CC6407677 /* MeetingLink.swift */,
 				84B00D49C4C5922836954E77 /* Models.swift */,
 				B4A7743232222A9708838B28 /* Protocols.swift */,
 				93B73C1DCB075067F4048521 /* SampleData.swift */,
@@ -411,6 +416,7 @@
 				86834F21534FA01DFDCFFF80 /* GoogleCalendarTests.swift */,
 				ADFCDDD973A5D90565C5705F /* HearthCoreUnitTests.swift */,
 				B54985A35795AF200C4643E5 /* MailLoopbackTests.swift */,
+				EDC01D5926986DB4B8AC1C0C /* MeetingLinkTests.swift */,
 				FA5D6E89CEEDC198C137384F /* ModelRoutingTests.swift */,
 				CE2BF63FB80641FA85E3CD32 /* MultiGmailAndNavigationTests.swift */,
 				1F6E80208567B30524A3ABD3 /* PreviewSafetyTests.swift */,
@@ -570,6 +576,7 @@
 				57C1FC2FFD02D5470B78135B /* AISuggester.swift in Sources */,
 				1DEAE6CC8B5D1161FF1C1B26 /* ClassifierEngine.swift in Sources */,
 				757FFF519B2A7BF59415699F /* HearthAppStore.swift in Sources */,
+				A4B9EE05362548A82C34FAE1 /* MeetingLink.swift in Sources */,
 				745F05C90CD8277679D528F0 /* Models.swift in Sources */,
 				1FA6BAE4A3301BF3F847AEAF /* Protocols.swift in Sources */,
 				17DD4B077B2A326E42E3CD27 /* SampleData.swift in Sources */,
@@ -619,6 +626,7 @@
 				1B231FD3CFCD0D847AF8D2A7 /* GoogleCalendarTests.swift in Sources */,
 				865F980785BA3C57CCB4830B /* HearthCoreUnitTests.swift in Sources */,
 				CC530A9646193D9BB07B7991 /* MailLoopbackTests.swift in Sources */,
+				DD55F1F73AED02592CC343E7 /* MeetingLinkTests.swift in Sources */,
 				085B562A924866E5EC5EFCC7 /* ModelRoutingTests.swift in Sources */,
 				C85780678C6513B6BE56618C /* MultiGmailAndNavigationTests.swift in Sources */,
 				59211B1338BA75ECE47F816B /* PreviewSafetyTests.swift in Sources */,
@@ -687,7 +695,7 @@
 		55179AA4F211D1AE3BF13DEE /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
@@ -716,7 +724,7 @@
 		0CE4AE239F952701BF1BEF58 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
@@ -746,7 +754,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.hearthmail.ios.tests;
@@ -761,7 +769,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.hearthmail.ios.tests;
