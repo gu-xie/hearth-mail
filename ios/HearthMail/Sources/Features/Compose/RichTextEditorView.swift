@@ -462,14 +462,15 @@ public final class RichTextEditorController: ObservableObject {
         let inkColor = UIColor(palette.ink)
         let mutedColor = UIColor(palette.muted)
 
-        let sourceHTML = (html?.isEmpty == false) ? html! : plainText
-        let attributed = RichTextCodec.fromHTML(
-            sourceHTML,
-            baseFont: baseFont,
-            textColor: inkColor,
-            quoteColor: mutedColor,
-            linkColor: inkColor
-        )
+        let attributed: NSAttributedString
+        if let html, !html.isEmpty {
+            attributed = RichTextCodec.fromHTML(
+                html, baseFont: baseFont, textColor: inkColor, quoteColor: mutedColor, linkColor: inkColor
+            )
+        } else {
+            // A forwarded address in angle brackets is plain text, not editor markup.
+            attributed = NSAttributedString(string: plainText, attributes: defaultTypingAttributes())
+        }
 
         isProgrammaticUpdate = true
         tv.attributedText = attributed
@@ -477,8 +478,7 @@ public final class RichTextEditorController: ObservableObject {
         tv.selectedRange = NSRange(location: attributed.length, length: 0)
         isProgrammaticUpdate = false
 
-        refreshFormatState()
-        recalculateHeight()
+        publishAfterLayout(tv)
     }
 
     public func updateTheme(palette: HearthPalette, largeText: Bool) {
@@ -514,8 +514,17 @@ public final class RichTextEditorController: ObservableObject {
         let clampedLen = min(savedSelection.length, max(0, tv.attributedText.length - clampedLoc))
         tv.selectedRange = NSRange(location: clampedLoc, length: clampedLen)
         isProgrammaticUpdate = false
-        refreshFormatState()
-        recalculateHeight()
+        publishAfterLayout(tv)
+    }
+
+    /// makeUIView and updateUIView run inside a SwiftUI update. Publish
+    /// measured height and selection on the next turn, after UIKit lays out.
+    private func publishAfterLayout(_ view: UITextView) {
+        Task { @MainActor [weak self, weak view] in
+            guard let self, let view, view === self.textView else { return }
+            self.handleSelectionDidChange()
+            self.recalculateHeight()
+        }
     }
 
     public func execute(_ command: RichTextCommand) {
@@ -555,10 +564,8 @@ public final class RichTextEditorController: ObservableObject {
         guard let tv = textView else { return }
         let fullLength = tv.attributedText.length
         let targetRange: NSRange
-        if let r = range,
-           r.location != NSNotFound,
-           r.location >= 0,
-           r.location + r.length <= fullLength {
+        if let r = range {
+            guard Range(r, in: tv.text ?? "") != nil else { return }
             targetRange = r
         } else {
             targetRange = NSRange(location: 0, length: fullLength)
@@ -848,7 +855,7 @@ public final class RichTextEditorController: ObservableObject {
     }
 
     func handleSelectionDidChange() {
-        guard let tv = textView else { return }
+        guard !isProgrammaticUpdate, let tv = textView else { return }
         if selectedRange != tv.selectedRange {
             selectedRange = tv.selectedRange
         }

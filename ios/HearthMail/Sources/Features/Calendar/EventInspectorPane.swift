@@ -35,6 +35,7 @@ struct EventInspectorPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.paper)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("duoCalendarInspectorPane")
     }
 
@@ -86,9 +87,7 @@ struct EventInspectorPane: View {
                     .font(HearthTypography.control)
                     .foregroundStyle(palette.ink)
 
-                Text(
-                    "\(CalendarDateFormatters.timeShort.string(from: event.startDate)) – \(CalendarDateFormatters.timeShort.string(from: event.endDate)) · \(event.durationMinutes) min"
-                )
+                Text(event.timeDescription)
                 .font(HearthTypography.rowPreview)
                 .foregroundStyle(palette.muted)
             }
@@ -106,10 +105,9 @@ struct EventInspectorPane: View {
                 }
             }
 
-            if event.invitationStatus != .none {
-                invitationControls(for: event)
-            }
+            EventActions(event: event, inline: true).id(event.id)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inspectorEventDetail_\(event.id)")
     }
 
@@ -145,6 +143,7 @@ struct EventInspectorPane: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inspectorDaySummary")
     }
 
@@ -175,7 +174,7 @@ struct EventInspectorPane: View {
                         .foregroundStyle(palette.ink)
                         .lineLimit(1)
 
-                    Text("\(CalendarDateFormatters.timeShort.string(from: event.startDate)) · \(event.durationMinutes) min")
+                    Text(event.timeDescription)
                         .font(HearthTypography.timestamp)
                         .foregroundStyle(palette.muted)
                         .lineLimit(1)
@@ -221,41 +220,10 @@ struct EventInspectorPane: View {
         }
     }
 
-    private func invitationControls(for event: CalendarEvent) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("YOUR RESPONSE")
-                .font(HearthTypography.caption)
-                .tracking(1.1)
-                .foregroundStyle(palette.muted)
-
-            HStack(spacing: 8) {
-                responseButton("Accept", status: .accepted, current: event.invitationStatus, eventId: event.id)
-                responseButton("Maybe", status: .maybe, current: event.invitationStatus, eventId: event.id)
-                responseButton("Decline", status: .declined, current: event.invitationStatus, eventId: event.id)
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    private func responseButton(
-        _ title: String,
-        status: EventInvitationStatus,
-        current: EventInvitationStatus,
-        eventId: String
-    ) -> some View {
-        Button(title) {
-            withAnimation(.easeOut(duration: 0.16)) {
-                store.updateInvitation(eventId: eventId, status: status)
-            }
-        }
-        .buttonStyle(HearthChipButtonStyle(isSelected: current == status, palette: palette))
-        .accessibilityIdentifier("inspectorResponse_\(status.rawValue)")
-    }
-
     private var newEventCTA: some View {
         Button {
             store.isActionMenuOpen = false
-            store.presentedSheet = .newEvent(prefillTitle: nil, prefillDate: store.selectedDate)
+            store.presentedSheet = .newEvent(prefillTitle: nil, prefillDate: store.suggestedEventStart)
         } label: {
             Label("New Event", systemImage: "plus")
         }

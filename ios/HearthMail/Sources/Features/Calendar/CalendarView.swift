@@ -86,6 +86,7 @@ public struct CalendarView: View {
                         .frame(width: metrics.calendarInspectorPaneWidth)
                         .frame(maxHeight: .infinity)
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("duoCalendarWorkspace")
             } else {
                 scheduleColumn
@@ -109,6 +110,17 @@ public struct CalendarView: View {
                 .padding(.horizontal, horizontalInset)
                 .padding(.bottom, 8)
 
+            if store.connection?.calendarProblem != nil && store.calendarLink != nil {
+                Button {
+                    store.refreshCalendar()
+                } label: {
+                    let cached = store.calendarLink?.window.contains(store.selectedDate) == true
+                    Label(cached ? "Showing saved events · Retry sync" : "This week hasn’t synced · Retry",
+                          systemImage: "arrow.clockwise").font(.footnote.weight(.medium))
+                        .foregroundStyle(palette.danger).padding(.bottom, 8)
+                }
+                .accessibilityIdentifier("retryCalendarSync")
+            }
             ZStack {
                 switch displayedMode {
                 case .agenda:
@@ -124,6 +136,11 @@ public struct CalendarView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .refreshable {
+                guard store.calendarLink != nil else { return }
+                store.refreshCalendar()
+                await store.calendarWorker?.value
+            }
         }
         .background(palette.paper)
     }
@@ -147,9 +164,18 @@ public struct CalendarView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
 
-            HStack(spacing: effectiveIsSplitPartner ? 2 : 4) {
+            if store.connected { CalendarSyncButton(compact: true) }
+            if !calendar.isDate(store.selectedDate, inSameDayAs: store.today) {
+                Button("Today") {
+                    withAnimation(.easeOut(duration: 0.16)) { store.goToToday() }
+                }
+                .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
+                .accessibilityIdentifier("calendarToday")
+            }
+
+            HStack(spacing: 0) {
                 Button {
                     withAnimation(.easeOut(duration: 0.2)) {
                         store.goToPreviousWeek()
@@ -158,7 +184,7 @@ public struct CalendarView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: effectiveIsSplitPartner ? 14 : 15, weight: .medium))
                         .foregroundStyle(palette.ink)
-                        .frame(width: effectiveIsSplitPartner ? 32 : 36, height: effectiveIsSplitPartner ? 30 : 34)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Previous week")
@@ -171,7 +197,7 @@ public struct CalendarView: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: effectiveIsSplitPartner ? 14 : 15, weight: .medium))
                         .foregroundStyle(palette.ink)
-                        .frame(width: effectiveIsSplitPartner ? 32 : 36, height: effectiveIsSplitPartner ? 30 : 34)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Next week")
@@ -185,7 +211,7 @@ public struct CalendarView: View {
         HStack(spacing: effectiveIsSplitPartner || metrics.isNarrowCover ? 2 : 4) {
             ForEach(weekDates, id: \.self) { day in
                 let isSelected = calendar.isDate(day, inSameDayAs: store.selectedDate)
-                let isToday = calendar.isDate(day, inSameDayAs: SampleData.referenceToday)
+                let isToday = calendar.isDate(day, inSameDayAs: store.today)
                 let hasEvents = !store.events(on: day).isEmpty
 
                 Button {
@@ -338,24 +364,9 @@ enum CalendarDateFormatters {
     }()
 
     static func compactHourLabel(_ hour: Int) -> String {
-        let h12 = hour % 12 == 0 ? 12 : hour % 12
-        return "\(h12)\(hour < 12 ? "AM" : "PM")"
-    }
-
-    static func minutesSinceMidnight(_ date: Date) -> Int {
-        let comps = SampleData.referenceCalendar.dateComponents([.hour, .minute], from: date)
-        return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
-    }
-
-    static func hourBounds(for events: [CalendarEvent]) -> (startHour: Int, endHour: Int) {
-        let minEventHour = events.map { minutesSinceMidnight($0.startDate) / 60 }.min() ?? 8
-        let maxEventEndHour = events.map {
-            let endMin = minutesSinceMidnight($0.startDate) + $0.durationMinutes
-            return (endMin + 59) / 60
-        }.max() ?? 19
-        let start = max(0, min(8, minEventHour))
-        let end = min(24, max(19, maxEventEndHour))
-        return (start, max(start + 1, end))
+        let normalized = hour % 24
+        let h12 = normalized % 12 == 0 ? 12 : normalized % 12
+        return "\(h12)\(normalized < 12 ? "AM" : "PM")"
     }
 }
 

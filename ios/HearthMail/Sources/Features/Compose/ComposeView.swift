@@ -3,7 +3,7 @@ import SwiftUI
 /// Full Compose / Reply / Forward sheet for Hearth Mail iOS.
 /// - Rich-text editing with HTML round-trip persistence across Light & Dark modes.
 /// - Desktop-parity formatting toolbar & selection-aware Ask AI review panel.
-/// - Manual-only Send (`UserInitiatedSend`) with emerald Send button & Undo Send toast.
+/// - Sending is explicit. Connected mail has a foreground delay before submission to Gmail.
 public struct ComposeView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
@@ -27,9 +27,18 @@ public struct ComposeView: View {
     @State private var showAttachSheet: Bool = false
     @State private var showSendLaterSheet: Bool = false
     @State private var customScheduleDate: Date = Date().addingTimeInterval(3600 * 3)
-    @State private var showDiscardConfirmation: Bool = false
+    @State private var showDiscardConfirmation = false
+    @State private var confirmResend = false
+    @State private var showingAssistant = false
+    @State private var request: Task<Void, Never>?
+    @State private var requestID = UUID()
+    @State private var editingModel = false
+    @State private var assistantRange: NSRange?
+    @State private var proposedBody: String?
+    private let initialDraft: DraftMessage
 
     public init(draft: DraftMessage) {
+        initialDraft = draft
         _draft = State(initialValue: draft)
         _showCcBcc = State(initialValue: !draft.cc.isEmpty || !draft.bcc.isEmpty)
     }
@@ -59,6 +68,12 @@ public struct ComposeView: View {
             Divider()
                 .overlay(palette.line)
 
+            if let error = validationError ?? store.sendWarning(for: draft.id) {
+                validationBanner(error)
+                    .padding(.horizontal, contentHorizontalPadding)
+                    .padding(.top, 8)
+            }
+
             GeometryReader { geo in
                 let isWideDuo = geo.size.width >= 620 || (layoutMode == .duo && geo.size.width >= 540)
                 if isWideDuo {
@@ -70,6 +85,41 @@ public struct ComposeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.paper.ignoresSafeArea())
+        .interactiveDismissDisabled(draft != initialDraft)
+        .onDisappear { cancelRequest() }
+        .alert("Send this message again?", isPresented: $confirmResend) {
+            Button("Cancel", role: .cancel) {}
+            Button("Send again", role: .destructive) { handleSend(retryConfirmed: true) }
+        } message: {
+            Text("Gmail may have received the last attempt. If the message is already in Gmail’s Sent folder this will send a second copy.")
+        }
+        .onChange(of: showingAssistant) { _, visible in
+            if !visible {
+                cancelRequest()
+                activeProposal = nil
+                aiNotice = nil
+                assistantRange = nil
+            }
+        }
+        .sheet(isPresented: $showingAssistant) {
+            ScrollView {
+                VStack(spacing: 14) {
+                    assistantPanel(studio: false)
+                    if !store.connected {
+                        Text("This preview uses sample rewrites. Nothing leaves your device.")
+                            .font(.footnote)
+                            .foregroundStyle(palette.muted)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 28)
+                .padding(.bottom, 18)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(palette.paper.ignoresSafeArea())
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showLinkSheet) {
             insertLinkSheet
                 .presentationDetents([.height(270)])
@@ -81,8 +131,9 @@ public struct ComposeView: View {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSendLaterSheet) {
-            sendLaterSheet
-                .presentationDetents([.medium])
+            ScrollView { sendLaterSheet }
+                .background(palette.paper.ignoresSafeArea())
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
         .confirmationDialog(
@@ -106,12 +157,6 @@ public struct ComposeView: View {
         return HStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let error = validationError {
-                        validationBanner(error)
-                            .padding(.horizontal, 18)
-                            .padding(.top, 10)
-                    }
-
                     headerFields
                         .padding(.horizontal, 18)
 
@@ -161,24 +206,17 @@ public struct ComposeView: View {
                             .padding(.horizontal, 18)
                             .padding(.bottom, 12)
                     }
-
-                    bottomActionRow
-                        .padding(.horizontal, 18)
-                        .padding(.top, 16)
-
-                    Button("Discard draft", role: .destructive) {
-                        showDiscardConfirmation = true
-                    }
-                    .font(HearthTypography.control)
-                    .foregroundStyle(palette.danger)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .padding(.top, 4)
-                    .padding(.bottom, 28)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomActionRow
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(palette.paper)
+                    .overlay(alignment: .top) { Divider() }
+            }
             .frame(width: editorColumnWidth)
             .frame(maxHeight: .infinity)
 
@@ -188,29 +226,14 @@ public struct ComposeView: View {
                 .ignoresSafeArea(edges: .bottom)
 
             ScrollView {
-                AskAIPanelView(
-                    hasSelection: editorController.hasSelection,
-                    hasDraftBody: !draft.plainBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    proposal: activeProposal,
-                    noticeMessage: aiNotice,
-                    isDuoStudio: true,
-                    onSelectAction: { action in
-                        handleAIRequest(action)
-                    },
-                    onApplyProposal: { proposal in
-                        applyAIProposal(proposal)
-                    },
-                    onKeepOriginal: {
-                        activeProposal = nil
-                        aiNotice = nil
-                    }
-                )
+                assistantPanel(studio: true)
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.paper)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("duoComposeWorkspace")
     }
 
@@ -219,18 +242,8 @@ public struct ComposeView: View {
     private var compactComposeLayout: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if let error = validationError {
-                    validationBanner(error)
-                        .padding(.horizontal, contentHorizontalPadding)
-                        .padding(.top, 10)
-                }
-
                 headerFields
-                    .padding(.leading, contentHorizontalPadding)
-                    .padding(
-                        .trailing,
-                        metrics.hasTrailingCoverCutout ? metrics.topBandTrailingClearance : contentHorizontalPadding
-                    )
+                    .padding(.horizontal, contentHorizontalPadding)
 
                 Divider()
                     .overlay(palette.line)
@@ -275,81 +288,154 @@ public struct ComposeView: View {
                         .padding(.bottom, 12)
                 }
 
-                AskAIPanelView(
-                    hasSelection: editorController.hasSelection,
-                    hasDraftBody: !draft.plainBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    proposal: activeProposal,
-                    noticeMessage: aiNotice,
-                    isDuoStudio: false,
-                    onSelectAction: { action in
-                        handleAIRequest(action)
-                    },
-                    onApplyProposal: { proposal in
-                        applyAIProposal(proposal)
-                    },
-                    onKeepOriginal: {
-                        activeProposal = nil
-                        aiNotice = nil
-                    }
-                )
-                .padding(.horizontal, contentHorizontalPadding)
-                .padding(.top, 4)
-
-                bottomActionRow
-                    .padding(.horizontal, contentHorizontalPadding)
-                    .padding(.top, 16)
-
-                Button("Discard draft", role: .destructive) {
-                    showDiscardConfirmation = true
-                }
-                .font(HearthTypography.control)
-                .foregroundStyle(palette.danger)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .padding(.top, 4)
-                .padding(.bottom, 28)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(spacing: 6) {
+                if !store.connected {
+                    toolPill(title: "Attach", systemName: "paperclip") { showAttachSheet = true }
+                }
+                toolPill(title: "Ask AI", systemName: "sparkles") {
+                    assistantRange = editorController.hasSelection ? editorController.selectedRange : nil
+                    showingAssistant = true
+                }
+                if !store.connected {
+                    toolPill(title: "Send later", systemName: "clock") {
+                        if validateBeforeSending() { showSendLaterSheet = true }
+                    }
+                }
+            }
+            .padding(.horizontal, contentHorizontalPadding)
+            .padding(.vertical, 10)
+            .background(palette.paper)
+            .overlay(alignment: .top) { Divider() }
+        }
+    }
+
+    private func assistantPanel(studio: Bool) -> some View {
+        let config = store.profile(.drafting)
+        let selection = studio ? editorController.hasSelection : assistantRange != nil
+        return VStack(alignment: .leading, spacing: 14) {
+            if store.connected {
+                if config.provider.network {
+                    Label(config.model, systemImage: "sparkles").font(.headline).lineLimit(2)
+                    Text("A request shares your instruction and \(selection ? "the selected text" : "the draft body") with \(config.host).")
+                        .font(.footnote).foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Label("Drafting is off", systemImage: "text.cursor").font(.headline)
+                    Text("Choose a drafting model to preview edits here. Nothing is sent until you ask for a suggestion.")
+                        .font(.subheadline).foregroundStyle(palette.muted)
+                    Button("Set up drafting") { editingModel = true }
+                        .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
+                }
+            }
+            if let request {
+                HStack {
+                    ProgressView()
+                    Text("Writing…").font(.subheadline)
+                    Spacer()
+                    Button("Cancel") { request.cancel(); cancelRequest() }
+                }
+                .padding(.vertical, 12)
+            } else if !store.connected || config.provider.network {
+                reviewPanel(studio: studio)
+            }
+        }
+        .foregroundStyle(palette.ink)
+        .sheet(isPresented: $editingModel) {
+            NavigationStack {
+                ModelEditor(role: .drafting)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editingModel = false } }
+                    }
+            }
+        }
+    }
+
+    private func reviewPanel(studio: Bool) -> some View {
+        AskAIPanelView(
+            hasSelection: studio ? editorController.hasSelection : assistantRange != nil,
+            hasDraftBody: !draft.plainBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            proposal: activeProposal,
+            noticeMessage: aiNotice,
+            isDuoStudio: studio,
+            isSample: !store.connected,
+            onSelectAction: handleAIRequest,
+            onApplyProposal: applyAIProposal,
+            onKeepOriginal: {
+                activeProposal = nil
+                aiNotice = nil
+                showingAssistant = false
+            }
+        )
     }
 
     // MARK: - Top Bar
 
     private var topBar: some View {
-        HStack(spacing: 12) {
-            Button("Close") {
-                if hasUnsavedContent {
-                    persistDraftState()
+        HStack(spacing: 6) {
+            Button {
+                syncDraftFromEditor()
+                if draft != initialDraft && (hasUnsavedContent || store.drafts.contains(where: { $0.id == draft.id })) {
+                    guard persistDraftState() else { return }
+                    store.showToast(savedMessage, actionLabel: nil)
                 }
                 dismissCompose()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("Close and keep draft")
+            .accessibilityIdentifier("closeCompose")
             .font(HearthTypography.control)
             .foregroundStyle(palette.muted)
 
-            Spacer()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(sheetTitle)
+                    .font(HearthTypography.sectionHeading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Text(store.connected ? "Gmail" : "Demo only")
+                    .font(.caption2)
+                    .foregroundStyle(palette.muted)
+            }
+            .foregroundStyle(palette.ink)
 
-            Text(sheetTitle)
-                .font(HearthTypography.sectionHeading)
-                .foregroundStyle(palette.ink)
+            Spacer(minLength: 0)
 
-            Spacer()
-
-            Button {
-                handleSend()
+            Menu {
+                Button {
+                    saveAndClose()
+                } label: { Label("Save draft", systemImage: "tray.and.arrow.down") }
+                Button(role: .destructive) { showDiscardConfirmation = true } label: {
+                    Label("Discard draft", systemImage: "trash")
+                }
             } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(palette.ink)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Draft options")
+
+            Button { handleSend() } label: {
                 HStack(spacing: 5) {
                     Text("Send")
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 12, weight: .bold))
+                    Image(systemName: "arrow.up").font(.system(size: 12, weight: .bold))
                 }
             }
             .buttonStyle(HearthSendButtonStyle(palette: palette))
+            .disabled(request != nil || store.delivery != nil)
             .accessibilityLabel("Send message")
+            .accessibilityHint(store.connected ? "You have five seconds to undo before Gmail receives your message." : "Sample only")
         }
-        .padding(.leading, 16)
-        .padding(.trailing, metrics.hasTrailingCoverCutout ? metrics.topBandTrailingClearance : 16)
-        .padding(.vertical, 12)
+        .padding(.leading, 8)
+        .padding(.trailing, 16)
+        .padding(.vertical, 6)
         .background(palette.paper)
     }
 
@@ -364,31 +450,42 @@ public struct ComposeView: View {
                     .foregroundStyle(palette.muted)
                     .frame(width: 52, alignment: .leading)
 
-                Menu {
-                    ForEach(store.accounts) { account in
-                        Button {
-                            draft.accountId = account.id
-                        } label: {
-                            HStack {
-                                Text("\(account.name) · \(account.email)")
-                                if account.id == draft.accountId {
-                                    Image(systemName: "checkmark")
+                if store.connected {
+                    Text(selectedAccount?.email ?? "Gmail")
+                        .font(HearthTypography.body)
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    Menu {
+                        ForEach(store.accounts) { account in
+                            Button {
+                                draft.accountId = account.id
+                            } label: {
+                                HStack {
+                                    Text("\(account.name) · \(account.email)")
+                                    if account.id == draft.accountId {
+                                        Image(systemName: "checkmark")
+                                    }
                                 }
                             }
                         }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(selectedAccount.map { "\($0.name) (\($0.email))" } ?? "Personal")
+                    } label: {
+                        HStack(spacing: 4) {
+                            ViewThatFits(in: .horizontal) {
+                                Text(selectedAccount.map { "\($0.name) (\($0.email))" } ?? "Personal").fixedSize()
+                                Text(selectedAccount?.email ?? "Personal").fixedSize()
+                                Text(selectedAccount?.name ?? "Personal")
+                            }
                             .font(HearthTypography.body)
                             .foregroundStyle(palette.ink)
                             .lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.muted)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.muted)
+                        }
                     }
                 }
-
                 Spacer()
 
                 Button(showCcBcc ? "Hide Cc/Bcc" : "Cc / Bcc") {
@@ -398,6 +495,7 @@ public struct ComposeView: View {
                 }
                 .font(HearthTypography.timestamp)
                 .foregroundStyle(palette.muted)
+                .fixedSize()
             }
             .frame(minHeight: 42)
 
@@ -459,6 +557,7 @@ public struct ComposeView: View {
             )
             .font(HearthTypography.body)
             .foregroundStyle(palette.ink)
+            .accessibilityLabel(label)
             .keyboardType(isEmail ? .emailAddress : .default)
             .textInputAutocapitalization(isEmail ? .never : .sentences)
             .autocorrectionDisabled(isEmail)
@@ -505,19 +604,16 @@ public struct ComposeView: View {
 
     private var bottomActionRow: some View {
         HStack(spacing: metrics.isNarrowCover ? 6 : 8) {
-            toolPill(title: "Attach", systemName: "paperclip") {
-                showAttachSheet = true
-            }
-
-            toolPill(title: "Send later", systemName: "clock") {
-                guard validateBeforeSending() else { return }
-                showSendLaterSheet = true
-            }
-
-            toolPill(title: "Save draft", systemName: "tray.and.arrow.down") {
-                persistDraftState()
-                store.showToast("Draft saved", actionLabel: nil, action: .none, duration: 2.2)
-                dismissCompose()
+            if !store.connected {
+                toolPill(title: "Attach", systemName: "paperclip") { showAttachSheet = true }
+                toolPill(title: "Send later", systemName: "clock") {
+                    guard validateBeforeSending() else { return }
+                    showSendLaterSheet = true
+                }
+                toolPill(title: "Save draft", systemName: "tray.and.arrow.down") { saveAndClose() }
+            } else {
+                Label("Drafts stay on this device", systemImage: "lock")
+                    .font(.footnote).foregroundStyle(palette.muted)
             }
         }
     }
@@ -663,7 +759,7 @@ public struct ComposeView: View {
                                 .foregroundStyle(palette.ink)
                             Spacer()
                             Image(systemName: isAttached ? "checkmark.circle.fill" : "plus.circle")
-                                .foregroundStyle(isAttached ? palette.sendEmerald : palette.muted)
+                                .foregroundStyle(isAttached ? palette.successInk : palette.muted)
                         }
                         .padding(.vertical, 12)
                     }
@@ -741,7 +837,7 @@ public struct ComposeView: View {
             }
             .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
 
-            Text("Review scheduled messages in Mailboxes before they leave.")
+            Text("Scheduled mail stays in this demo. No email will be sent.")
                 .font(HearthTypography.timestamp)
                 .foregroundStyle(palette.muted)
 
@@ -754,6 +850,7 @@ public struct ComposeView: View {
     // MARK: - Actions
 
     private var hasUnsavedContent: Bool {
+        !draft.cc.isEmpty || !draft.bcc.isEmpty ||
         !draft.to.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
         !draft.subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
         !draft.plainBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -761,56 +858,67 @@ public struct ComposeView: View {
     }
 
     private func syncDraftFromEditor() {
+        guard editorController.textView != nil else { return }
         let plain = editorController.currentPlainText()
         let html = editorController.currentHTML()
-        if !plain.isEmpty || draft.plainBody.isEmpty {
+        // Opening and immediately dismissing a reply should not create a draft.
+        if draft.plainBody != plain || draft.htmlBody != nil {
             draft.plainBody = plain
             draft.htmlBody = html.isEmpty ? nil : html
         }
     }
 
-    private func persistDraftState() {
+    private var savedMessage: String {
+        store.connected ? "Draft saved on this device" : "Draft saved for this session"
+    }
+
+    private func saveAndClose() {
+        guard persistDraftState() else { return }
+        store.showToast(store.connected ? savedMessage : "Draft saved", actionLabel: nil)
+        dismissCompose()
+    }
+
+    private func persistDraftState() -> Bool {
         syncDraftFromEditor()
-        store.saveDraft(draft)
+        guard store.saveDraft(draft) else {
+            validationError = ConnectionError.storage.localizedDescription
+            return false
+        }
+        return true
     }
 
     private func validateBeforeSending() -> Bool {
         syncDraftFromEditor()
-        guard HearthAppStore.isValidRecipientList(draft.to) else {
-            validationError = "Enter a valid recipient address (e.g. maya@example.com)."
-            return false
-        }
-        if !draft.cc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            !HearthAppStore.isValidRecipientList(draft.cc) {
-            validationError = "Enter a valid Cc email address."
-            return false
-        }
-        if !draft.bcc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            !HearthAppStore.isValidRecipientList(draft.bcc) {
-            validationError = "Enter a valid Bcc email address."
-            return false
-        }
-        if draft.plainBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draft.attachments.isEmpty {
-            validationError = "Add a message or attachment before sending."
-            return false
-        }
-        validationError = nil
-        return true
+        validationError = store.validationError(for: draft)
+        return validationError == nil
     }
 
-    private func handleSend() {
-        guard validateBeforeSending() else { return }
-        guard let request = UserInitiatedSend(draft: draft, userConfirmedSend: true) else { return }
-        if store.send(request) {
-            dismissCompose()
+    private func handleSend(retryConfirmed: Bool = false) {
+        guard validateBeforeSending(), request == nil, store.delivery == nil else { return }
+        guard let intent = UserInitiatedSend(draft: draft, userConfirmedSend: true) else { return }
+        guard store.connected else {
+            if store.send(intent) { dismissCompose() }
+            return
+        }
+        if store.needsSendConfirmation(draft.id) && !retryConfirmed {
+            confirmResend = true
+            return
+        }
+        editorController.textView?.resignFirstResponder()
+        // The store dismisses this sheet after saving and owns the Undo window.
+        if store.beginGmailSend(intent, retryConfirmed: retryConfirmed) == nil {
+            validationError = "Couldn’t prepare this message. Check the connected account and device storage."
         }
     }
 
     private func scheduleCurrentDraft(for label: String) {
         syncDraftFromEditor()
         showSendLaterSheet = false
-        store.scheduleDraft(draft, for: label)
-        dismissCompose()
+        if store.scheduleDraft(draft, for: label) {
+            dismissCompose()
+        } else {
+            validationError = store.validationError(for: draft) ?? "Choose a time for this draft."
+        }
     }
 
     private func applyLink() {
@@ -826,8 +934,31 @@ public struct ComposeView: View {
 
     private func handleAIRequest(_ action: RewriteAction) {
         syncDraftFromEditor()
-        let selectedRange: NSRange? = editorController.hasSelection ? editorController.selectedRange : nil
+        let selectedRange = showingAssistant ? assistantRange : (editorController.hasSelection ? editorController.selectedRange : nil)
         let fullText = draft.plainBody
+
+        if store.connected {
+            cancelRequest()
+            let id = requestID
+            activeProposal = nil
+            aiNotice = nil
+            request = Task {
+                defer { if requestID == id { request = nil } }
+                do {
+                    let proposal = try await store.modelRewrite(action, text: fullText, selection: selectedRange)
+                    try Task.checkCancellation()
+                    guard requestID == id else { return }
+                    guard editorController.currentPlainText() == fullText else {
+                        aiNotice = "The draft changed. Ask again to preview a new suggestion."
+                        return
+                    }
+                    proposedBody = fullText
+                    activeProposal = proposal
+                } catch is CancellationError { return }
+                catch { if requestID == id { aiNotice = ConnectionError.describe(error) } }
+            }
+            return
+        }
 
         if let proposal = store.suggestRewrite(
             action: action,
@@ -836,6 +967,7 @@ public struct ComposeView: View {
             subject: draft.subject
         ) {
             aiNotice = nil
+            proposedBody = fullText
             activeProposal = proposal
         } else {
             activeProposal = nil
@@ -848,13 +980,26 @@ public struct ComposeView: View {
     }
 
     private func applyAIProposal(_ proposal: RewriteProposal) {
+        guard editorController.currentPlainText() == proposedBody else {
+            activeProposal = nil
+            aiNotice = "The draft changed. Preview the suggestion again."
+            return
+        }
         editorController.replaceText(in: proposal.selectionRange, with: proposal.proposedText)
+        showingAssistant = false
         syncDraftFromEditor()
         activeProposal = nil
         aiNotice = nil
     }
 
+    private func cancelRequest() {
+        requestID = UUID()
+        request?.cancel()
+        request = nil
+    }
+
     private func dismissCompose() {
+        cancelRequest()
         if case .compose(let openDraft) = store.presentedSheet, openDraft.id == draft.id {
             store.presentedSheet = nil
         }

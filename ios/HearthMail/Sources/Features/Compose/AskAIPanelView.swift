@@ -3,7 +3,7 @@ import SwiftUI
 /// Desktop-parity AI writing assistance panel adapted for iOS.
 /// - Selection-aware: rewrites ONLY the selected range when text is selected, otherwise the full draft.
 /// - Review-before-apply: always presents a before/after diff card with Apply and Keep original.
-/// - Local-only & zero send capability.
+/// - Uses the selected drafting provider only when requested. No send capability.
 /// - Supports both compact stacked card mode and persistent Duo Writing Studio column mode.
 public struct AskAIPanelView: View {
     public let hasSelection: Bool
@@ -11,6 +11,7 @@ public struct AskAIPanelView: View {
     public let proposal: RewriteProposal?
     public let noticeMessage: String?
     public let isDuoStudio: Bool
+    public let isSample: Bool
     public let onSelectAction: (RewriteAction) -> Void
     public let onApplyProposal: (RewriteProposal) -> Void
     public let onKeepOriginal: () -> Void
@@ -24,6 +25,7 @@ public struct AskAIPanelView: View {
         proposal: RewriteProposal?,
         noticeMessage: String?,
         isDuoStudio: Bool = false,
+        isSample: Bool = true,
         onSelectAction: @escaping (RewriteAction) -> Void,
         onApplyProposal: @escaping (RewriteProposal) -> Void,
         onKeepOriginal: @escaping () -> Void
@@ -33,6 +35,7 @@ public struct AskAIPanelView: View {
         self.proposal = proposal
         self.noticeMessage = noticeMessage
         self.isDuoStudio = isDuoStudio
+        self.isSample = isSample
         self.onSelectAction = onSelectAction
         self.onApplyProposal = onApplyProposal
         self.onKeepOriginal = onKeepOriginal
@@ -40,11 +43,11 @@ public struct AskAIPanelView: View {
 
     private var scopeText: String {
         if hasSelection {
-            return "Selection · On device"
+            return "Selection"
         } else if hasDraftBody {
-            return "Draft · On device"
+            return "Full draft"
         } else {
-            return "New text · On device"
+            return "New text"
         }
     }
 
@@ -111,11 +114,15 @@ public struct AskAIPanelView: View {
                     spacing: 6
                 ) {
                     ForEach(RewriteAction.quickChips, id: \.self) { action in
-                        Button(action.title) {
+                        Button {
                             onSelectAction(action)
+                        } label: {
+                            Text(action.title)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
@@ -137,7 +144,11 @@ public struct AskAIPanelView: View {
             } else {
                 duoEmptyHintCard
             }
+            Text(isSample ? "Sample suggestions stay on this device." : "Changes are applied only with your approval.")
+                .font(.footnote)
+                .foregroundStyle(palette.muted)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composeAskAIStudioPane")
     }
 
@@ -147,7 +158,7 @@ public struct AskAIPanelView: View {
                 Image(systemName: "text.magnifyingglass")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.muted)
-                Text("Live diff preview")
+                Text("Review changes")
                     .font(HearthTypography.controlBold)
                     .foregroundStyle(palette.ink)
             }
@@ -155,7 +166,7 @@ public struct AskAIPanelView: View {
             Text(
                 hasSelection
                     ? "Your selected passage will be rewritten here so you can compare before applying."
-                    : "Choose a rewrite style or type a custom instruction to preview changes side-by-side. Suggestions stay on device and are never sent automatically."
+                    : "Choose a style to preview a rewrite. Apply it only if you like it."
             )
             .font(HearthTypography.timestamp)
             .foregroundStyle(palette.muted)
@@ -172,7 +183,7 @@ public struct AskAIPanelView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.ink)
 
-            Text(isDuoStudio ? "Ask AI Studio" : "Ask AI")
+            Text("Ask AI")
                 .font(HearthTypography.controlBold)
                 .foregroundStyle(palette.ink)
 
@@ -246,7 +257,7 @@ public struct AskAIPanelView: View {
                     .font(HearthTypography.controlBold)
                     .foregroundStyle(palette.ink)
                 Spacer()
-                Text("\(proposal.scopeLabel) · \(proposal.actionTitle)")
+                Text(proposal.actionTitle)
                     .font(HearthTypography.timestamp)
                     .foregroundStyle(palette.muted)
             }
@@ -287,7 +298,8 @@ public struct AskAIPanelView: View {
                 .font(HearthTypography.timestamp)
                 .foregroundStyle(palette.muted)
 
-            HStack(spacing: 10) {
+            let actions = isDuoStudio ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+            actions {
                 Button("Keep original") {
                     onKeepOriginal()
                 }

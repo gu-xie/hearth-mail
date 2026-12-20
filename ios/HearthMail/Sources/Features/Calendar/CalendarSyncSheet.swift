@@ -1,0 +1,198 @@
+import SwiftUI
+
+/// The same consent and selection sheet is reachable during setup, from
+/// Settings, and from the calendar header without occupying a permanent row.
+struct CalendarSyncButton: View {
+    @EnvironmentObject private var store: HearthAppStore
+    @Environment(\.hearthPalette) private var palette
+    @State private var showing = false
+    var compact = false
+
+    var body: some View {
+        Button { showing = true } label: {
+            if compact {
+                if store.calendarLink == nil && store.connection?.calendarProblem == nil && !store.calendarBusy &&
+                    store.calendarEvents.isEmpty && Calendar.current.isDateInToday(store.selectedDate) {
+                    HStack(spacing: 5) {
+                        icon
+                        Text("Connect").font(.subheadline.weight(.medium)).lineLimit(1)
+                    }
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                } else {
+                    icon.frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+            } else {
+                HStack(spacing: 12) {
+                    icon.frame(width: 26)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Google Calendar").font(.body.weight(.medium))
+                        Text(subtitle).font(.subheadline).foregroundStyle(palette.muted)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(palette.muted)
+                }
+                .padding(14)
+                .hearthCard(cornerRadius: 16)
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(palette.ink)
+        .accessibilityLabel("Google Calendar")
+        .accessibilityValue(subtitle)
+        .accessibilityIdentifier("googleCalendarSettings")
+        .sheet(isPresented: $showing) { CalendarSyncSheet() }
+    }
+
+    @ViewBuilder private var icon: some View {
+        if store.calendarBusy {
+            ProgressView().controlSize(.small)
+        } else if store.connection?.calendarProblem != nil {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(palette.danger)
+        } else {
+            Image(systemName: store.calendarLink == nil ? "calendar.badge.plus" : "calendar.badge.checkmark")
+                .font(compact ? .body : .title3)
+        }
+    }
+
+    private var subtitle: String {
+        if store.connection?.calendarProblem != nil { return "Sync needs attention" }
+        guard let link = store.calendarLink else { return "Optional · Connect your schedule" }
+        if link.selectedIDs.isEmpty { return "Choose calendars to sync" }
+        return "\(link.selectedIDs.count) selected · Updated \(link.lastSync.formatted(date: .omitted, time: .shortened))"
+    }
+}
+
+struct CalendarSyncSheet: View {
+    @EnvironmentObject private var store: HearthAppStore
+    @Environment(\.hearthPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Set<String>?
+    @State private var confirmOff = false
+    @State private var syncing = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if let account = store.connection?.account {
+                        Label(account.email, systemImage: "person.crop.circle")
+                            .font(.subheadline).lineLimit(1).truncationMode(.middle)
+                    }
+                    if let problem = store.connection?.calendarProblem {
+                        Label(problem.localizedDescription, systemImage: "exclamationmark.triangle")
+                            .font(.subheadline).foregroundStyle(palette.danger)
+                    }
+                    if let link = store.calendarLink {
+                        sources(link)
+                    } else {
+                        introduction
+                    }
+                }
+                .frame(maxWidth: 490, alignment: .leading)
+                .padding(20)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .background(palette.paper.ignoresSafeArea())
+            .foregroundStyle(palette.ink)
+            .navigationTitle("Google Calendar")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.disabled(store.connection?.calendarAuthorizing == true)
+                }
+            }
+            .confirmationDialog("Turn off Google Calendar?", isPresented: $confirmOff, titleVisibility: .visible) {
+                Button("Turn off and clear cache", role: .destructive) {
+                    selected = nil
+                    store.turnOffCalendar()
+                }
+            } message: {
+                Text("Google events will be removed from this device. Google keeps the originals. Gmail and local events stay here. Manage Google permissions in your Google Account.")
+            }
+        }
+        .interactiveDismissDisabled(store.connection?.calendarAuthorizing == true)
+        .tint(palette.ink)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var introduction: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("See your Google calendars.").font(.system(.title, design: .serif))
+            Text("Allow Hearth to see your calendar list and view and edit events. Start with your primary calendar, then choose any others to include.")
+            Label("See events in Agenda, Timeline and multi-day views.", systemImage: "calendar")
+            Label("Save events and respond to invitations when you choose.", systemImage: "checkmark.circle")
+            Label("Events already on this device stay local. Calendar data isn’t sent to AI models.", systemImage: "lock")
+            syncButton("Connect Google Calendar", requestAccess: true)
+            Text("Optional. You can use Gmail without connecting Calendar.")
+                .font(.footnote).foregroundStyle(palette.muted)
+        }
+    }
+
+    private func sources(_ link: CalendarLink) -> some View {
+        let selection = selected ?? link.selectedIDs
+        let changes = selection != link.selectedIDs
+        let problem = store.connection?.calendarProblem
+        let reconnect = problem == .calendarPermission || problem == .calendarForbidden
+        return VStack(alignment: .leading, spacing: 16) {
+            Text("Calendars to sync").font(HearthTypography.sectionHeading)
+            VStack(alignment: .leading, spacing: 0) {
+                if link.sources.isEmpty {
+                    Text("No readable calendars found.").foregroundStyle(palette.muted).padding()
+                }
+                ForEach(link.sources) { source in
+                    if source.id != link.sources.first?.id { Divider() }
+                    Button {
+                        var ids = selection
+                        if !ids.insert(source.id).inserted { ids.remove(source.id) }
+                        selected = ids
+                    } label: {
+                        HStack(spacing: 12) {
+                            Circle().fill(palette.eventColors(for: source.tone).edge).frame(width: 10, height: 10)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(source.name).font(.body.weight(.medium)).lineLimit(2)
+                                Text((source.primary ? "Primary · " : "") + (source.writable ? "Can edit" : "Read only"))
+                                    .font(.caption).foregroundStyle(palette.muted)
+                            }
+                            Spacer()
+                            Image(systemName: selection.contains(source.id) ? "checkmark.circle.fill" : "circle")
+                                .font(.title3).foregroundStyle(selection.contains(source.id) ? palette.successInk : palette.muted)
+                        }
+                        .padding(.vertical, 14).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.calendarBusy)
+                    .accessibilityAddTraits(selection.contains(source.id) ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 14)
+            .hearthCard(cornerRadius: 16)
+
+            Text("Updated \(link.lastSync.formatted(date: .abbreviated, time: .shortened)). Hearth loads 30 days before and 90 days after the date you’re viewing. Browse other weeks to load more.")
+                .font(.footnote).foregroundStyle(palette.muted)
+            syncButton(changes ? "Apply selection" : (reconnect ? "Check Google access" : "Sync now"),
+                       requestAccess: reconnect, selection: changes ? selection : nil)
+            Button("Turn off Calendar sync", role: .destructive) { confirmOff = true }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(palette.danger)
+                .disabled(store.connection?.calendarAuthorizing == true || store.connection?.calendarWriting == true)
+        }
+    }
+
+    private func syncButton(_ label: String, requestAccess: Bool, selection: Set<String>? = nil) -> some View {
+        Button(store.calendarBusy || syncing ? "Syncing…" : label) {
+            syncing = true
+            store.refreshCalendar(requestAccess: requestAccess, selecting: selection)
+            Task {
+                await store.calendarWorker?.value
+                syncing = false
+                if store.connection?.calendarProblem == nil { selected = nil }
+            }
+        }
+        .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
+        .disabled(store.calendarBusy || store.signingIn || syncing)
+        .accessibilityIdentifier("syncGoogleCalendar")
+    }
+}

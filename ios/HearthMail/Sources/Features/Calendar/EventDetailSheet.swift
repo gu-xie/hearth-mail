@@ -45,9 +45,7 @@ public struct EventDetailSheet: View {
                                 .font(HearthTypography.letterBody(large: false))
                                 .foregroundStyle(palette.ink)
 
-                            Text(
-                                "\(CalendarDateFormatters.timeShort.string(from: event.startDate)) – \(CalendarDateFormatters.timeShort.string(from: event.endDate)) · \(event.durationMinutes) min"
-                            )
+                            Text(event.timeDescription)
                             .font(HearthTypography.body)
                             .foregroundStyle(palette.muted)
                         }
@@ -65,9 +63,7 @@ public struct EventDetailSheet: View {
                             }
                         }
 
-                        if event.invitationStatus != .none {
-                            invitationControls(for: event)
-                        }
+                        EventActions(event: event) { dismiss() }
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 16)
@@ -114,34 +110,4 @@ public struct EventDetailSheet: View {
         }
     }
 
-    private func invitationControls(for event: CalendarEvent) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("YOUR RESPONSE")
-                .font(HearthTypography.caption)
-                .tracking(1.1)
-                .foregroundStyle(palette.muted)
-
-            HStack(spacing: 10) {
-                responseButton("Accept", status: .accepted, current: event.invitationStatus, eventId: event.id)
-                responseButton("Maybe", status: .maybe, current: event.invitationStatus, eventId: event.id)
-                responseButton("Decline", status: .declined, current: event.invitationStatus, eventId: event.id)
-            }
-        }
-        .padding(.top, 4)
-    }
-
-    private func responseButton(
-        _ title: String,
-        status: EventInvitationStatus,
-        current: EventInvitationStatus,
-        eventId: String
-    ) -> some View {
-        Button(title) {
-            withAnimation(.easeOut(duration: 0.16)) {
-                store.updateInvitation(eventId: eventId, status: status)
-            }
-        }
-        .buttonStyle(HearthChipButtonStyle(isSelected: current == status, palette: palette))
-        .accessibilityIdentifier("invitationResponse_\(status.rawValue)")
-    }
 }

@@ -40,16 +40,10 @@ public struct HearthLayoutMetrics: Equatable, Sendable {
     /// Asymmetric trailing safe-area threshold (pt) identifying a cover-screen top-right cutout
     /// (e.g., iPhone Duo Closed `--display=1` with ~80pt trailing cutout for clock + Wi-Fi ring).
     public static let trailingCoverCutoutThreshold: CGFloat = 40
-    /// Breathing room (pt) added beyond the raw trailing safe-area inset for top-band chrome.
-    public static let topBandTrailingBreathingRoom: CGFloat = 12
-    /// Vertical clearance (pt from screen top) to clear the bottom of the top-right status/Wi-Fi ring.
-    public static let coverCutoutClearHeightDefault: CGFloat = 166
-    /// Minimum width (pt) of the iPhone Duo Closed Right-Edge Thumb Rail so 44pt buttons and the 56pt
-    /// Hearth Flame button always have comfortable horizontal breathing room.
     public static let coverRailMinWidth: CGFloat = 76
-    /// Vertical clearance (pt from screen top) inside the Right-Edge Thumb Rail so the top-right
-    /// clock and circular Wi-Fi/signal ring breathe cleanly above the first rail button.
-    public static let coverRailCutoutTopHeightDefault: CGFloat = 172
+    public static let railButtonSpacing: CGFloat = 10
+    public static let railButtonSize: CGFloat = 44
+    public static let railFlameGap: CGFloat = 30
 
     public static let inboxSplitListRatio: CGFloat = 0.38
     public static let inboxSplitMinListWidth: CGFloat = 256
@@ -80,40 +74,24 @@ public struct HearthLayoutMetrics: Equatable, Sendable {
         self.safeAreaInsets = safeAreaInsets
     }
 
-    /// True on asymmetric cover displays (such as iPhone Duo Closed) where the system reports the
-    /// top-right camera/clock/Wi-Fi cutout as a full-height trailing safe area inset.
-    public var hasTrailingCoverCutout: Bool {
-        mode == .compact
-            && safeAreaInsets.trailing > Self.trailingCoverCutoutThreshold
-            && safeAreaInsets.leading < 20
+    /// Both Duo displays can have a vertical status area. Symmetric
+    /// landscape safe areas belong to the ordinary phone layout.
+    public var hasStatusRail: Bool {
+        safeAreaInsets.trailing > Self.trailingCoverCutoutThreshold && safeAreaInsets.leading < 20
     }
 
-    /// Trailing clearance (pt from the full-width right edge) applied ONLY to top-band chrome
-    /// that sits beside the top-right clock and circular Wi-Fi/signal ring.
-    public var topBandTrailingClearance: CGFloat {
-        guard hasTrailingCoverCutout else { return 0 }
-        return ceil(safeAreaInsets.trailing) + Self.topBandTrailingBreathingRoom
-    }
+    public var hasTrailingCoverCutout: Bool { mode == .compact && hasStatusRail }
 
-    /// Vertical height (pt from the top of the safe content area) required to clear the bottom
-    /// of the top-right status/Wi-Fi ring before full-width content begins.
-    public var coverCutoutClearHeight: CGFloat {
-        guard hasTrailingCoverCutout else { return 0 }
-        return max(148, Self.coverCutoutClearHeightDefault - safeAreaInsets.top)
-    }
-
-    /// Exact width (pt) of the dedicated Right-Edge Thumb Rail on iPhone Duo Closed cover displays,
-    /// matching the trailing hardware cutout column (at least `coverRailMinWidth`).
-    public var coverRailWidth: CGFloat {
-        guard hasTrailingCoverCutout else { return 0 }
+    public var statusRailWidth: CGFloat {
+        guard hasStatusRail else { return 0 }
         return max(Self.coverRailMinWidth, ceil(safeAreaInsets.trailing))
     }
 
-    /// Vertical clearance (pt from the top of the rail) so the system clock and circular
-    /// Wi-Fi/signal ring sit cleanly in the top of the rail with zero overlap over rail buttons.
-    public var coverRailCutoutTopHeight: CGFloat {
-        guard hasTrailingCoverCutout else { return 0 }
-        return max(152, Self.coverRailCutoutTopHeightDefault - safeAreaInsets.top)
+    public var workspaceWidth: CGFloat { max(0, containerSize.width - statusRailWidth) }
+
+    /// System sheets honor their own inset. Avoid padding for the rail again.
+    public var sheetMetrics: HearthLayoutMetrics {
+        HearthLayoutMetrics(mode: mode, containerSize: CGSize(width: workspaceWidth, height: containerSize.height))
     }
 
     /// True on narrower Closed/cover widths (< 385pt) where tighter horizontal rhythm avoids clipping.
@@ -147,21 +125,21 @@ public struct HearthLayoutMetrics: Equatable, Sendable {
     /// Left Inbox list width in Duo Inbox split (~38%, clamped to keep both list and reader comfortable).
     public var inboxListPaneWidth: CGFloat {
         guard mode == .duo, containerSize.width > 0 else { return containerSize.width }
-        let proportional = floor(containerSize.width * Self.inboxSplitListRatio)
-        let upperCap = min(Self.inboxSplitMaxListWidth, floor(containerSize.width * 0.46))
+        let proportional = floor(workspaceWidth * Self.inboxSplitListRatio)
+        let upperCap = min(Self.inboxSplitMaxListWidth, floor(workspaceWidth * 0.46))
         return max(Self.inboxSplitMinListWidth, min(proportional, upperCap))
     }
 
     /// Left Inbox list width in Duo Split workspace (~50% Mail / ~50% Calendar).
     public var splitLeftPaneWidth: CGFloat {
         guard mode == .duo, containerSize.width > 0 else { return containerSize.width }
-        return floor(containerSize.width * Self.dualWorkspaceSplitRatio)
+        return floor(workspaceWidth * Self.dualWorkspaceSplitRatio)
     }
 
     /// Trailing inline Event Inspector pane width in Duo Calendar workspace.
     public var calendarInspectorPaneWidth: CGFloat {
         guard mode == .duo, containerSize.width > 0 else { return containerSize.width }
-        let proportional = floor(containerSize.width * Self.calendarInspectorRatio)
+        let proportional = floor(workspaceWidth * Self.calendarInspectorRatio)
         return max(Self.calendarInspectorMinWidth, min(proportional, Self.calendarInspectorMaxWidth))
     }
 

@@ -104,7 +104,7 @@ private struct AgendaEventRow: View {
                     .frame(height: 1)
 
                 HStack(alignment: .center, spacing: compactLayout ? 9 : 12) {
-                    Text(CalendarDateFormatters.timeShort.string(from: event.startDate))
+                    Text(event.isAllDay ? "All day" : CalendarDateFormatters.timeShort.string(from: event.startDate))
                         .font(.system(size: compactLayout ? 12 : 13, weight: .regular))
                         .foregroundStyle(palette.muted)
                         .frame(width: compactLayout ? 58 : 66, alignment: .leading)
@@ -161,6 +161,10 @@ private struct AgendaEventRow: View {
     }
 
     private var subtitleText: String {
+        if event.google != nil {
+            return [event.isAllDay ? nil : "\(event.durationMinutes) min", event.calendarName, event.location]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         if let location = event.location, !location.isEmpty {
             return "\(event.durationMinutes) min · \(location)"
         }

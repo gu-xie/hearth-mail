@@ -12,7 +12,7 @@ public struct ThreeDayView: View {
     @Environment(\.hearthLayoutMetrics) private var metrics
 
     private let scrollSpace = "calendarThreeDayScroll"
-    private let hourHeight: CGFloat = 68
+    private let hourHeight: CGFloat = 76
     private let topPadding: CGFloat = 12
 
     public init(isSplitPartner: Bool = false) {
@@ -53,9 +53,8 @@ public struct ThreeDayView: View {
     }
 
     public var body: some View {
-        let perDayEvents = days.map { store.events(on: $0) }
-        let allVisibleEvents = perDayEvents.flatMap { $0 }
-        let bounds = CalendarDateFormatters.hourBounds(for: allVisibleEvents)
+        let layouts = days.map { ScheduleLayout(day: $0, events: store.events(on: $0)) }
+        let bounds = ScheduleLayout.bounds(layouts)
         let totalHours = bounds.endHour - bounds.startHour
         let totalHeight = CGFloat(totalHours) * hourHeight + topPadding + 24
 
@@ -66,7 +65,7 @@ public struct ThreeDayView: View {
                     .frame(width: gutterWidth)
 
                 ForEach(Array(days.enumerated()), id: \.offset) { idx, day in
-                    let isToday = SampleData.referenceCalendar.isDate(day, inSameDayAs: SampleData.referenceToday)
+                    let isToday = SampleData.referenceCalendar.isDate(day, inSameDayAs: store.today)
                     Text(CalendarDateFormatters.shortWeekdayDay.string(from: day))
                         .font(.system(size: dayCount == 5 ? 11.5 : 12, weight: idx == 0 || isToday ? .semibold : .medium))
                         .foregroundStyle(idx == 0 ? palette.ink : palette.muted)
@@ -78,6 +77,9 @@ public struct ThreeDayView: View {
                 }
             }
             .padding(.horizontal, horizontalPadding)
+
+            AllDayStrip(days: layouts, gutter: gutterWidth, inline: usesInlineInspector)
+                .padding(.horizontal, horizontalPadding)
 
             ScrollView(.vertical, showsIndicators: false) {
                 CalendarScrollTracker(coordinateSpaceName: scrollSpace) {
@@ -109,40 +111,9 @@ public struct ThreeDayView: View {
                             .frame(width: gutterWidth)
 
                         ForEach(Array(days.enumerated()), id: \.offset) { idx, _ in
-                            let events = perDayEvents[idx]
-                            GeometryReader { colProxy in
-                                ZStack(alignment: .topLeading) {
-                                    // Column leading divider
-                                    Rectangle()
-                                        .fill(palette.line)
-                                        .frame(width: 1, height: totalHeight)
-
-                                    ForEach(events) { event in
-                                        let startMin = CalendarDateFormatters.minutesSinceMidnight(event.startDate)
-                                        let offsetMinutes = CGFloat(startMin - bounds.startHour * 60)
-                                        let y = topPadding + (offsetMinutes / 60.0) * hourHeight
-                                        let height = max(26, (CGFloat(event.durationMinutes) / 60.0) * hourHeight - 2)
-                                        let isSelected = usesInlineInspector && store.selectedEventId == event.id
-
-                                        TimelineEventBlock(
-                                            event: event,
-                                            showTimePrefix: false,
-                                            isSelected: isSelected,
-                                            compactPadding: dayCount == 5
-                                        ) {
-                                            if usesInlineInspector {
-                                                withAnimation(.easeOut(duration: 0.16)) {
-                                                    store.selectedEventId = event.id
-                                                }
-                                            } else {
-                                                store.presentedSheet = .eventDetail(eventId: event.id)
-                                            }
-                                        }
-                                        .frame(width: max(0, colProxy.size.width - (dayCount == 5 ? 4 : 5)), height: height)
-                                        .offset(x: dayCount == 5 ? 2 : 3, y: y)
-                                    }
-                                }
-                            }
+                            ScheduleColumn(layout: layouts[idx], startHour: bounds.startHour, topPadding: topPadding,
+                                           hourHeight: hourHeight, inline: usesInlineInspector, singleDay: false)
+                            .overlay(alignment: .leading) { Rectangle().fill(palette.line).frame(width: 1) }
                             .frame(maxWidth: .infinity, minHeight: totalHeight, maxHeight: totalHeight)
                         }
                     }
@@ -155,6 +126,7 @@ public struct ThreeDayView: View {
             .coordinateSpace(name: scrollSpace)
         }
         .background(palette.paper)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(dayCount == 5 ? "calendarFiveDayGrid" : "calendarThreeDayGrid")
     }
 }

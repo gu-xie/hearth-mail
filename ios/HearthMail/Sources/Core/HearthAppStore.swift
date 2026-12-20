@@ -10,12 +10,39 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     public let classifier: ClassifierProtocol
     public let draftAssistant: DraftAssistantProtocol
 
+    // These dependencies can be replaced in a hosted XCTest without alternate
+    // sign-in paths or a mock-server switch in the shipping application.
+    var services = MailServices()
+    @Published var connection: MailConnection?
+    @Published var signInIssue: ConnectionError?
+    @Published var signingIn = false
+    @Published var storageBlocked = false
+    @Published var showingSetup = false
+    var syncWorker: Task<Void, Never>?
+    var calendarWorker: Task<Void, Never>?
+    var calendarGeneration = UUID()
+    var decisionWorker: Task<Void, Never>?
+    var syncGeneration = UUID()
+    var modelGeneration = UUID()
+    var wantsRefresh = false
+    @Published var delivery: GmailDelivery?
+    var sendWorker: Task<GmailSendResult, Never>?
+    var lastSendFailure: (draftID: UUID, error: ConnectionError)?
+    var lastSaved: MailboxSnapshot?
+
     // MARK: - Navigation & Presentation State
     @Published public var activeTab: RootTab = .inbox
     @Published public var layoutPreference: HearthLayoutPreference = .auto
     @Published public var activeLayoutMode: HearthLayoutMode = .compact
     @Published public var calendarMode: CalendarViewMode = .threeDays
-    @Published public var selectedDate: Date = SampleData.referenceToday
+    @Published public var selectedDate: Date = SampleData.referenceToday {
+        didSet {
+            if !SampleData.referenceCalendar.isDate(oldValue, inSameDayAs: selectedDate) {
+                selectedEventId = nil
+                loadVisibleCalendar()
+            }
+        }
+    }
     @Published public var selectedInboxFilter: InboxFilter = .all
     @Published public var selectedAccountId: String? = nil // nil = All accounts
     @Published public var selectedThreadId: String? = nil
@@ -226,6 +253,9 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
             return
         }
         activeTab = tab
+        if tab != .inbox, let link = calendarLink, Date().timeIntervalSince(link.lastSync) > 60 {
+            refreshCalendar()
+        }
         if tab == .inbox && activeLayoutMode == .duo && selectedThreadId == nil {
             selectNextAvailableThread(after: nil)
         }
@@ -236,7 +266,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     /// Keeps the Duo reader pane populated without leaving a stale archived/snoozed thread open.
     @discardableResult
     public func selectNextAvailableThread(after threadId: String? = nil) -> String? {
-        let candidates = filteredInboxThreads.isEmpty ? inboxThreads : filteredInboxThreads
+        let candidates = filteredInboxThreads
         let nextId = nextAvailableThreadId(in: candidates, excluding: threadId.map { [$0] } ?? [], relativeTo: threadId)
         selectedThreadId = nextId
         return nextId
@@ -311,7 +341,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     public func drafts(in folder: MailboxFolder, accountId: String? = nil) -> [DraftMessage] {
         let list: [DraftMessage]
         switch folder {
-        case .drafts: list = drafts
+        case .drafts: list = drafts.filter { $0.id != delivery?.draftID }
         case .scheduled: list = scheduledDrafts
         case .sent: list = sentDrafts
         default: list = []
@@ -331,22 +361,30 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     // MARK: - Mail Mutations (Zero Permanent Delete)
 
     public func archive(threadIds: [String], actionTitle: String = "Archived") {
-        let validIds = threadIds.filter { id in
-            threads.contains { $0.id == id && !$0.isArchived }
-        }
-        guard !validIds.isEmpty else { return }
+        archiveThreads(threadIds, actionTitle: actionTitle, kind: .archive)
+    }
+
+    @discardableResult
+    private func archiveThreads(_ threadIds: [String], actionTitle: String, kind: HistoryActionKind) -> HistoryRecord? {
+        let requested = Set(threadIds)
+        let validIds = threads.filter { requested.contains($0.id) && !$0.isArchived }.map(\.id)
+        guard !validIds.isEmpty else { return nil }
 
         let removedSet = Set(validIds)
         let nextDuoSelection: String?
         if activeLayoutMode == .duo, let openId = selectedThreadId, removedSet.contains(openId) {
-            let list = filteredInboxThreads.isEmpty ? inboxThreads : filteredInboxThreads
+            let list = filteredInboxThreads
             nextDuoSelection = nextAvailableThreadId(in: list, excluding: removedSet, relativeTo: openId)
         } else {
             nextDuoSelection = nil
         }
 
         var senders: [String] = []
+        var messageIDs: [String] = []
         for idx in threads.indices where removedSet.contains(threads[idx].id) {
+            messageIDs += threads[idx].gmail?.inboxIDs ?? []
+            threads[idx].gmail?.historyID = nil
+            threads[idx].gmail?.wakeAt = nil
             threads[idx].isArchived = true
             threads[idx].snoozedUntil = nil
             senders.append(threads[idx].senderName)
@@ -356,27 +394,35 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
             selectedThreadId = activeLayoutMode == .duo ? nextDuoSelection : nil
         }
 
-        let record = HistoryRecord(
+        var record = HistoryRecord(
             actionTitle: actionTitle,
-            kind: .archive,
+            kind: kind,
             affectedThreadIds: validIds,
             affectedSenders: senders
         )
+        if connected { record.gmailInboxIDs = messageIDs }
         history.insert(record, at: 0)
+        guard enqueue(GmailChange(.inbox, add: false, ids: messageIDs)) else { return nil }
         showToast("\(actionTitle) · \(validIds.count)", actionLabel: "Undo", action: .history(record.id))
+        return record
     }
 
     public func snooze(threadId: String, until label: String) {
+        snooze(threadId: threadId, until: label, wakeAt: nil)
+    }
+
+    func snooze(threadId: String, until label: String, wakeAt: Date?) {
         guard let idx = threads.firstIndex(where: { $0.id == threadId }) else { return }
 
         let nextDuoSelection: String?
         if activeLayoutMode == .duo && selectedThreadId == threadId {
-            let list = filteredInboxThreads.isEmpty ? inboxThreads : filteredInboxThreads
+            let list = filteredInboxThreads
             nextDuoSelection = nextAvailableThreadId(in: list, excluding: [threadId], relativeTo: threadId)
         } else {
             nextDuoSelection = nil
         }
 
+        threads[idx].gmail?.wakeAt = wakeAt
         threads[idx].snoozedUntil = label
         threads[idx].isArchived = false
 
@@ -391,40 +437,61 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
             affectedSenders: [threads[idx].senderName]
         )
         history.insert(record, at: 0)
+        guard persistMailbox() else { return }
         showToast("Snoozed · \(label)", actionLabel: "Undo", action: .history(record.id))
     }
 
     public func restoreToInbox(threadId: String) {
         guard let idx = threads.firstIndex(where: { $0.id == threadId }) else { return }
+        let ids = threads[idx].isArchived ? threads[idx].gmail?.inboxIDs ?? [] : []
         threads[idx].isArchived = false
         threads[idx].snoozedUntil = nil
+        threads[idx].gmail?.wakeAt = nil
+        threads[idx].gmail?.historyID = nil
+        enqueue(GmailChange(.inbox, add: true, ids: ids))
     }
 
     public func toggleStar(threadId: String) {
         guard let idx = threads.firstIndex(where: { $0.id == threadId }) else { return }
         threads[idx].isStarred.toggle()
+        guard let meta = threads[idx].gmail else { return }
+        let star = threads[idx].isStarred
+        let ids = star ? Array(meta.inboxIDs.suffix(1)) : meta.starredIDs
+        threads[idx].gmail?.starredIDs = star ? ids : []
+        threads[idx].gmail?.historyID = nil
+        enqueue(GmailChange(.starred, add: star, ids: ids))
     }
 
     public func markRead(threadId: String, isRead: Bool) {
-        guard let idx = threads.firstIndex(where: { $0.id == threadId }) else { return }
+        guard let idx = threads.firstIndex(where: { $0.id == threadId }), threads[idx].isUnread == isRead else { return }
         threads[idx].isUnread = !isRead
+        guard let meta = threads[idx].gmail else { return }
+        let ids = isRead ? meta.unreadIDs : Array(meta.inboxIDs.suffix(1))
+        threads[idx].gmail?.unreadIDs = isRead ? [] : ids
+        threads[idx].gmail?.historyID = nil
+        enqueue(GmailChange(.unread, add: !isRead, ids: ids))
     }
 
     public func reclassify(threadId: String, to category: MailCategory, needsReply: Bool? = nil) {
         guard let idx = threads.firstIndex(where: { $0.id == threadId }) else { return }
-        threads[idx].category = category
-        threads[idx].classificationReason = (category == threads[idx].defaultCategory)
-            ? threads[idx].classificationReason
-            : "Manually sorted"
-        threads[idx].isUncertain = false
-        threads[idx].aiConfidence = 1.0
+        // Changing a reply flag alone does not confirm an uncertain classification.
+        if category != threads[idx].category {
+            threads[idx].category = category
+            threads[idx].gmail?.manuallySorted = true
+            threads[idx].classificationReason = "Manually sorted"
+            threads[idx].isUncertain = false
+            threads[idx].aiConfidence = 1.0
+        }
         if let nr = needsReply {
             threads[idx].needsReply = nr
+            threads[idx].gmail?.replyOverride = nr
         }
+        persistMailbox()
     }
 
     @discardableResult
     public func simulateIncomingMail() -> MailThread? {
+        guard !connected else { return nil }
         guard !incomingQueue.isEmpty else {
             showToast("All demo arrivals received", actionLabel: nil, action: .none)
             return nil
@@ -451,75 +518,62 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         }
 
         threads.insert(incoming, at: 0)
+        if selectedAccountId != nil && selectedAccountId != incoming.accountId {
+            selectedAccountId = incoming.accountId
+        }
         selectedInboxFilter = .all
-        showToast("Sorted into \(incoming.category.displayPath)", actionLabel: nil, action: .none)
+        selectPrimaryTab(.inbox)
+        if activeLayoutMode == .compact { selectedThreadId = nil }
+        let message = settings.automaticSorting ? "Sorted into \(incoming.category.displayPath)" : "Sample added to Primary"
+        showToast(message, actionLabel: nil)
         return incoming
     }
 
     // MARK: - Sweep & Reversible Undo
 
     public var suggestedSweepThreads: [MailThread] {
-        sweepEngine.eligibleThreads(from: threads, rules: sweepRules)
+        sweepEngine.eligibleThreads(from: inboxThreads, rules: sweepRules)
     }
 
     public var protectedSweepThreads: [(thread: MailThread, reason: String)] {
-        sweepEngine.protectedInboxThreads(from: threads)
+        sweepEngine.protectedInboxThreads(from: inboxThreads)
     }
 
     @discardableResult
     public func applySweep(threadIds: [String], isAutomatic: Bool = false) -> HistoryRecord? {
-        // Re-verify protection invariants right before archiving so protected mail can NEVER be swept.
-        let safeIds = threadIds.filter { id in
-            guard let t = threads.first(where: { $0.id == id }), t.isInInbox else { return false }
-            return !sweepEngine.protectionStatus(for: t).isProtected
-        }
+        guard !isAutomatic || (!connected && sweepMode == .automatic) else { return nil }
+        // A preview can become stale when the account, rules or a thread changes.
+        let requested = Set(threadIds)
+        let safeIds = suggestedSweepThreads.map(\.id).filter(requested.contains)
         guard !safeIds.isEmpty else { return nil }
 
-        let removedSet = Set(safeIds)
-        let nextDuoSelection: String?
-        if activeLayoutMode == .duo, let openId = selectedThreadId, removedSet.contains(openId) {
-            let list = filteredInboxThreads.isEmpty ? inboxThreads : filteredInboxThreads
-            nextDuoSelection = nextAvailableThreadId(in: list, excluding: removedSet, relativeTo: openId)
-        } else {
-            nextDuoSelection = nil
-        }
-
-        var senders: [String] = []
-        for idx in threads.indices where removedSet.contains(threads[idx].id) {
-            threads[idx].isArchived = true
-            threads[idx].snoozedUntil = nil
-            senders.append(threads[idx].senderName)
-        }
-
-        if let openId = selectedThreadId, removedSet.contains(openId) {
-            selectedThreadId = activeLayoutMode == .duo ? nextDuoSelection : nil
-        }
-
         let title = isAutomatic ? "Auto-Sweep" : "Swept"
-        let record = HistoryRecord(
-            actionTitle: title,
-            kind: isAutomatic ? .autoSweep : .sweep,
-            affectedThreadIds: safeIds,
-            affectedSenders: senders
-        )
-        history.insert(record, at: 0)
-        logLocalActivity(
-            service: title,
-            detail: "Archived \(safeIds.count) eligible messages on device"
-        )
-        showToast("\(title) · \(safeIds.count)", actionLabel: "Undo", action: .history(record.id))
+        let record = archiveThreads(safeIds, actionTitle: title, kind: isAutomatic ? .autoSweep : .sweep)
+        if !connected { logLocalActivity(service: title, detail: "Archived \(safeIds.count) eligible messages on device") }
         return record
+    }
+
+    private func addDailySampleIfNeeded() {
+        guard !connected else { return }
+        let nextDay = SampleData.nextDayNewsletter()
+        guard selectedAccountId == nil || selectedAccountId == nextDay.accountId else { return }
+        if !threads.contains(where: { $0.id == nextDay.id }) {
+            threads.append(nextDay)
+        }
+    }
+
+    public func reviewSweepMatches() {
+        if sweepMode == .assist { addDailySampleIfNeeded() }
+        presentedSheet = .reviewSweep
     }
 
     @discardableResult
     public func simulateNextDayAutoSweep() -> HistoryRecord? {
-        let nextDay = SampleData.nextDayNewsletter()
-        if !threads.contains(where: { $0.id == nextDay.id }) {
-            threads.append(nextDay)
-        }
+        guard !connected, sweepMode == .automatic else { return nil }
+        addDailySampleIfNeeded()
         let eligible = suggestedSweepThreads.map(\.id)
         guard !eligible.isEmpty else {
-            showToast("No eligible newsletters", actionLabel: nil, action: .none)
+            showToast("No matching mail", actionLabel: nil, action: .none)
             return nil
         }
         return applySweep(threadIds: eligible, isAutomatic: true)
@@ -528,15 +582,22 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     public func toggleSweepRule(id: String) {
         guard let idx = sweepRules.firstIndex(where: { $0.id == id }) else { return }
         sweepRules[idx].isEnabled.toggle()
+        persistMailbox()
     }
 
     public func undoHistory(id: UUID) {
         guard let idx = history.firstIndex(where: { $0.id == id }), !history[idx].isUndone else { return }
         let record = history[idx]
-        for tid in record.affectedThreadIds {
-            restoreToInbox(threadId: tid)
-        }
         history[idx].isUndone = true
+        for tid in record.affectedThreadIds {
+            guard let index = threads.firstIndex(where: { $0.id == tid }) else { continue }
+            if case .snooze = record.kind, connected && threads[index].isArchived { continue }
+            threads[index].isArchived = false
+            threads[index].snoozedUntil = nil
+            threads[index].gmail?.historyID = nil
+            threads[index].gmail?.wakeAt = nil
+        }
+        guard enqueue(GmailChange(.inbox, add: true, ids: record.gmailInboxIDs ?? [])) else { return }
         if case .history(let toastId) = undoToast?.action, toastId == id {
             undoToast = nil
         }
@@ -545,20 +606,23 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     // MARK: - Compose, Drafts & Manual-Only Send
 
     public func startNewDraft() {
-        let draft = DraftMessage(accountId: selectedAccountId ?? settings.defaultAccountId)
+        var draft = DraftMessage(accountId: selectedAccountId ?? settings.defaultAccountId)
+        draft.googleOwnerID = connection?.account.id
         presentedSheet = .compose(draft)
     }
 
     public func startReply(to threadId: String) {
         guard let t = thread(byId: threadId) else { return }
         let subject = t.subject.hasPrefix("Re: ") ? t.subject : "Re: \(t.subject)"
-        let draft = DraftMessage(
+        var draft = DraftMessage(
             accountId: t.accountId,
-            to: t.senderEmail,
-            subject: subject,
+            to: t.gmail?.reply?.address ?? t.senderEmail,
+            subject: t.gmail?.reply?.replySubject ?? subject,
             plainBody: "",
             replyToThreadId: t.id
         )
+        draft.googleOwnerID = connection?.account.id
+        draft.gmailReply = t.gmail?.reply
         presentedSheet = .compose(draft)
     }
 
@@ -566,40 +630,69 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         guard let t = thread(byId: threadId) else { return }
         let subject = t.subject.hasPrefix("Fwd: ") ? t.subject : "Fwd: \(t.subject)"
         let lastBody = t.messages.last?.body ?? t.preview
-        let draft = DraftMessage(
+        var draft = DraftMessage(
             accountId: t.accountId,
             to: "",
             subject: subject,
             plainBody: "\n\n---------- Forwarded message ----------\nFrom: \(t.senderName) <\(t.senderEmail)>\n\n\(lastBody)",
             replyToThreadId: nil
         )
+        draft.googleOwnerID = connection?.account.id
         presentedSheet = .compose(draft)
     }
 
     public func openDraft(_ draft: DraftMessage) {
+        guard delivery?.draftID != draft.id else { return }
         presentedSheet = .compose(draft)
     }
 
-    public func saveDraft(_ draft: DraftMessage) {
+    @discardableResult
+    public func saveDraft(_ draft: DraftMessage) -> Bool {
+        guard !connected || (draft.accountId == connection?.account.mailbox.id &&
+              (draft.googleOwnerID == nil || draft.googleOwnerID == connection?.account.id) &&
+              delivery?.draftID != draft.id && !sentDrafts.contains { $0.id == draft.id }) else { return false }
         var updated = draft
+        if let account = connection?.account {
+            updated.googleOwnerID = account.id
+            updated.unconfirmedSend = drafts.first { $0.id == draft.id }?.unconfirmedSend
+        }
         updated.updatedAt = Date()
         if let idx = drafts.firstIndex(where: { $0.id == updated.id }) {
             drafts[idx] = updated
         } else {
             drafts.insert(updated, at: 0)
         }
+        return persistMailbox()
     }
 
     public func discardDraft(id: UUID) {
+        guard delivery?.draftID != id else { return }
         drafts.removeAll { $0.id == id }
         scheduledDrafts.removeAll { $0.id == id }
+        persistMailbox()
+    }
+
+    public func validationError(for draft: DraftMessage) -> String? {
+        if connected, let error = GmailOutbound.validate(draft) { return error }
+        if !Self.isValidRecipientList(draft.to) { return "Enter a valid address in To, such as maya@example.com." }
+        for (field, address) in [("Cc", draft.cc), ("Bcc", draft.bcc)] {
+            if !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !Self.isValidRecipientList(address) {
+                return "Enter a valid address in \(field)."
+            }
+        }
+        if draft.plainBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draft.attachments.isEmpty {
+            return "Add a message or attachment before sending."
+        }
+        if sentDrafts.contains(where: { $0.id == draft.id }) || scheduledDrafts.contains(where: { $0.id == draft.id }) {
+            return "This draft was already sent or scheduled."
+        }
+        return nil
     }
 
     @discardableResult
     public func send(_ request: UserInitiatedSend) -> Bool {
-        guard request.userConfirmedSend else { return false }
+        guard !connected, request.userConfirmedSend, validationError(for: request.draft) == nil else { return false }
         let draft = request.draft
-        guard Self.isValidRecipientList(draft.to) else { return false }
 
         drafts.removeAll { $0.id == draft.id }
         var sentCopy = draft
@@ -607,6 +700,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         sentCopy.updatedAt = Date()
         sentDrafts.insert(sentCopy, at: 0)
 
+        var restoreNeedsReply = false
         if let replyId = draft.replyToThreadId,
            let tIdx = threads.firstIndex(where: { $0.id == replyId }) {
             let sentMsg = ThreadMessage(
@@ -619,21 +713,25 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
                 isFromMe: true
             )
             threads[tIdx].messages.append(sentMsg)
+            restoreNeedsReply = threads[tIdx].needsReply
             threads[tIdx].needsReply = false
         }
 
-        logLocalActivity(service: "Manual send (demo)", detail: "Sent draft to \(draft.to)")
-        showToast("Message sent", actionLabel: "Undo", action: .cancelSend(draft.id), duration: 5.0)
+        logLocalActivity(service: "Manual send (demo)", detail: "Added a message to Sent")
+        showToast("Sent in demo", actionLabel: "Undo", action: .cancelSend(draft.id, restoreNeedsReply: restoreNeedsReply), duration: 5.0)
         return true
     }
 
-    public func scheduleDraft(_ draft: DraftMessage, for when: String) {
+    @discardableResult
+    public func scheduleDraft(_ draft: DraftMessage, for when: String) -> Bool {
+        guard !connected, validationError(for: draft) == nil, !when.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         drafts.removeAll { $0.id == draft.id }
         var copy = draft
         copy.scheduledFor = when
         copy.updatedAt = Date()
         scheduledDrafts.insert(copy, at: 0)
-        showToast("Scheduled · \(when)", actionLabel: "Undo", action: .cancelSchedule(draft.id), duration: 5.0)
+        showToast("Demo schedule · \(when)", actionLabel: "Undo", action: .cancelSchedule(draft.id), duration: 5.0)
+        return true
     }
 
     public func unscheduleDraft(id: UUID) {
@@ -663,26 +761,39 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     }
 
     public static func isValidRecipientList(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let parts = trimmed.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return !parts.isEmpty && parts.allSatisfy { part in
-            let pieces = part.split(separator: "@")
-            return pieces.count == 2 && !pieces[0].isEmpty && pieces[1].contains(".") && !part.contains(" ")
-        }
+        GmailOutbound.addresses(raw) != nil
     }
 
     // MARK: - Calendar
 
     public func events(on date: Date) -> [CalendarEvent] {
-        let cal = SampleData.referenceCalendar
-        return calendarEvents
-            .filter { cal.isDate($0.startDate, inSameDayAs: date) }
-            .sorted { $0.startDate < $1.startDate }
+        guard let day = SampleData.referenceCalendar.dateInterval(of: .day, for: date) else { return [] }
+        return calendarEvents.filter { $0.startDate < day.end && $0.endDate > day.start }.sorted {
+            if $0.isAllDay != $1.isAllDay { return $0.isAllDay }
+            return $0.startDate < $1.startDate
+        }
     }
 
     public func event(byId id: String) -> CalendarEvent? {
         calendarEvents.first { $0.id == id }
+    }
+
+    /// Pick an available half hour on the visible day. Dates proposed by a message
+    /// go directly to the editor and keep their explicit start time.
+    public var suggestedEventStart: Date {
+        let cal = SampleData.referenceCalendar
+        let day = cal.startOfDay(for: selectedDate)
+        let preferred = cal.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+        for offset in 0..<24 {
+            guard let start = cal.date(byAdding: .minute, value: offset * 30, to: preferred) else { continue }
+            if !hasConflict(start: start, minutes: 30) { return start }
+        }
+        return preferred
+    }
+
+    private func hasConflict(start: Date, minutes: Int) -> Bool {
+        let end = start.addingTimeInterval(TimeInterval(minutes * 60))
+        return calendarEvents.contains { $0.blocksTime && $0.startDate < end && $0.endDate > start }
     }
 
     @discardableResult
@@ -696,11 +807,8 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "Enter an event title." }
 
-        let endDate = startDate.addingTimeInterval(TimeInterval(durationMinutes * 60))
-        let hasConflict = calendarEvents.contains { existing in
-            existing.startDate < endDate && existing.endDate > startDate
-        }
-        if hasConflict {
+        guard (1...1440).contains(durationMinutes) else { return "Choose a valid duration." }
+        if hasConflict(start: startDate, minutes: durationMinutes) {
             return "Time already booked. Choose another start."
         }
 
@@ -719,18 +827,21 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
             tone: tone
         )
         calendarEvents.append(newEvent)
+        guard persistMailbox() else { return ConnectionError.storage.localizedDescription }
         selectedDate = startDate
+        selectedEventId = newEvent.id
         showToast("Event added", actionLabel: nil, action: .none)
         return nil
     }
 
     public func updateInvitation(eventId: String, status: EventInvitationStatus) {
-        guard let idx = calendarEvents.firstIndex(where: { $0.id == eventId }) else { return }
+        guard let idx = calendarEvents.firstIndex(where: { $0.id == eventId }), calendarEvents[idx].google == nil else { return }
         calendarEvents[idx].invitationStatus = status
+        persistMailbox()
     }
 
     public func goToToday() {
-        selectedDate = SampleData.referenceToday
+        selectedDate = today
     }
 
     public func goToNextWeek() {
@@ -767,9 +878,10 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         _ message: String,
         actionLabel: String? = "Undo",
         action: UndoToastAction = .none,
-        duration: Double = 3.5
+        duration: Double = 5,
+        confirmationIcon: String? = nil
     ) {
-        let state = UndoToastState(message: message, actionLabel: actionLabel, action: action)
+        let state = UndoToastState(message: message, actionLabel: actionLabel, action: action, confirmationIcon: confirmationIcon)
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             undoToast = state
         }
@@ -791,13 +903,17 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
         switch toast.action {
         case .history(let id):
             undoHistory(id: id)
-        case .cancelSend(let draftId):
+        case .reviewDraft(let id):
+            if presentedSheet == nil, let draft = drafts.first(where: { $0.id == id }) {
+                openDraft(draft)
+            }
+        case .cancelSend(let draftId, let restoreNeedsReply):
             if let idx = sentDrafts.firstIndex(where: { $0.id == draftId }) {
                 let item = sentDrafts.remove(at: idx)
                 if let replyId = item.replyToThreadId,
                    let tIdx = threads.firstIndex(where: { $0.id == replyId }) {
                     threads[tIdx].messages.removeAll { $0.id == "msg-sent-\(draftId.uuidString)" }
-                    if replyId == "thread-maya" {
+                    if restoreNeedsReply {
                         threads[tIdx].needsReply = true
                     }
                 }
@@ -814,24 +930,30 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     // MARK: - Reset & Logging
 
     public func resetDemo() {
+        guard !connected else { return }
+        toastDismissTask?.cancel()
+        scrollFadeTask?.cancel()
+        isScrolling = false
+        activeTab = .inbox
+        calendarMode = settings.defaultCalendarMode
         threads = SampleData.initialThreads()
         incomingQueue = SampleData.incomingQueue()
         drafts = []
         scheduledDrafts = []
         sentDrafts = []
+        lastSendFailure = nil
         history = []
         sweepMode = .suggest
         sweepRules = SampleData.defaultSweepRules
         calendarEvents = SampleData.initialCalendarEvents()
+        nextEventToneIndex = calendarEvents.count % CalendarEventTone.allCases.count
         selectedDate = SampleData.referenceToday
         selectedInboxFilter = .all
         selectedAccountId = nil
         selectedThreadId = nil
         selectedEventId = nil
         lastDuoTabBeforeFold = nil
-        if activeLayoutMode == .compact && activeTab == .split {
-            activeTab = .inbox
-        }
+        if activeLayoutMode == .duo { selectNextAvailableThread() }
         presentedSheet = nil
         isActionMenuOpen = false
         undoToast = nil

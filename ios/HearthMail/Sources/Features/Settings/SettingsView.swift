@@ -7,8 +7,13 @@ public struct SettingsView: View {
     @EnvironmentObject private var store: HearthAppStore
     @Environment(\.hearthPalette) private var palette
     @Environment(\.hearthLayoutMode) private var layoutMode
-    @Environment(\.hearthLayoutMetrics) private var metrics
     @Environment(\.dismiss) private var dismiss
+
+    @State private var confirmReset = false
+    @State private var showGuide = false
+    @State private var reviewDownloaded = false
+    @State private var pendingSort = Set<String>()
+    @State private var pendingProfile = UUID()
 
     public init() {}
 
@@ -16,18 +21,63 @@ public struct SettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    AccountSettings()
+                    VStack(alignment: .leading, spacing: 8) {
+                        sectionCaption(store.connected ? "AI MODELS" : "PREVIEW AI MODELS")
+                        ModelLinks()
+                        let downloaded = store.unclassifiedForCurrentModel
+                        if !downloaded.isEmpty {
+                            Button("Sort downloaded mail (\(downloaded.count))") {
+                                pendingSort = Set(downloaded)
+                                pendingProfile = store.profile(.decision).revision
+                                reviewDownloaded = true
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("sortDownloaded")
+                            .confirmationDialog("Sort \(pendingSort.count) conversations?", isPresented: $reviewDownloaded,
+                                                titleVisibility: .visible) {
+                                Button("Sort with \(store.profile(.decision).model)") {
+                                    store.classifyDownloaded(pendingSort, profileID: pendingProfile)
+                                }
+                            } message: {
+                                Text("Send each subject and up to 1,200 characters of message text to \(store.profile(.decision).host). Your provider may charge for these requests.")
+                            }
+                        }
+                        if let issue = store.connection?.modelProblem {
+                            Text(issue).font(.footnote).foregroundStyle(palette.danger)
+                            Button("Retry sorting") { store.startDecisions() }
+                        }
+                    }
                     appearanceSection
                     mailSection
                     calendarSection
                     organizationSection
                     privacySection
+                    if !store.connected { demoSection }
+                    else {
+                        let info = Bundle.main.infoDictionary
+                        let version = info?["CFBundleShortVersionString"] as? String ?? ""
+                        let build = info?["CFBundleVersion"] as? String ?? ""
+                        Text("Hearth Mail \(version) (\(build)) · Connected beta")
+                            .font(.footnote)
+                            .foregroundStyle(palette.muted)
+                    }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, metrics.hasTrailingCoverCutout ? max(18, metrics.coverCutoutClearHeight - 58) : 18)
-                .padding(.bottom, 18)
+                .padding(.vertical, 18)
             }
-            .ignoresSafeArea(.container, edges: metrics.hasTrailingCoverCutout ? .trailing : [])
             .background(palette.paper.ignoresSafeArea())
+            .sheet(isPresented: $showGuide) {
+                BetaGuide(buttonTitle: "Back to Settings") { showGuide = false }
+            }
+            .confirmationDialog("Reset sample mail and events?", isPresented: $confirmReset, titleVisibility: .visible) {
+                Button("Reset demo", role: .destructive) { store.resetDemo() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This clears drafts, sent messages and activity, and restores the sample sweep rules. Your display and mail preferences stay the same.")
+            }
+            .navigationDestination(for: ModelRole.self) { ModelEditor(role: $0) }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -71,57 +121,11 @@ public struct SettingsView: View {
                                     )
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
                     .padding(3)
                     .background(palette.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .padding(14)
-
-                Divider().overlay(palette.line).padding(.leading, 14)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Layout Mode")
-                            .font(HearthTypography.controlBold)
-                            .foregroundStyle(palette.ink)
-                        Spacer()
-                        Text(layoutMode == .duo ? "Active: Duo Split" : "Active: Compact")
-                            .font(HearthTypography.timestamp)
-                            .foregroundStyle(palette.muted)
-                    }
-
-                    HStack(spacing: 4) {
-                        ForEach(HearthLayoutPreference.allCases) { pref in
-                            let isSelected = store.layoutPreference == pref
-                            Button {
-                                withAnimation(.easeOut(duration: 0.16)) {
-                                    store.layoutPreference = pref
-                                }
-                            } label: {
-                                Text(layoutOptionLabel(for: pref))
-                                    .font(isSelected ? HearthTypography.controlBold : HearthTypography.control)
-                                    .foregroundStyle(palette.ink)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.82)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .padding(.horizontal, 4)
-                                    .background(
-                                        isSelected ? palette.selected : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("settingsLayoutMode_\(pref.rawValue)")
-                        }
-                    }
-                    .padding(3)
-                    .background(palette.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                    Text("Auto adapts between Closed cover (single-pane) and Open unfolded (Duo split) postures.")
-                        .font(HearthTypography.timestamp)
-                        .foregroundStyle(palette.muted)
                 }
                 .padding(14)
 
@@ -147,11 +151,41 @@ public struct SettingsView: View {
         }
     }
 
-    private func layoutOptionLabel(for preference: HearthLayoutPreference) -> String {
-        switch preference {
-        case .auto: return "Auto"
-        case .duo: return "iPhone Duo Split"
-        case .compact: return "Compact"
+    private var demoSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionCaption("OFFLINE PREVIEW")
+            VStack(spacing: 0) {
+                Button { showGuide = true } label: {
+                    Label("How to test the preview", systemImage: "questionmark.circle")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                }
+                Divider()
+                Button {
+                    store.presentedSheet = nil
+                    _ = store.simulateIncomingMail()
+                } label: {
+                    Label("Add sample mail", systemImage: "envelope.badge")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                }
+                Divider()
+                Button(role: .destructive) { confirmReset = true } label: {
+                    Label("Reset sample data", systemImage: "arrow.counterclockwise")
+                        .foregroundStyle(palette.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                }
+            }
+            .font(HearthTypography.body)
+            .foregroundStyle(palette.ink)
+            .hearthCard()
+            let info = Bundle.main.infoDictionary
+            let version = info?["CFBundleShortVersionString"] as? String ?? ""
+            let build = info?["CFBundleVersion"] as? String ?? ""
+            Text("Hearth Mail \(version) (\(build)) · Sample data only")
+                .font(.footnote)
+                .foregroundStyle(palette.muted)
         }
     }
 
@@ -162,23 +196,25 @@ public struct SettingsView: View {
             sectionCaption("MAIL")
 
             VStack(spacing: 0) {
-                HStack {
-                    Text("Default account")
-                        .font(HearthTypography.body)
-                        .foregroundStyle(palette.ink)
-                    Spacer()
-                    Picker("Default account", selection: $store.settings.defaultAccountId) {
-                        ForEach(store.accounts) { account in
-                            Text(account.name).tag(account.id)
+                if !store.connected {
+                    HStack {
+                        Text("Default account")
+                            .font(HearthTypography.body)
+                            .foregroundStyle(palette.ink)
+                        Spacer()
+                        Picker("Default account", selection: $store.settings.defaultAccountId) {
+                            ForEach(store.accounts) { account in
+                                Text(account.name).tag(account.id)
+                            }
                         }
+                        .tint(palette.muted)
                     }
-                    .tint(palette.muted)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+
+                    Divider().overlay(palette.line).padding(.leading, 14)
+
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-
-                Divider().overlay(palette.line).padding(.leading, 14)
-
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Swipe gestures")
                         .font(HearthTypography.body)
@@ -195,38 +231,23 @@ public struct SettingsView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
 
-                Divider().overlay(palette.line).padding(.leading, 14)
+                if !store.connected {
+                    Divider().overlay(palette.line).padding(.leading, 14)
 
-                Toggle(isOn: $store.settings.automaticSorting) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("On-device AI sorting")
-                            .font(HearthTypography.body)
-                            .foregroundStyle(palette.ink)
-                        Text("Categorizes incoming mail locally. Cloud AI is off.")
-                            .font(HearthTypography.timestamp)
-                            .foregroundStyle(palette.muted)
-                    }
-                }
-                .tint(palette.archiveGreen)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-
-                Divider().overlay(palette.line).padding(.leading, 14)
-
-                HStack {
-                    Text("Notifications")
-                        .font(HearthTypography.body)
-                        .foregroundStyle(palette.ink)
-                    Spacer()
-                    Picker("Notifications", selection: $store.settings.notifications) {
-                        ForEach(NotificationSetting.allCases) { opt in
-                            Text(opt.displayName).tag(opt)
+                    Toggle(isOn: $store.settings.automaticSorting) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Automatic sorting")
+                                .font(HearthTypography.body)
+                                .foregroundStyle(palette.ink)
+                            Text("Labels new sample mail using local rules.")
+                                .font(HearthTypography.timestamp)
+                                .foregroundStyle(palette.muted)
                         }
                     }
-                    .tint(palette.muted)
+                    .tint(palette.archiveGreen)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
             }
             .hearthCard(cornerRadius: 16)
         }
@@ -237,6 +258,7 @@ public struct SettingsView: View {
     private var calendarSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionCaption("CALENDAR")
+            if store.connected { CalendarSyncButton() }
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Default view")
@@ -252,7 +274,7 @@ public struct SettingsView: View {
                                 store.calendarMode = mode
                             }
                         } label: {
-                            Text(mode.displayName)
+                            Text(mode == .threeDays && layoutMode == .duo ? "5 Days" : mode.displayName)
                                 .font(isSelected ? HearthTypography.controlBold : HearthTypography.control)
                                 .foregroundStyle(palette.ink)
                                 .frame(maxWidth: .infinity)
@@ -280,33 +302,32 @@ public struct SettingsView: View {
             sectionCaption("ORGANIZATION")
 
             VStack(spacing: 0) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Auto-Sweep mode")
-                            .font(HearthTypography.body)
-                            .foregroundStyle(palette.ink)
-                        Text(store.sweepMode.displayName)
-                            .font(HearthTypography.timestamp)
-                            .foregroundStyle(palette.muted)
-                    }
-                    Spacer()
-                    Picker("Auto-Sweep mode", selection: $store.sweepMode) {
-                        ForEach(SweepMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
+                if !store.connected {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Auto-Sweep mode")
+                                .font(HearthTypography.body)
+                                .foregroundStyle(palette.ink)
                         }
+                        Spacer()
+                        Picker("Auto-Sweep mode", selection: $store.sweepMode) {
+                            ForEach(SweepMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .tint(palette.muted)
                     }
-                    .tint(palette.muted)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+
+                    Divider().overlay(palette.line).padding(.leading, 14)
+
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-
-                Divider().overlay(palette.line).padding(.leading, 14)
-
                 Button {
                     store.presentedSheet = .autoSweep
                 } label: {
                     HStack {
-                        Text("Configure Auto-Sweep rules")
+                        Text(store.connected ? "Review sweep rules" : "Configure Auto-Sweep rules")
                             .font(HearthTypography.body)
                             .foregroundStyle(palette.ink)
                         Spacer()
@@ -341,13 +362,13 @@ public struct SettingsView: View {
                     HStack(spacing: 12) {
                         Image(systemName: "eye")
                             .font(.system(size: 15))
-                            .foregroundStyle(palette.archiveGreen)
+                            .foregroundStyle(palette.successInk)
                             .frame(width: 22)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("What Left My iPhone")
                                 .font(HearthTypography.body)
                                 .foregroundStyle(palette.ink)
-                            Text("Live local transparency log · \(store.networkLog.count) events")
+                            Text(store.connected ? "This session · \(store.networkLog.count) events" : "Demo activity · \(store.networkLog.count) events")
                                 .font(HearthTypography.timestamp)
                                 .foregroundStyle(palette.muted)
                         }
@@ -369,10 +390,10 @@ public struct SettingsView: View {
                         .foregroundStyle(palette.muted)
                         .frame(width: 22)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Local storage")
+                        Text(store.connected ? "On this device" : "Temporary data")
                             .font(HearthTypography.body)
                             .foregroundStyle(palette.ink)
-                        Text("Encrypted on device · \(store.drafts.count) drafts · \(store.sentDrafts.count) sent · \(store.scheduledDrafts.count) scheduled")
+                        Text(store.connected ? "Protected mail cache, drafts and calendar" : "This session · \(store.drafts.count) drafts · \(store.sentDrafts.count) sent · \(store.scheduledDrafts.count) scheduled")
                             .font(HearthTypography.timestamp)
                             .foregroundStyle(palette.muted)
                     }
@@ -381,23 +402,6 @@ public struct SettingsView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
 
-                Divider().overlay(palette.line).padding(.leading, 48)
-
-                Button {
-                    store.resetDemo()
-                    dismiss()
-                } label: {
-                    HStack {
-                        Text("Reset demo data")
-                            .font(HearthTypography.control)
-                            .foregroundStyle(palette.danger)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 13)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
             }
             .hearthCard(cornerRadius: 16)
         }
@@ -425,12 +429,14 @@ public struct WhatLeftMyIPhoneView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("Hearth Mail has no Hearth servers and zero telemetry. Mail sync talks only to your configured provider; sorting, sweep, and writing suggestions run locally on this iPhone.")
+                Text(store.connected
+                    ? "Recent sync and model requests in this session. The log excludes mail content and credentials."
+                    : "Sample sync entries are illustrative. Model tests use fictional text.")
                     .font(HearthTypography.body)
                     .foregroundStyle(palette.muted)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("PROVIDER SYNC (DEMO)")
+                    Text(store.connected ? "MAIL, CALENDAR & MODEL REQUESTS" : "SAMPLE SYNC & MODEL TESTS")
                         .font(HearthTypography.caption)
                         .foregroundStyle(palette.muted)
                         .tracking(1.0)
@@ -455,7 +461,9 @@ public struct WhatLeftMyIPhoneView: View {
                         .tracking(1.0)
                         .padding(.leading, 4)
 
-                    logCard(localEntries)
+                    if localEntries.isEmpty {
+                        Text("No local actions logged yet.").foregroundStyle(palette.muted)
+                    } else { logCard(localEntries) }
                 }
             }
             .padding(18)
@@ -471,7 +479,7 @@ public struct WhatLeftMyIPhoneView: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: entry.stayedOnDevice ? "iphone" : "arrow.up.arrow.down")
                         .font(.system(size: 14))
-                        .foregroundStyle(entry.stayedOnDevice ? palette.archiveGreen : palette.muted)
+                        .foregroundStyle(entry.stayedOnDevice ? palette.successInk : palette.muted)
                         .frame(width: 22)
                         .padding(.top, 2)
 

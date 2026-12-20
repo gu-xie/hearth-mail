@@ -20,12 +20,13 @@ public struct AISuggester: DraftAssistantProtocol, Sendable {
                   r.length > 0,
                   r.location != NSNotFound,
                   r.location >= 0,
-                  r.location + r.length <= nsFull.length else {
+                  Range(r, in: fullText) != nil else {
                 return nil
             }
             return r
         }()
 
+        if let selectedRange, selectedRange.length > 0, validSelection == nil { return nil }
         let targetText: String
         let scopeLabel: String
         if let range = validSelection {
@@ -63,12 +64,12 @@ public struct AISuggester: DraftAssistantProtocol, Sendable {
 
     public func apply(proposal: RewriteProposal, to fullText: String) -> String {
         if let range = proposal.selectionRange {
-            let nsFull = fullText as NSString
-            if range.location != NSNotFound,
-               range.location >= 0,
-               range.location + range.length <= nsFull.length {
-                return nsFull.replacingCharacters(in: range, with: proposal.proposedText)
-            }
+            guard let slice = Range(range, in: fullText),
+                  fullText[slice] == proposal.originalText else { return fullText }
+            return fullText.replacingCharacters(in: slice, with: proposal.proposedText)
+        }
+        guard fullText.trimmingCharacters(in: .whitespacesAndNewlines) == proposal.originalText else {
+            return fullText
         }
         return proposal.proposedText
     }

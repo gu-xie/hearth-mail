@@ -42,13 +42,19 @@ public struct ConversationView: View {
                         VStack(alignment: .leading, spacing: 16) {
                             headerSection(thread)
                             messagesSection(thread)
-                            actionsSection(thread)
+                            if isEmbedded { actionsSection(thread) }
                         }
                         .frame(maxWidth: isEmbedded ? 680 : .infinity, alignment: .leading)
                         .padding(.horizontal, readerHorizontalPadding)
                         .padding(.top, isEmbedded ? 12 : 8)
-                        .padding(.bottom, isEmbedded ? 112 : 44)
+                        .padding(.bottom, isEmbedded ? 112 : 16)
                         .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    if !isEmbedded {
+                        Divider()
+                        actionsSection(thread)
+                            .padding(.horizontal, readerHorizontalPadding)
+                            .padding(.vertical, 8)
                     }
                 }
                 .background(palette.paper.ignoresSafeArea())
@@ -111,6 +117,18 @@ public struct ConversationView: View {
             }
 
             Spacer()
+
+            if store.connected {
+                Button {
+                    store.markRead(threadId: thread.id, isRead: thread.isUnread)
+                } label: {
+                    Image(systemName: thread.isUnread ? "envelope.open" : "envelope.badge")
+                        .frame(width: 44, height: 44).foregroundStyle(palette.ink)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(thread.isUnread ? "Mark read" : "Mark unread")
+                .accessibilityIdentifier("toggleRead")
+            }
 
             Button {
                 store.toggleStar(threadId: thread.id)
@@ -281,7 +299,7 @@ public struct ConversationView: View {
                                     HStack(spacing: 12) {
                                         Image(systemName: "calendar.badge.plus")
                                             .font(.system(size: 18))
-                                            .foregroundStyle(palette.archiveGreen)
+                                            .foregroundStyle(palette.successInk)
                                             .frame(width: 34, height: 34)
                                             .background(palette.chip, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
@@ -311,7 +329,8 @@ public struct ConversationView: View {
                         .padding(14)
                     }
                 }
-                .hearthCard(cornerRadius: 16)
+                .background(isExpanded ? palette.card : palette.paper, in: RoundedRectangle(cornerRadius: 16))
+                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.line, lineWidth: 1) }
             }
         }
     }
@@ -319,62 +338,44 @@ public struct ConversationView: View {
     // MARK: - Actions Bar
 
     private func actionsSection(_ thread: MailThread) -> some View {
-        VStack(spacing: 10) {
-            HStack(spacing: metrics.isNarrowCover ? 6 : 8) {
-                if thread.isInInbox {
-                    actionPill(title: "Archive", systemImage: "archivebox") {
-                        store.archive(threadIds: [thread.id])
-                        if layoutMode == .duo && store.selectedThreadId == thread.id {
-                            store.selectNextAvailableThread(after: thread.id)
-                        }
-                    }
-                    actionPill(title: "Snooze", systemImage: "clock") {
-                        store.presentedSheet = .snooze(threadId: thread.id)
-                    }
-                } else {
-                    actionPill(title: "Move to Inbox", systemImage: "tray.and.arrow.down") {
-                        store.restoreToInbox(threadId: thread.id)
-                        if !isEmbedded {
-                            store.selectedThreadId = nil
-                        }
-                    }
-                }
-
-                actionPill(title: "Forward", systemImage: "arrowshape.turn.up.right") {
-                    store.startForward(of: thread.id)
+        HStack(spacing: 8) {
+            if thread.isInInbox {
+                tool("Archive", "archivebox") { store.archive(threadIds: [thread.id]) }
+                tool("Snooze", "clock") { store.presentedSheet = .snooze(threadId: thread.id) }
+            } else {
+                tool("Move to Inbox", "tray.and.arrow.down") {
+                    store.restoreToInbox(threadId: thread.id)
+                    if !isEmbedded { store.selectedThreadId = nil }
                 }
             }
-
+            tool("Forward", "arrowshape.turn.up.right") { store.startForward(of: thread.id) }
+            Spacer(minLength: 0)
             Button {
                 store.startReply(to: thread.id)
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrowshape.turn.up.left")
-                    Text("Reply")
-                }
+                Label("Reply", systemImage: "arrowshape.turn.up.left")
+                    .font(HearthTypography.controlBold)
+                    .lineLimit(1)
+                    .foregroundStyle(palette.paper)
+                    .frame(minWidth: 82, minHeight: 44)
+                    .padding(.horizontal, 10)
+                    .background(palette.ink, in: Capsule())
             }
-            .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("readerReply")
         }
-        .padding(.top, 6)
     }
 
-    private func actionPill(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+    private func tool(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 13))
-                Text(title)
-                    .font(HearthTypography.control)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-            .foregroundStyle(palette.ink)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, metrics.isNarrowCover ? 6 : 10)
-            .padding(.vertical, 11)
-            .background(palette.chip, in: Capsule())
+            Image(systemName: symbol)
+                .font(.body)
+                .foregroundStyle(palette.ink)
+                .frame(width: 44, height: 44)
+                .background(palette.chip, in: Circle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 }
 
@@ -409,7 +410,7 @@ public struct ConversationEmptyPaneView: View {
             if isInboxZero {
                 Image(systemName: "checkmark.circle")
                     .font(.system(size: 46, weight: .light))
-                    .foregroundStyle(palette.archiveGreen)
+                    .foregroundStyle(palette.successInk)
             } else {
                 HearthFlameIcon(size: 34, palette: palette)
                     .opacity(0.65)

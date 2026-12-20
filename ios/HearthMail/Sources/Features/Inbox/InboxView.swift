@@ -16,7 +16,6 @@ public struct InboxView: View {
     @Environment(\.hearthLayoutMode) private var layoutMode
     @Environment(\.hearthLayoutMetrics) private var metrics
     @State private var lastScrollOffset: CGFloat = 0
-    @State private var recentlyArrivedId: String? = nil
 
     private let primaryFilters: [InboxFilter] = [
         .all,
@@ -30,6 +29,12 @@ public struct InboxView: View {
         .forums
     ]
 
+    private var visibleFilters: [InboxFilter] {
+        primaryFilters.filter {
+            $0 == .all || $0 == .needsReply || $0 == store.selectedInboxFilter || store.count(for: $0) > 0
+        }
+    }
+
     public init() {}
 
     public var body: some View {
@@ -40,7 +45,18 @@ public struct InboxView: View {
 
             filterChipStrip
 
-            if store.filteredInboxThreads.isEmpty {
+            if let session = store.connection {
+                if let problem = session.problem {
+                    syncWarning(session, error: problem)
+                }
+                Group {
+                    if store.filteredInboxThreads.isEmpty { emptyStateView }
+                    else { messageList }
+                }
+                .refreshable {
+                    await store.refreshAndWait()
+                }
+            } else if store.filteredInboxThreads.isEmpty {
                 emptyStateView
             } else {
                 messageList
@@ -78,56 +94,40 @@ public struct InboxView: View {
         .accessibilityIdentifier("coverInboxHeader")
     }
 
-    // MARK: - Filter Chips + Simulate Incoming Mail
+    // MARK: - Filter chips
 
     private var filterChipStrip: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(primaryFilters) { filter in
+                    ForEach(visibleFilters) { filter in
                         let count = store.count(for: filter)
                         let isSelected = store.selectedInboxFilter == filter
                         Button {
                             withAnimation(.easeOut(duration: 0.18)) {
                                 store.selectedInboxFilter = filter
                             }
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                proxy.scrollTo(filter.id, anchor: .center)
-                            }
                         } label: {
                             HStack(spacing: 5) {
                                 Text(filter.displayName)
                                 Text("\(count)")
-                                    .opacity(isSelected ? 0.85 : 0.65)
+                                    .monospacedDigit()
+                                    .foregroundStyle(isSelected ? palette.paper : palette.muted)
                             }
                         }
                         .buttonStyle(HearthChipButtonStyle(isSelected: isSelected, palette: palette))
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .accessibilityIdentifier("inboxFilter_\(filter.id)")
                         .id(filter.id)
                     }
-
-                    Button {
-                        if let incoming = store.simulateIncomingMail() {
-                            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-                                recentlyArrivedId = incoming.id
-                            }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                                if recentlyArrivedId == incoming.id {
-                                    recentlyArrivedId = nil
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .bold))
-                            Text("Simulate mail")
-                        }
-                    }
-                    .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
-                    .accessibilityLabel("Simulate incoming mail")
                 }
                 .padding(.horizontal, metrics.isNarrowCover ? 12 : 15)
                 .padding(.vertical, 6)
+            }
+            .onChange(of: store.selectedInboxFilter) { _, filter in
+                withAnimation(.easeOut(duration: 0.18)) {
+                    proxy.scrollTo(filter.id, anchor: filter == .all ? .leading : .center)
+                }
             }
         }
     }
@@ -177,6 +177,8 @@ public struct InboxView: View {
                     )
                 }
 
+                if let session = store.connection { paging(session) }
+
                 // Bottom scroll padding: slim 24pt when Hearth button is docked in the cover rail,
                 // generous 112pt when floating over the list.
                 Color.clear
@@ -197,10 +199,26 @@ public struct InboxView: View {
     private var emptyStateView: some View {
         ScrollView {
             VStack(spacing: 16) {
-                if store.inboxThreads.isEmpty {
+                if let session = store.connection, store.inboxThreads.isEmpty,
+                   session.lastSync == nil || session.hasMore || !session.pending.isEmpty || session.problem != nil || session.busy {
+                    VStack(spacing: 12) {
+                        if session.busy {
+                            ProgressView(session.status)
+                        } else if session.problem == nil {
+                            Image(systemName: "tray").font(.largeTitle).foregroundStyle(palette.muted)
+                            Text("No more mail in this batch.").font(HearthTypography.sectionHeading)
+                            paging(session)
+                        } else {
+                            Text(session.lastSync == nil ? "Waiting for the first sync" : "Gmail hasn’t finished syncing.")
+                                .font(HearthTypography.sectionHeading)
+                        }
+                    }
+                    .foregroundStyle(palette.ink)
+                    .padding(.top, 68)
+                } else if store.inboxThreads.isEmpty {
                     Image(systemName: "checkmark.circle")
                         .font(.system(size: 52, weight: .light))
-                        .foregroundStyle(palette.archiveGreen)
+                        .foregroundStyle(palette.successInk)
                         .padding(.top, 72)
 
                     Text("You’re all caught up.")
@@ -273,12 +291,53 @@ public struct InboxView: View {
                         }
                         .buttonStyle(HearthChipButtonStyle(isSelected: true, palette: palette))
                         .padding(.top, 4)
+                        if let session = store.connection { paging(session) }
                     }
                 }
 
                 Color.clear.frame(height: metrics.hasTrailingCoverCutout ? 24 : 112)
             }
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func syncWarning(_ session: MailConnection, error: ConnectionError) -> some View {
+        Button {
+            if session.needsSignIn { store.presentedSheet = .settings }
+            else { store.refreshMailbox() }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.circle")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(error.localizedDescription)
+                    if !session.pending.isEmpty {
+                        Text("\(session.pending.count) changes waiting to sync").fontWeight(.medium)
+                    }
+                }
+                Spacer(minLength: 2)
+                Text(session.needsSignIn ? "Settings" : "Retry").fontWeight(.semibold)
+            }
+            .font(.footnote).multilineTextAlignment(.leading).foregroundStyle(palette.ink)
+            .padding(12).background(palette.chip, in: RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, metrics.horizontalPadding).padding(.bottom, 6)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("syncWarning")
+    }
+
+    @ViewBuilder private func paging(_ session: MailConnection) -> some View {
+        if session.busy {
+            ProgressView().padding(12)
+        } else if session.hasMore && session.limit < GmailClient.maximum {
+            Button("Load earlier mail") { store.refreshMailbox(loadMore: true) }
+                .buttonStyle(HearthChipButtonStyle(isSelected: false, palette: palette))
+                .padding(.top, 14)
+                .accessibilityIdentifier("loadEarlier")
+        } else if session.hasMore {
+            Text("Showing the latest \(session.limit) conversations. Earlier mail stays in Gmail.")
+                .multilineTextAlignment(.center).font(.footnote).foregroundStyle(palette.muted).padding()
+        } else if session.lastSync != nil {
+            Text(session.status).font(.footnote).foregroundStyle(palette.muted).padding(.top, 14)
         }
     }
 

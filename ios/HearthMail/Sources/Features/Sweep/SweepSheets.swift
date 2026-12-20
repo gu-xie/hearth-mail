@@ -18,7 +18,8 @@ public struct ReviewSweepSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Across all categories · Eligible read mail matching your active rules. Starred mail, deadlines, security alerts, and messages needing a reply stay in your inbox.")
+                    let account = store.accounts.first { $0.id == store.selectedAccountId }?.name ?? "All accounts"
+                    Text(store.connected ? "Only selected conversations will be archived in Gmail. Undo in History." : "\(account) · Only selected mail moves to Archive. Undo anytime in History during this session.")
                         .font(HearthTypography.body)
                         .foregroundStyle(palette.muted)
 
@@ -27,11 +28,11 @@ public struct ReviewSweepSheet: View {
                         VStack(spacing: 8) {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 28, weight: .light))
-                                .foregroundStyle(palette.archiveGreen)
+                                .foregroundStyle(palette.successInk)
                             Text("Nothing to sweep right now.")
                                 .font(HearthTypography.senderName)
                                 .foregroundStyle(palette.ink)
-                            Text("Eligible read newsletters and promotions will appear here for review.")
+                            Text("Mail that matches your enabled rules will appear here.")
                                 .font(HearthTypography.rowPreview)
                                 .foregroundStyle(palette.muted)
                                 .multilineTextAlignment(.center)
@@ -78,6 +79,8 @@ public struct ReviewSweepSheet: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("sweepThread_\(thread.id)")
+                                .accessibilityAddTraits(isChecked ? .isSelected : [])
 
                                 if idx < eligible.count - 1 {
                                     Divider().overlay(palette.line).padding(.leading, 46)
@@ -91,7 +94,7 @@ public struct ReviewSweepSheet: View {
                     let protectedList = store.protectedSweepThreads
                     if !protectedList.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("KEPT IN INBOX (PROTECTED)")
+                            Text("STAYS IN INBOX")
                                 .font(HearthTypography.caption)
                                 .foregroundStyle(palette.muted)
                                 .tracking(1.0)
@@ -100,9 +103,9 @@ public struct ReviewSweepSheet: View {
                             VStack(spacing: 0) {
                                 ForEach(Array(protectedList.enumerated()), id: \.element.thread.id) { idx, item in
                                     HStack(spacing: 10) {
-                                        Image(systemName: "shield.checkmark")
+                                        Image(systemName: "checkmark.shield")
                                             .font(.system(size: 15))
-                                            .foregroundStyle(palette.archiveGreen)
+                                            .foregroundStyle(palette.successInk)
                                             .frame(width: 22)
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(item.thread.senderName)
@@ -127,23 +130,11 @@ public struct ReviewSweepSheet: View {
                         }
                     }
 
-                    // Primary Archive batch CTA
-                    let activeSelection = eligible.map(\.id).filter { selectedIds.contains($0) }
-                    Button {
-                        store.applySweep(threadIds: activeSelection, isAutomatic: false)
-                        dismiss()
-                    } label: {
-                        Text(activeSelection.isEmpty ? "Nothing selected" : "Archive \(activeSelection.count) selected")
-                    }
-                    .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
-                    .disabled(activeSelection.isEmpty)
-                    .opacity(activeSelection.isEmpty ? 0.45 : 1.0)
-
                     Button {
                         store.presentedSheet = .autoSweep
                     } label: {
                         HStack {
-                            Text("Auto-Sweep settings")
+                            Text(store.connected ? "Sweep rules" : "Auto-Sweep settings")
                                 .font(HearthTypography.control)
                                 .foregroundStyle(palette.ink)
                             Spacer()
@@ -160,6 +151,28 @@ public struct ReviewSweepSheet: View {
                 .padding(18)
             }
             .background(palette.paper.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                let candidates = store.suggestedSweepThreads.map(\.id)
+                if !candidates.isEmpty {
+                    let selected = candidates.filter(selectedIds.contains)
+                    VStack(spacing: 8) {
+                        Button {
+                            store.applySweep(threadIds: selected)
+                            dismiss()
+                        } label: {
+                            Text(selected.isEmpty ? "Select messages" : "Archive \(selected.count) of \(candidates.count)")
+                        }
+                        .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
+                        .disabled(selected.isEmpty)
+                        .opacity(selected.isEmpty ? 0.5 : 1)
+                        .accessibilityIdentifier("confirmSweep")
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(palette.paper)
+                    .overlay(alignment: .top) { Divider() }
+                }
+            }
             .navigationTitle("Review sweep")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -171,12 +184,12 @@ public struct ReviewSweepSheet: View {
             }
             .onAppear {
                 if !didInitializeSelection {
-                    selectedIds = Set(store.suggestedSweepThreads.map(\.id))
+                    selectedIds = store.connected ? [] : Set(store.suggestedSweepThreads.map(\.id))
                     didInitializeSelection = true
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 }
@@ -195,42 +208,50 @@ public struct AutoSweepSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    // Mode selector
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("AUTOMATION MODE")
-                            .font(HearthTypography.caption)
+                    if store.connected {
+                        Text("Hearth suggests matches for review. Only mail you confirm is archived in Gmail.")
                             .foregroundStyle(palette.muted)
-                            .tracking(1.0)
-                            .padding(.leading, 4)
+                    } else {
+                        // Mode selector
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("AUTOMATION MODE")
+                                .font(HearthTypography.caption)
+                                .foregroundStyle(palette.muted)
+                                .tracking(1.0)
+                                .padding(.leading, 4)
 
-                        HStack(spacing: 4) {
-                            ForEach(SweepMode.allCases) { mode in
-                                let isSelected = store.sweepMode == mode
-                                Button {
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        store.sweepMode = mode
+                            HStack(spacing: 4) {
+                                ForEach(SweepMode.allCases) { mode in
+                                    let isSelected = store.sweepMode == mode
+                                    Button {
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            store.sweepMode = mode
+                                        }
+                                    } label: {
+                                        Text(mode.displayName)
+                                            .font(isSelected ? HearthTypography.controlBold : HearthTypography.control)
+                                            .foregroundStyle(palette.ink)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 9)
+                                            .background(
+                                                isSelected ? palette.selected : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            )
                                     }
-                                } label: {
-                                    Text(mode.displayName)
-                                        .font(isSelected ? HearthTypography.controlBold : HearthTypography.control)
-                                        .foregroundStyle(palette.ink)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 9)
-                                        .background(
-                                            isSelected ? palette.selected : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        )
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("sweepMode_\(mode.rawValue)")
+                                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                                 }
-                                .buttonStyle(.plain)
                             }
-                        }
-                        .padding(3)
-                        .background(palette.track, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            .padding(3)
+                            .background(palette.track, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
 
-                        Text(store.sweepMode.summary)
-                            .font(HearthTypography.rowPreview)
-                            .foregroundStyle(palette.muted)
-                            .padding(.horizontal, 4)
+                            Text(store.sweepMode.summary)
+                                .font(HearthTypography.rowPreview)
+                                .foregroundStyle(palette.muted)
+                                .padding(.horizontal, 4)
+                        }
+
                     }
 
                     // Intelligent rule toggles
@@ -274,7 +295,7 @@ public struct AutoSweepSheet: View {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "lock.shield")
                             .font(.system(size: 16))
-                            .foregroundStyle(palette.archiveGreen)
+                            .foregroundStyle(palette.successInk)
                             .padding(.top, 2)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Archive only · Never deletes mail")
@@ -288,22 +309,38 @@ public struct AutoSweepSheet: View {
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .hearthCard(cornerRadius: 16)
-
-                    Button {
-                        store.simulateNextDayAutoSweep()
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Text("Simulate next day Auto-Sweep")
-                            Image(systemName: "arrow.right")
-                        }
-                    }
-                    .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
                 }
                 .padding(18)
             }
             .background(palette.paper.ignoresSafeArea())
-            .navigationTitle("Auto-Sweep")
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 8) {
+                    Button {
+                        if store.sweepMode == .automatic {
+                            store.simulateNextDayAutoSweep()
+                            dismiss()
+                        } else {
+                            store.reviewSweepMatches()
+                        }
+                    } label: {
+                        HStack {
+                            switch store.sweepMode {
+                            case .suggest: Text("Review matches")
+                            case .assist: Text("Preview a sample day")
+                            case .automatic: Text("Run a sample day")
+                            }
+                            Image(systemName: "arrow.right")
+                        }
+                    }
+                    .buttonStyle(HearthPrimaryButtonStyle(palette: palette))
+                    .accessibilityIdentifier("sweepModeAction")
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .background(palette.paper)
+                .overlay(alignment: .top) { Divider() }
+            }
+            .navigationTitle(store.connected ? "Sweep rules" : "Auto-Sweep")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -313,7 +350,7 @@ public struct AutoSweepSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 }

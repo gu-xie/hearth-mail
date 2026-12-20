@@ -34,6 +34,20 @@
                ReferencedContainer = "container:HearthMail.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "7C5EB49DE257E2DCB153F23C"
+               BuildableName = "HearthMailUITests.xctest"
+               BlueprintName = "HearthMailUITests"
+               ReferencedContainer = "container:HearthMail.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -49,6 +63,16 @@
                BlueprintIdentifier = "7EA3A4313B7C1E08F4A48514"
                BuildableName = "HearthMailTests.xctest"
                BlueprintName = "HearthMailTests"
+               ReferencedContainer = "container:HearthMail.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "7C5EB49DE257E2DCB153F23C"
+               BuildableName = "HearthMailUITests.xctest"
+               BlueprintName = "HearthMailUITests"
                ReferencedContainer = "container:HearthMail.xcodeproj">
             </BuildableReference>
          </TestableReference>

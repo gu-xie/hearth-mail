@@ -605,10 +605,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 80)
         )
         XCTAssertTrue(duoClosed.hasTrailingCoverCutout)
-        XCTAssertEqual(duoClosed.topBandTrailingClearance, 92)
-        XCTAssertEqual(duoClosed.coverCutoutClearHeight, 166)
-        XCTAssertEqual(duoClosed.coverRailWidth, 80)
-        XCTAssertEqual(duoClosed.coverRailCutoutTopHeight, 172)
+        XCTAssertEqual(duoClosed.statusRailWidth, 80)
         XCTAssertFalse(duoClosed.isNarrowCover)
         XCTAssertEqual(duoClosed.horizontalPadding, 17)
         // Full-width content spans 100% of cover width
@@ -616,17 +613,14 @@ final class HearthCoreUnitTests: XCTestCase {
         XCTAssertEqual(duoClosed.splitLeftPaneWidth, 466)
         XCTAssertEqual(duoClosed.calendarInspectorPaneWidth, 466)
 
-        // Fractional trailing inset rounds up + 12pt breathing room; top inset clamps clear height >= 148
+        // Fractional trailing insets round up to the next point.
         let duoClosedFractional = HearthLayoutMetrics(
             mode: .compact,
             containerSize: CGSize(width: 466, height: 678),
             safeAreaInsets: EdgeInsets(top: 10, leading: 0, bottom: 20, trailing: 84.3)
         )
         XCTAssertTrue(duoClosedFractional.hasTrailingCoverCutout)
-        XCTAssertEqual(duoClosedFractional.topBandTrailingClearance, 97)
-        XCTAssertEqual(duoClosedFractional.coverCutoutClearHeight, 156)
-        XCTAssertEqual(duoClosedFractional.coverRailWidth, 85)
-        XCTAssertEqual(duoClosedFractional.coverRailCutoutTopHeight, 162)
+        XCTAssertEqual(duoClosedFractional.statusRailWidth, 85)
 
         let duoClosedLargeTop = HearthLayoutMetrics(
             mode: .compact,
@@ -634,8 +628,6 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 30, leading: 0, bottom: 20, trailing: 80)
         )
         XCTAssertTrue(duoClosedLargeTop.hasTrailingCoverCutout)
-        XCTAssertEqual(duoClosedLargeTop.coverCutoutClearHeight, 148)
-        XCTAssertEqual(duoClosedLargeTop.coverRailCutoutTopHeight, 152)
 
         // Exact threshold boundary (trailing == 40) must NOT trigger; > 40 must trigger
         let atThreshold = HearthLayoutMetrics(
@@ -644,10 +636,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 40)
         )
         XCTAssertFalse(atThreshold.hasTrailingCoverCutout)
-        XCTAssertEqual(atThreshold.topBandTrailingClearance, 0)
-        XCTAssertEqual(atThreshold.coverCutoutClearHeight, 0)
-        XCTAssertEqual(atThreshold.coverRailWidth, 0)
-        XCTAssertEqual(atThreshold.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(atThreshold.statusRailWidth, 0)
 
         let aboveThreshold = HearthLayoutMetrics(
             mode: .compact,
@@ -655,9 +644,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 40.5)
         )
         XCTAssertTrue(aboveThreshold.hasTrailingCoverCutout)
-        XCTAssertEqual(aboveThreshold.topBandTrailingClearance, 53)
-        XCTAssertEqual(aboveThreshold.coverRailWidth, 76)
-        XCTAssertEqual(aboveThreshold.coverRailCutoutTopHeight, 172)
+        XCTAssertEqual(aboveThreshold.statusRailWidth, 76)
 
         // Symmetric landscape safe areas (e.g. standard iPhone landscape) must NOT trigger cutout
         let symmetricLandscape = HearthLayoutMetrics(
@@ -666,10 +653,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59)
         )
         XCTAssertFalse(symmetricLandscape.hasTrailingCoverCutout)
-        XCTAssertEqual(symmetricLandscape.topBandTrailingClearance, 0)
-        XCTAssertEqual(symmetricLandscape.coverCutoutClearHeight, 0)
-        XCTAssertEqual(symmetricLandscape.coverRailWidth, 0)
-        XCTAssertEqual(symmetricLandscape.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(symmetricLandscape.statusRailWidth, 0)
 
         // Standard Compact iPhone 18 Pro (portrait): unaffected
         let compactPhone = HearthLayoutMetrics(
@@ -678,10 +662,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
         )
         XCTAssertFalse(compactPhone.hasTrailingCoverCutout)
-        XCTAssertEqual(compactPhone.topBandTrailingClearance, 0)
-        XCTAssertEqual(compactPhone.coverCutoutClearHeight, 0)
-        XCTAssertEqual(compactPhone.coverRailWidth, 0)
-        XCTAssertEqual(compactPhone.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(compactPhone.statusRailWidth, 0)
         XCTAssertEqual(compactPhone.horizontalPadding, 17)
 
         // iPhone Duo Open (.duo): never treated as cover cutout even with large trailing inset
@@ -691,12 +672,10 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 24, leading: 0, bottom: 20, trailing: 80)
         )
         XCTAssertFalse(duoOpen.hasTrailingCoverCutout)
-        XCTAssertEqual(duoOpen.topBandTrailingClearance, 0)
-        XCTAssertEqual(duoOpen.coverCutoutClearHeight, 0)
-        XCTAssertEqual(duoOpen.coverRailWidth, 0)
-        XCTAssertEqual(duoOpen.coverRailCutoutTopHeight, 0)
+        XCTAssertTrue(duoOpen.hasStatusRail)
+        XCTAssertEqual(duoOpen.statusRailWidth, 80)
         XCTAssertEqual(duoOpen.inboxListPaneWidth, 256)
-        XCTAssertEqual(duoOpen.splitLeftPaneWidth, 334)
+        XCTAssertEqual(duoOpen.splitLeftPaneWidth, 294)
     }
 
     func testCoverThumbRailGeometryAndRegressionInvariants() {
@@ -707,16 +686,15 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 80)
         )
         XCTAssertTrue(duoClosed.hasTrailingCoverCutout)
-        XCTAssertEqual(duoClosed.coverRailWidth, 80)
-        XCTAssertEqual(duoClosed.coverRailCutoutTopHeight, 172)
+        XCTAssertEqual(duoClosed.statusRailWidth, 80)
         // Hearth Flame button (56pt) centers horizontally inside the rail with >= 8pt breathing room each side
-        let flameSideInset = (duoClosed.coverRailWidth - HearthActionButton.buttonSize) / 2
+        let flameSideInset = (duoClosed.statusRailWidth - HearthActionButton.buttonSize) / 2
         XCTAssertEqual(flameSideInset, 12)
         XCTAssertGreaterThanOrEqual(flameSideInset, 8)
-        // 44pt ergonomic thumb rail buttons fit comfortably inside coverRailWidth
-        XCTAssertGreaterThanOrEqual(duoClosed.coverRailWidth, 44 + 16)
+        // 44pt ergonomic thumb rail buttons fit comfortably inside statusRailWidth
+        XCTAssertGreaterThanOrEqual(duoClosed.statusRailWidth, 44 + 16)
         // Left main canvas retains 386pt uninterrupted single-grid width
-        XCTAssertEqual(duoClosed.containerSize.width - duoClosed.coverRailWidth, 386)
+        XCTAssertEqual(duoClosed.containerSize.width - duoClosed.statusRailWidth, 386)
 
         // Trailing inset between threshold (40pt) and minimum rail width (76pt) clamps to 76pt
         let narrowCutout = HearthLayoutMetrics(
@@ -725,8 +703,8 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 60)
         )
         XCTAssertTrue(narrowCutout.hasTrailingCoverCutout)
-        XCTAssertEqual(narrowCutout.coverRailWidth, HearthLayoutMetrics.coverRailMinWidth)
-        XCTAssertGreaterThanOrEqual((narrowCutout.coverRailWidth - HearthActionButton.buttonSize) / 2, 10)
+        XCTAssertEqual(narrowCutout.statusRailWidth, HearthLayoutMetrics.coverRailMinWidth)
+        XCTAssertGreaterThanOrEqual((narrowCutout.statusRailWidth - HearthActionButton.buttonSize) / 2, 10)
 
         // Duo Open landscape (951x669pt): never activates cover rail
         let duoOpenLandscape = HearthLayoutMetrics(
@@ -735,8 +713,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 24, leading: 0, bottom: 20, trailing: 0)
         )
         XCTAssertFalse(duoOpenLandscape.hasTrailingCoverCutout)
-        XCTAssertEqual(duoOpenLandscape.coverRailWidth, 0)
-        XCTAssertEqual(duoOpenLandscape.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(duoOpenLandscape.statusRailWidth, 0)
         XCTAssertEqual(duoOpenLandscape.splitLeftPaneWidth, 475)
 
         // iPhone 18 Pro Compact (portrait & landscape): never activates cover rail
@@ -746,8 +723,7 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
         )
         XCTAssertFalse(compactPortrait.hasTrailingCoverCutout)
-        XCTAssertEqual(compactPortrait.coverRailWidth, 0)
-        XCTAssertEqual(compactPortrait.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(compactPortrait.statusRailWidth, 0)
 
         let compactLandscape = HearthLayoutMetrics(
             mode: .compact,
@@ -755,7 +731,6 @@ final class HearthCoreUnitTests: XCTestCase {
             safeAreaInsets: EdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59)
         )
         XCTAssertFalse(compactLandscape.hasTrailingCoverCutout)
-        XCTAssertEqual(compactLandscape.coverRailWidth, 0)
-        XCTAssertEqual(compactLandscape.coverRailCutoutTopHeight, 0)
+        XCTAssertEqual(compactLandscape.statusRailWidth, 0)
     }
 }

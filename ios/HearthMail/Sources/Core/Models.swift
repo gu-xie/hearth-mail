@@ -325,7 +325,7 @@ public struct MailThread: Identifiable, Equatable, Codable, Sendable {
     public let senderEmail: String
     public let subject: String
     public let preview: String
-    public let timestampLabel: String
+    public var timestampLabel: String
     public var ageDays: Int
     public var category: MailCategory
     public let defaultCategory: MailCategory
@@ -340,6 +340,7 @@ public struct MailThread: Identifiable, Equatable, Codable, Sendable {
     public var isArchived: Bool
     public var snoozedUntil: String?
     public var messages: [ThreadMessage]
+    var gmail: GmailThreadState?
 
     public var isInInbox: Bool {
         !isArchived && snoozedUntil == nil
@@ -412,11 +413,11 @@ public enum SweepMode: String, CaseIterable, Codable, Sendable, Identifiable {
     public var summary: String {
         switch self {
         case .suggest:
-            return "Group eligible mail for your review. Nothing moves until you confirm."
+            return "Review matching messages whenever you like. You choose which to archive."
         case .assist:
-            return "Prepare a daily sweep batch and ask once before archiving."
+            return "Preview a sample day. Review the batch before anything moves to Archive."
         case .automatic:
-            return "Archive eligible read mail automatically each day. Undo any run in History."
+            return "Run a sample day to archive matches immediately. Nothing runs in the background."
         }
     }
 }
@@ -464,6 +465,7 @@ public struct HistoryRecord: Identifiable, Equatable, Codable, Sendable {
     public let affectedThreadIds: [String]
     public let affectedSenders: [String]
     public var isUndone: Bool
+    var gmailInboxIDs: [String]?
 
     public init(
         id: UUID = UUID(),
@@ -499,6 +501,10 @@ public struct DraftMessage: Identifiable, Equatable, Codable, Sendable {
     public var attachments: [String]
     public var scheduledFor: String?
     public var updatedAt: Date
+    var googleOwnerID: String?
+    var gmailReply: GmailReply?
+    // Persisted before the HTTP request. Relaunch must never replay an attempt.
+    var unconfirmedSend: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -638,6 +644,7 @@ public struct CalendarEvent: Identifiable, Equatable, Codable, Sendable {
     public var relatedEmailSubject: String?
     public var invitationStatus: EventInvitationStatus
     public var tone: CalendarEventTone
+    var google: GoogleEventReference?
 
     public var endDate: Date {
         startDate.addingTimeInterval(TimeInterval(durationMinutes * 60))
@@ -768,7 +775,8 @@ public struct NetworkActivityEntry: Identifiable, Equatable, Codable, Sendable {
 
 public enum UndoToastAction: Equatable, Sendable {
     case history(UUID)
-    case cancelSend(UUID)
+    case reviewDraft(UUID)
+    case cancelSend(UUID, restoreNeedsReply: Bool)
     case cancelSchedule(UUID)
     case none
 }
@@ -778,17 +786,20 @@ public struct UndoToastState: Identifiable, Equatable, Sendable {
     public let message: String
     public let actionLabel: String?
     public let action: UndoToastAction
+    public let confirmationIcon: String?
 
     public init(
         id: UUID = UUID(),
         message: String,
         actionLabel: String? = "Undo",
-        action: UndoToastAction = .none
+        action: UndoToastAction = .none,
+        confirmationIcon: String? = nil
     ) {
         self.id = id
         self.message = message
         self.actionLabel = actionLabel
         self.action = action
+        self.confirmationIcon = confirmationIcon
     }
 }
 

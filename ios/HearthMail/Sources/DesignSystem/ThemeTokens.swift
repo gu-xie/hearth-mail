@@ -32,6 +32,16 @@ public struct HearthPalette: Sendable, Equatable {
     public let isDark: Bool
     public let isHighContrast: Bool
 
+    // The swipe fills sit behind white text. Icons on graphite cards need
+    // separate, lighter foreground colors.
+    public var successInk: Color {
+        isDark ? Color(hex: isHighContrast ? 0xAEFFE3 : 0x89E4C5) : archiveGreen
+    }
+
+    public var snoozeInk: Color {
+        isDark ? Color(hex: isHighContrast ? 0xE0E7FF : 0xBDCFFF) : snoozeSlate
+    }
+
     public static func resolve(
         colorScheme: ColorScheme,
         contrast: ColorSchemeContrast = .standard
@@ -135,9 +145,9 @@ public struct HearthPalette: Sendable, Equatable {
         fabTop: Color(hex: 0x383B42),
         fabBottom: Color(hex: 0x232529),
         fabInk: Color(hex: 0xFFFFFF),
-        sendEmerald: Color(hex: 0x0A8F64),
-        archiveGreen: Color(hex: 0x2E8F74),
-        snoozeSlate: Color(hex: 0x7384B5),
+        sendEmerald: Color(hex: 0x055C40),
+        archiveGreen: Color(hex: 0x165E4A),
+        snoozeSlate: Color(hex: 0x3D496E),
         danger: Color(hex: 0xFFB8B2),
         diffRemovedBackground: Color(hex: 0xDD7254).opacity(0.28),
         diffAddedBackground: Color(hex: 0x32B497).opacity(0.30),

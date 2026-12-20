@@ -21,7 +21,7 @@ public struct RootNavigationView: View {
         return store.accounts.first(where: { $0.id == accountId })?.name
     }
 
-    private var ignoresTrailingSafeAreaForCover: Bool {
+    private var usesTrailingStatusRail: Bool {
         rawSafeAreaInsets.trailing > HearthLayoutMetrics.trailingCoverCutoutThreshold
             && rawSafeAreaInsets.leading < 20
     }
@@ -63,6 +63,13 @@ public struct RootNavigationView: View {
                     .onChange(of: layoutMode) { _, newMode in
                         store.handleLayoutModeChange(to: newMode)
                     }
+                    .onChange(of: store.selectedAccountId) { _, _ in
+                        store.selectedInboxFilter = .all
+                        store.selectedThreadId = nil
+                        if layoutMode == .duo && store.activeTab == .inbox {
+                            store.selectNextAvailableThread()
+                        }
+                    }
                     .onChange(of: store.selectedInboxFilter) { _, _ in
                         if layoutMode == .duo && store.activeTab == .inbox {
                             if let current = store.selectedThreadId,
@@ -75,15 +82,34 @@ public struct RootNavigationView: View {
                     }
                     .sheet(item: $store.presentedSheet) { sheet in
                         sheetDestination(for: sheet)
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                // Keep Undo within reach even if a second sheet opens.
+                                if store.presentedSheet?.id == sheet.id {
+                                    if let delivery = store.delivery {
+                                        SendBanner(delivery: delivery)
+                                            .padding(.vertical, 6)
+                                    } else if let toast = store.undoToast, case .reviewDraft(let id) = toast.action,
+                                              case .compose(let draft) = sheet, draft.id != id {
+                                        // The other draft stays in place. Show where to find
+                                        // the first message without offering a destructive swap.
+                                        Text(toast.message)
+                                            .font(HearthTypography.control)
+                                            .foregroundStyle(palette.ink)
+                                            .multilineTextAlignment(.center)
+                                            .padding(.horizontal, 16)
+                                            .padding(.vertical, 10)
+                                            .accessibilityIdentifier("savedSendNotice")
+                                    }
+                                }
+                            }
                             .environmentObject(store)
                             .environment(\.hearthLayoutMode, layoutMode)
-                            .environment(\.hearthLayoutMetrics, metrics)
+                            .environment(\.hearthLayoutMetrics, metrics.sheetMetrics)
                             .applyHearthTheme()
                             .preferredColorScheme(store.settings.theme.preferredColorScheme)
-                            .ignoresSafeArea(.container, edges: metrics.hasTrailingCoverCutout ? .trailing : [])
                     }
             }
-            .ignoresSafeArea(.container, edges: ignoresTrailingSafeAreaForCover ? .trailing : [])
+            .ignoresSafeArea(.container, edges: usesTrailingStatusRail ? .trailing : [])
         }
     }
 
@@ -103,26 +129,25 @@ public struct RootNavigationView: View {
         ZStack(alignment: .bottom) {
             palette.paper.ignoresSafeArea()
 
-            if metrics.hasTrailingCoverCutout {
-                // iPhone Duo Closed cover display: uninterrupted left main canvas + dedicated Right-Edge Thumb Rail
+            if metrics.hasStatusRail {
+                // Only the rail extends into the trailing inset, including in
+                // the open two-pane workspace. Scrolling content stays clear.
                 HStack(spacing: 0) {
                     ZStack(alignment: .bottom) {
-                        compactWorkspace
+                        if layoutMode == .duo {
+                            VStack(spacing: 0) {
+                                headerBar(layoutMode: layoutMode, metrics: metrics)
+                                duoWorkspace(metrics: metrics)
+                            }
+                        } else {
+                            compactWorkspace
+                        }
 
-                        if let threadId = store.selectedThreadId {
+                        if layoutMode == .compact, store.activeTab != .calendar, let threadId = store.selectedThreadId {
                             ConversationView(threadId: threadId)
                                 .environment(\.hearthIsEmbeddedInSplit, false)
                                 .transition(.move(edge: .trailing))
                                 .zIndex(2)
-                        }
-
-                        if let toast = store.undoToast {
-                            undoToastBanner(toast)
-                                .frame(maxWidth: .infinity)
-                                .padding(.horizontal, 14)
-                                .padding(.bottom, 20)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
-                                .zIndex(3)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -147,33 +172,27 @@ public struct RootNavigationView: View {
                     }
                 }
 
-                // Undo toast (sits cleanly above the floating Hearth button)
-                if let toast = store.undoToast {
-                    undoToastBanner(toast)
-                        .frame(maxWidth: layoutMode == .duo ? 440 : .infinity)
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, (layoutMode == .duo || store.selectedThreadId == nil) ? 88 : 24)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .zIndex(2)
-                }
-
                 // Single persistent floating Hearth Action Button anchored at bottom-right
-                if layoutMode == .duo || store.selectedThreadId == nil {
+                if layoutMode == .duo || store.activeTab == .calendar || store.selectedThreadId == nil {
                     HearthActionButton()
                         .zIndex(3)
                 }
 
                 // Full-screen Conversation reader overlay in Compact mode only
-                if layoutMode == .compact, let threadId = store.selectedThreadId {
+                if layoutMode == .compact, store.activeTab != .calendar, let threadId = store.selectedThreadId {
                     ConversationView(threadId: threadId)
                         .environment(\.hearthIsEmbeddedInSplit, false)
                         .transition(.move(edge: .trailing))
                         .zIndex(4)
                 }
             }
+
+            UndoBanner()
+                .padding(.trailing, metrics.statusRailWidth)
+                .accessibilityHidden(store.presentedSheet != nil)
+                .zIndex(5)
         }
         .animation(.easeOut(duration: 0.22), value: store.selectedThreadId)
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: store.undoToast?.id)
     }
 
     // MARK: - Compact Single-Pane Workspace (Preserved 100%)
@@ -241,6 +260,7 @@ public struct RootNavigationView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("duoInboxSplitContainer")
     }
 
@@ -271,6 +291,7 @@ public struct RootNavigationView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("duoMailCalendarSplitContainer")
     }
 
@@ -369,49 +390,51 @@ public struct RootNavigationView: View {
 
             Spacer(minLength: 6)
 
-            HStack(spacing: metrics.isNarrowCover ? 4 : 6) {
-                Button {
-                    store.isActionMenuOpen = false
-                    store.presentedSheet = .mailboxes
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "tray.2")
-                            .font(.system(size: 16, weight: .medium))
-                        if let accountName = activeAccountName {
-                            Text(accountName)
-                                .font(HearthTypography.tag)
-                                .lineLimit(1)
+            if !metrics.hasStatusRail {
+                HStack(spacing: metrics.isNarrowCover ? 4 : 6) {
+                    Button {
+                        store.isActionMenuOpen = false
+                        store.presentedSheet = .mailboxes
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "tray.2")
+                                .font(.system(size: 16, weight: .medium))
+                            if let accountName = activeAccountName {
+                                Text(accountName)
+                                    .font(HearthTypography.tag)
+                                    .lineLimit(1)
+                            }
                         }
-                    }
-                    .foregroundStyle(palette.ink)
-                    .padding(.horizontal, activeAccountName == nil ? 0 : 9)
-                    .frame(minWidth: 36, minHeight: 36)
-                    .background(
-                        activeAccountName == nil ? Color.clear : palette.chip,
-                        in: Capsule()
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("headerMailboxesButton")
-                .accessibilityLabel("Mailboxes")
-
-                Button {
-                    store.isActionMenuOpen = false
-                    store.presentedSheet = .settings
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(palette.ink)
-                        .frame(width: 36, height: 36)
+                        .padding(.horizontal, activeAccountName == nil ? 0 : 9)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(
+                            activeAccountName == nil ? Color.clear : palette.chip,
+                            in: Capsule()
+                        )
                         .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("headerMailboxesButton")
+                    .accessibilityLabel("Mailboxes")
+
+                    Button {
+                        store.isActionMenuOpen = false
+                        store.presentedSheet = .settings
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(palette.ink)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("headerSettingsButton")
+                    .accessibilityLabel("Settings")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("headerSettingsButton")
-                .accessibilityLabel("Settings")
-            }
-            .alignmentGuide(.firstTextBaseline) { d in
-                d[VerticalAlignment.center] + 6
+                .alignmentGuide(.firstTextBaseline) { d in
+                    d[VerticalAlignment.center] + 6
+                }
             }
         }
         .padding(.horizontal, metrics.horizontalPadding)
@@ -446,36 +469,6 @@ public struct RootNavigationView: View {
         }
     }
 
-    // MARK: - Undo Toast
-
-    private func undoToastBanner(_ toast: UndoToastState) -> some View {
-        HStack(spacing: 12) {
-            Text(toast.message)
-                .font(HearthTypography.control)
-                .foregroundStyle(palette.paper)
-                .lineLimit(2)
-
-            Spacer(minLength: 8)
-
-            if let label = toast.actionLabel {
-                Button(label) {
-                    store.performToastUndo()
-                }
-                .font(HearthTypography.controlBold)
-                .foregroundStyle(palette.paper)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(palette.paper.opacity(0.16), in: Capsule())
-                .accessibilityIdentifier("undoToastButton")
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .background(palette.ink, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .shadow(color: Color.black.opacity(palette.isDark ? 0.45 : 0.22), radius: 12, x: 0, y: 5)
-        .accessibilityIdentifier("undoToastBanner")
-    }
-
     // MARK: - Sheet Routing
 
     @ViewBuilder
@@ -486,7 +479,11 @@ public struct RootNavigationView: View {
         case .settings:
             SettingsView()
         case .compose(let draft):
-            ComposeView(draft: draft)
+            if #available(iOS 18.0, *) {
+                ComposeView(draft: draft).presentationSizing(.page)
+            } else {
+                ComposeView(draft: draft)
+            }
         case .reviewSweep:
             ReviewSweepSheet()
         case .autoSweep:
@@ -502,5 +499,144 @@ public struct RootNavigationView: View {
         case .eventDetail(let eventId):
             EventDetailSheet(eventId: eventId)
         }
+    }
+}
+
+// Observe toast changes outside the GeometryReader's layout pass. The banner
+// stays mounted while the list removes a row or a sheet closes above it.
+private struct UndoBanner: View {
+    @EnvironmentObject private var store: HearthAppStore
+    @Environment(\.hearthPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hearthLayoutMetrics) private var metrics
+
+    var body: some View {
+        let reader = metrics.mode == .compact && store.selectedThreadId != nil && store.activeTab != .calendar
+        let toastInset: CGFloat = metrics.hasStatusRail ? (reader ? 78 : 20) : 88
+        let sendInset: CGFloat = reader ? 78 : HearthActionButton.bottomInset + 4
+        let flameInset: CGFloat = reader || metrics.hasStatusRail || metrics.mode == .duo ? 0 : HearthActionButton.buttonSize
+        ZStack(alignment: .bottom) {
+            if let toast = store.undoToast, toast.confirmationIcon == nil, !store.isActionMenuOpen {
+                undoToastBanner(toast)
+                    .frame(maxWidth: metrics.mode == .duo ? 440 : .infinity)
+                    .padding(.bottom, store.delivery == nil ? toastInset : sendInset + 58)
+                    .id(toast.id)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 10)))
+            }
+            if let delivery = store.delivery, store.presentedSheet == nil {
+                SendBanner(delivery: delivery)
+                    .id(delivery.id)
+                    .padding(.trailing, flameInset)
+                    .padding(.bottom, sendInset)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 10)))
+            } else if let toast = store.undoToast, let icon = toast.confirmationIcon {
+                Label(toast.message, systemImage: icon)
+                    .font(HearthTypography.controlBold)
+                    .foregroundStyle(palette.paper)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 48)
+                    .background(palette.ink, in: Capsule())
+                    .shadow(color: Color.black.opacity(palette.isDark ? 0.45 : 0.20), radius: 10, y: 4)
+                    .padding(.trailing, flameInset)
+                    .padding(.bottom, sendInset)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 14)
+        .animation(.easeOut(duration: 0.16), value: store.delivery?.id)
+        .animation(.easeOut(duration: 0.16), value: store.undoToast?.id)
+    }
+
+    private func undoToastBanner(_ toast: UndoToastState) -> some View {
+        HStack(spacing: 12) {
+            Text(toast.message)
+                .font(HearthTypography.control)
+                .foregroundStyle(palette.paper)
+                .lineLimit(2)
+
+            Spacer(minLength: 8)
+
+            if let label = toast.actionLabel {
+                Button {
+                    guard store.undoToast?.id == toast.id else { return }
+                    store.performToastUndo()
+                } label: {
+                    Text(label)
+                        .font(HearthTypography.controlBold)
+                        .foregroundStyle(palette.paper)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(palette.paper.opacity(0.16), in: Capsule())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("undoToastButton")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, toast.actionLabel == nil ? 14 : 4)
+        .background(palette.ink, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: Color.black.opacity(palette.isDark ? 0.45 : 0.22), radius: 12, x: 0, y: 5)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("undoToastBanner")
+    }
+}
+
+/// Independent of ordinary Undo so archiving a conversation can't hide Undo Send.
+private struct SendBanner: View {
+    @EnvironmentObject private var store: HearthAppStore
+    @Environment(\.hearthPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let delivery: GmailDelivery
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if delivery.seconds > 0 {
+                ZStack {
+                    Circle().stroke(palette.paper.opacity(0.24), lineWidth: 2)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(delivery.seconds) / CGFloat(GmailDelivery.undoSeconds))
+                        .stroke(palette.paper, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: delivery.seconds)
+                    Text("\(delivery.seconds)").font(.caption.bold().monospacedDigit())
+                }
+                .frame(width: 22, height: 22)
+                .accessibilityHidden(true)
+            } else {
+                ProgressView().controlSize(.small).tint(palette.paper)
+            }
+            Text("Sending…")
+                .font(HearthTypography.control)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityValue(delivery.seconds > 0 ? "\(delivery.seconds) seconds to undo" : "")
+            if !delivery.submitted {
+                Button {
+                    store.undoGmailSend(attempt: delivery.id)
+                } label: {
+                    Text("Undo")
+                        .font(HearthTypography.controlBold)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(palette.paper.opacity(0.16), in: Capsule())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Undo send")
+                .accessibilityIdentifier("undoGmailSend")
+            }
+        }
+        .foregroundStyle(palette.paper)
+        .padding(.leading, 16)
+        .padding(.trailing, delivery.submitted ? 16 : 7)
+        .frame(minHeight: 48)
+        .background(palette.ink, in: Capsule())
+        .shadow(color: Color.black.opacity(palette.isDark ? 0.45 : 0.20), radius: 10, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("gmailSendBanner")
     }
 }
