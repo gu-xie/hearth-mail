@@ -226,6 +226,9 @@ const BASE_STYLE = `
     overflow-x: auto;
     overflow-y: hidden !important;
   }
+  html[data-hearth-frame] > body {
+    position: relative !important;
+  }
   img { max-width: 100%; height: auto; }
   img[data-hearth-src], img[data-hearth-cid] { display: none !important; }
   table { max-width: 100%; }
@@ -245,6 +248,267 @@ function contentSecurityPolicy(allowRemoteImages: boolean): string {
 
 function escapeAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+}
+
+const VIEWPORT_OR_FIXED_CSS_FAST_RE =
+  /(?:\d[dsl]?v(?:h|b|min|max)(?![a-z0-9_-])|\bposition\s*:\s*(?:fixed|sticky)\b)/i;
+const VIEWPORT_HEIGHT_UNIT_RE =
+  /(^|[^a-z0-9_-])(-?(?:\d+\.?\d*|\.\d+))([dsl]?v(?:h|b|min|max))(?![a-z0-9_-])/gi;
+const HEIGHT_SIZING_FALLBACK: Record<string, string> = {
+  height: "auto",
+  "block-size": "auto",
+  "min-height": "0",
+  "min-block-size": "0",
+  "max-height": "none",
+  "max-block-size": "none",
+};
+
+/**
+ * Replaces viewport-height units outside CSS comments, quoted strings, and `url(...)`.
+ */
+function mapCssValueOutsideTokens(
+  input: string,
+  transform: (chunk: string) => string,
+): string {
+  let out = "";
+  let plainStart = 0;
+  let i = 0;
+  const len = input.length;
+
+  while (i < len) {
+    const ch = input[i];
+    if (ch === "/" && input[i + 1] === "*") {
+      if (i > plainStart) out += transform(input.slice(plainStart, i));
+      const end = input.indexOf("*/", i + 2);
+      const next = end === -1 ? len : end + 2;
+      out += input.slice(i, next);
+      i = next;
+      plainStart = i;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (i > plainStart) out += transform(input.slice(plainStart, i));
+      const quote = ch;
+      let j = i + 1;
+      while (j < len) {
+        if (input[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (input[j] === quote) {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      out += input.slice(i, j);
+      i = j;
+      plainStart = i;
+      continue;
+    }
+    if (
+      (ch === "u" || ch === "U") &&
+      input.slice(i, i + 4).toLowerCase() === "url(" &&
+      (i === 0 || !/[a-z0-9_-]/i.test(input[i - 1]))
+    ) {
+      if (i > plainStart) out += transform(input.slice(plainStart, i));
+      let j = i + 4;
+      let depth = 1;
+      while (j < len && depth > 0) {
+        const c = input[j];
+        if (c === "\\") {
+          j += 2;
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          const q = c;
+          j += 1;
+          while (j < len) {
+            if (input[j] === "\\") {
+              j += 2;
+              continue;
+            }
+            if (input[j] === q) {
+              j += 1;
+              break;
+            }
+            j += 1;
+          }
+          continue;
+        }
+        if (c === "(") depth += 1;
+        else if (c === ")") depth -= 1;
+        j += 1;
+      }
+      out += input.slice(i, j);
+      i = j;
+      plainStart = i;
+      continue;
+    }
+    i += 1;
+  }
+
+  if (plainStart < len) {
+    out += transform(input.slice(plainStart));
+  }
+  return out;
+}
+
+function rewriteDeclaration(rawDecl: string): string {
+  // Find the first `:` outside comments, quoted strings, and parentheses.
+  let colonIdx = -1;
+  let parenDepth = 0;
+  for (let i = 0; i < rawDecl.length; i += 1) {
+    const ch = rawDecl[i];
+    if (ch === "/" && rawDecl[i + 1] === "*") {
+      const end = rawDecl.indexOf("*/", i + 2);
+      if (end === -1) break;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i += 1;
+      while (i < rawDecl.length) {
+        if (rawDecl[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (rawDecl[i] === quote) break;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth > 0) parenDepth -= 1;
+      continue;
+    }
+    if (ch === ":" && parenDepth === 0) {
+      colonIdx = i;
+      break;
+    }
+  }
+  if (colonIdx === -1) return rawDecl;
+
+  const propRaw = rawDecl.slice(0, colonIdx);
+  const propName = propRaw
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .trim()
+    .toLowerCase();
+  if (!propName || !/^[a-z-]+$/.test(propName)) return rawDecl;
+
+  const valRaw = rawDecl.slice(colonIdx + 1);
+  if (propName === "position") {
+    const nextVal = mapCssValueOutsideTokens(valRaw, (chunk) =>
+      chunk.replace(/\b(?:fixed|sticky)\b/gi, "static"),
+    );
+    return nextVal === valRaw ? rawDecl : `${propRaw}:${nextVal}`;
+  }
+
+  let hasViewportHeightUnit = false;
+  mapCssValueOutsideTokens(valRaw, (chunk) => {
+    VIEWPORT_HEIGHT_UNIT_RE.lastIndex = 0;
+    if (VIEWPORT_HEIGHT_UNIT_RE.test(chunk)) {
+      hasViewportHeightUnit = true;
+    }
+    return chunk;
+  });
+  if (!hasViewportHeightUnit) return rawDecl;
+
+  const fallback = HEIGHT_SIZING_FALLBACK[propName];
+  if (fallback !== undefined) {
+    const leadingSpace = valRaw.match(/^\s*/)?.[0] ?? "";
+    const trailingSpace = valRaw.match(/\s*$/)?.[0] ?? "";
+    const hasImportant = /!\s*important\s*$/i.test(
+      valRaw.replace(/\/\*[\s\S]*?\*\//g, "").trim(),
+    );
+    return `${propRaw}:${leadingSpace}${fallback}${hasImportant ? " !important" : ""}${trailingSpace}`;
+  }
+
+  const nextVal = mapCssValueOutsideTokens(valRaw, (chunk) =>
+    chunk.replace(
+      VIEWPORT_HEIGHT_UNIT_RE,
+      (_match, prefix: string, numStr: string, unit: string) => {
+        const lowerUnit = unit.toLowerCase();
+        if (lowerUnit.endsWith("min") || lowerUnit.endsWith("max")) {
+          return `${prefix}${numStr}vw`;
+        }
+        const numeric = Number.parseFloat(numStr);
+        if (!Number.isFinite(numeric)) return `${prefix}0px`;
+        return `${prefix}${Math.round(numeric * 6)}px`;
+      },
+    ),
+  );
+  return nextVal === valRaw ? rawDecl : `${propRaw}:${nextVal}`;
+}
+
+/**
+ * Neutralizes viewport-height CSS units (`vh`/`dvh`/`svh`/`lvh`/`vb`/`vmin`/`vmax`) and
+ * `position: fixed|sticky` in sender stylesheets and inline styles. Inside an auto-resizing
+ * iframe, `100vh` resolves to the iframe's own height and creates a runaway infinite growth loop.
+ */
+export function neutralizeViewportHeightCss(css: string): string {
+  if (!css || !VIEWPORT_OR_FIXED_CSS_FAST_RE.test(css)) return css;
+
+  let out = "";
+  let segStart = 0;
+  let parenDepth = 0;
+  let i = 0;
+  const len = css.length;
+
+  while (i < len) {
+    const ch = css[i];
+    if (ch === "/" && css[i + 1] === "*") {
+      const end = css.indexOf("*/", i + 2);
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i += 1;
+      while (i < len) {
+        if (css[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (css[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth > 0) parenDepth -= 1;
+      i += 1;
+      continue;
+    }
+    if (parenDepth === 0 && (ch === "{" || ch === ";" || ch === "}")) {
+      const segment = css.slice(segStart, i);
+      // Only rewrite declarations (terminated by `;` or `}`), never selectors preceding `{`.
+      out += ch === "{" ? segment : rewriteDeclaration(segment);
+      out += ch;
+      i += 1;
+      segStart = i;
+      continue;
+    }
+    i += 1;
+  }
+
+  if (segStart < len) {
+    out += rewriteDeclaration(css.slice(segStart));
+  }
+  return out;
 }
 
 /** Sanitizes an HTML email body and wraps it in a locked-down `srcdoc` document. */
@@ -372,6 +636,13 @@ export function prepareEmailHtml(
       node.removeAttribute("href");
       node.removeAttribute("xlink:href");
     }
+    const inlineStyle = node.getAttribute("style");
+    if (inlineStyle) {
+      const safeStyle = neutralizeViewportHeightCss(inlineStyle);
+      if (safeStyle !== inlineStyle) {
+        node.setAttribute("style", safeStyle);
+      }
+    }
   };
 
   DOMPurify.addHook("afterSanitizeAttributes", holdBackRemote);
@@ -391,7 +662,10 @@ export function prepareEmailHtml(
   // Keep the sender's `<style>` blocks (they usually sit in `<head>`) and the body markup.
   const styles = [...doc.querySelectorAll("style")]
     // A literal `</style` inside the CSS must not close our wrapper early.
-    .map((s) => `<style>${(s.textContent ?? "").replace(/<\/(style)/gi, "<\\/$1")}</style>`)
+    .map(
+      (s) =>
+        `<style>${neutralizeViewportHeightCss(s.textContent ?? "").replace(/<\/(style)/gi, "<\\/$1")}</style>`,
+    )
     .join("");
   doc.querySelectorAll("style").forEach((s) => s.remove());
   const body = doc.querySelector("body");

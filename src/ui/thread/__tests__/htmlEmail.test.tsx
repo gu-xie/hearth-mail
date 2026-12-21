@@ -5,7 +5,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HtmlEmailBody, linkTargetForClick, measureEmailDocumentHeight } from "../HtmlEmailBody";
-import { extractCidReferences, hasRenderableHtml, normalizeCid, prepareEmailHtml } from "../htmlEmail";
+import {
+  extractCidReferences,
+  hasRenderableHtml,
+  neutralizeViewportHeightCss,
+  normalizeCid,
+  prepareEmailHtml,
+} from "../htmlEmail";
 
 const NEWSLETTER = `<!doctype html><html><head>
 <meta http-equiv="refresh" content="0;url=https://evil.example/">
@@ -992,6 +998,146 @@ describe("HtmlEmailBody", () => {
     expect(allowedSrcdoc).toContain('src="http://images.example.com/banner.png"');
     expect(allowedSrcdoc).toContain('src="https://cdn.example.com/hero.png"');
     expect(allowedSrcdoc).toContain('src="http://track.example.com/1x1.gif"');
+  });
+
+  it("neutralizes viewport-height CSS units and fixed/sticky positioning across style blocks and inline styles", () => {
+    expect(
+      neutralizeViewportHeightCss(
+        '.wrap{min-height:100vh !important;height:calc(100dvh - 20px);max-height:100svh;padding:5vh 0;font-size:2vmax;position:fixed}/* height:100vh */.note::after{content:"100vh fixed"}',
+      ),
+    ).toBe(
+      '.wrap{min-height:0 !important;height:auto;max-height:none;padding:30px 0;font-size:2vw;position:static}/* height:100vh */.note::after{content:"100vh fixed"}',
+    );
+
+    const auth0LikeHtml = `<!doctype html><html><head>
+      <style>
+        .bg { min-height: 100vh; background: #f4f4f7; padding: 4vh 0; }
+        .overlay { position: fixed; inset: 0; }
+        @media (max-width: 600px) { .card { height: 100dvh; } }
+      </style>
+    </head><body>
+      <div id="wrap" class="bg" style="min-height: 100vh; padding-top: 5vh; position: sticky;">
+        <table style="width:100%; height: 100vh;"><tr><td valign="middle">Your code: 123456</td></tr></table>
+      </div>
+    </body></html>`;
+    const prepared = prepareEmailHtml(auth0LikeHtml, { allowRemoteImages: true });
+    expect(prepared.document).not.toMatch(/\b100(?:d|s|l)?vh\b/i);
+    expect(prepared.document).not.toMatch(/position\s*:\s*(?:fixed|sticky)/i);
+    expect(prepared.document).toContain("min-height: 0;");
+    expect(prepared.document).toContain("height: auto;");
+    expect(prepared.document).toContain("position: static;");
+    expect(prepared.document).toContain("padding: 24px 0;");
+    expect(prepared.document).toContain("padding-top: 30px;");
+    expect(prepared.document).toContain("Your code: 123456");
+    // Preserves exact style tag count (1 base + 1 sender).
+    expect(prepared.document.match(/<style\b[^>]*>/g)?.length).toBe(2);
+  });
+
+  it("ignores fixed and bottom-pinned absolute children in measureEmailDocumentHeight so body padding never loops", () => {
+    const mockDoc = createIframeDoc({
+      initialBodyHeight: 200,
+      initialRootHeight: 200,
+      readyState: "complete",
+      bodyHtml:
+        '<div id="bg" style="position:absolute;top:0;bottom:0;left:0;right:0"></div>' +
+        '<div id="bar" style="position:fixed;bottom:0;height:40px"></div>' +
+        '<div id="content"><p>Code: 123456</p></div>',
+    });
+
+    const body = mockDoc.doc.body;
+    Object.defineProperty(body, "getBoundingClientRect", {
+      value: () => ({ top: 0, bottom: 200, height: 200, width: 600, left: 0, right: 600 }),
+      configurable: true,
+    });
+    const bg = mockDoc.doc.getElementById("bg")!;
+    const bar = mockDoc.doc.getElementById("bar")!;
+    const content = mockDoc.doc.getElementById("content")!;
+    Object.defineProperty(bg, "getBoundingClientRect", {
+      value: () => ({ top: 0, bottom: 200, height: 200, width: 600, left: 0, right: 600 }),
+      configurable: true,
+    });
+    Object.defineProperty(bar, "getBoundingClientRect", {
+      value: () => ({ top: 160, bottom: 200, height: 40, width: 600, left: 0, right: 600 }),
+      configurable: true,
+    });
+    Object.defineProperty(content, "getBoundingClientRect", {
+      value: () => ({ top: 4, bottom: 180, height: 176, width: 600, left: 0, right: 600 }),
+      configurable: true,
+    });
+    const origGetComputedStyle = mockDoc.doc.defaultView?.getComputedStyle;
+    const styleSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element) => {
+      if (el === body) return { paddingBottom: "8px", position: "relative", bottom: "auto" } as CSSStyleDeclaration;
+      if (el === bg) return { position: "absolute", bottom: "0px" } as CSSStyleDeclaration;
+      if (el === bar) return { position: "fixed", bottom: "0px" } as CSSStyleDeclaration;
+      if (el === content) return { position: "static", bottom: "auto" } as CSSStyleDeclaration;
+      return origGetComputedStyle ? origGetComputedStyle(el) : ({} as CSSStyleDeclaration);
+    });
+    try {
+      // Without skipping fixed/bottom-pinned absolute elements, `200 + 8 = 208` would grow forever.
+      expect(measureEmailDocumentHeight(mockDoc.doc, 200)).toBe(200);
+    } finally {
+      styleSpy.mockRestore();
+    }
+  });
+
+  it("halts consecutive resize-observer-only runaway growth loops while allowing media/width growth", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const { flushFrame } = createControlledRaf();
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+
+    let currentDoc: Document | null = null;
+    vi.spyOn(HTMLIFrameElement.prototype, "contentDocument", "get").mockImplementation(
+      () => currentDoc,
+    );
+
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(<HtmlEmailBody html='<p>Auth0 code</p><img id="logo" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">' openLink={() => {}} />);
+    });
+
+    const frame = document.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    const mockDoc = createIframeDoc({
+      initialBodyHeight: 200,
+      readyState: "complete",
+      bodyHtml: '<p>Auth0 code</p><img id="logo" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">',
+    });
+    Object.defineProperty(frame, "clientHeight", {
+      get: () => Number.parseInt(frame.style.height || "180", 10),
+      configurable: true,
+    });
+    currentDoc = mockDoc.doc;
+
+    await flushFrame();
+    await flushFrame();
+    expect(frame.style.height).toBe("200px");
+
+    const docResizeObs = MockResizeObserver.instances.find(
+      (obs) => obs.observed.has(mockDoc.doc.body) && obs.observed.has(mockDoc.doc.documentElement),
+    )!;
+    expect(docResizeObs).toBeDefined();
+
+    // Simulate a pathological layout growing +12px on every resize observer tick.
+    let syntheticHeight = 200;
+    for (let i = 0; i < 12; i += 1) {
+      syntheticHeight += 12;
+      mockDoc.setHeights(syntheticHeight);
+      await act(async () => {
+        docResizeObs.trigger();
+      });
+      await flushFrame();
+    }
+    // Circuit breaker halts runaway growth after 4 consecutive rapid resize-only increments (200 + 4*12 = 248).
+    expect(Number.parseInt(frame.style.height, 10)).toBe(248);
+
+    // An actual image load resets the breaker and allows legitimate expansion.
+    const logo = mockDoc.doc.getElementById("logo") as HTMLImageElement;
+    mockDoc.setHeights(420);
+    await act(async () => {
+      logo.dispatchEvent(new Event("load"));
+    });
+    await flushFrame();
+    expect(frame.style.height).toBe("420px");
   });
 });
 

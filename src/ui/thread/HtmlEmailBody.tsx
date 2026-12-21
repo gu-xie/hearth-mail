@@ -340,6 +340,21 @@ export function measureEmailDocumentHeight(
       for (let i = 0; i < body.children.length; i += 1) {
         const child = body.children[i];
         if (typeof child.getBoundingClientRect !== "function") continue;
+        let childPos = "";
+        let childBottomCss = "";
+        if (getStyle) {
+          try {
+            const cs = getStyle(child);
+            childPos = cs.position || "";
+            childBottomCss = cs.bottom || "";
+          } catch {
+            // Ignore synthetic or cross-realm documents without computed styles.
+          }
+        }
+        // Viewport-fixed or bottom-pinned absolute overlays track the iframe's own height
+        // and would otherwise add `bodyPaddingBottom` on every frame in an infinite loop.
+        if (childPos === "fixed") continue;
+        if (childPos === "absolute" && childBottomCss && childBottomCss !== "auto") continue;
         const rect = child.getBoundingClientRect();
         if (
           rect.width === 0 &&
@@ -551,7 +566,14 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
     let darkAsyncAbort: AbortController | null = null;
     const trackedImgs = new Set<HTMLImageElement>();
 
-    const measure = () => {
+    type MeasureReason = "initial" | "resize" | "mutation" | "media" | "width" | "settle";
+    const MAX_CONSECUTIVE_RESIZE_GROWTH = 4;
+    const RESIZE_LOOP_WINDOW_MS = 300;
+    let pendingReason: MeasureReason = "initial";
+    let consecutiveResizeGrowth = 0;
+    let lastResizeGrowthAt = 0;
+
+    const measure = (reason: MeasureReason = "initial") => {
       if (disposed) return;
       const currentFrame = frameRef.current;
       if (!currentFrame || currentFrame.contentDocument !== doc) return;
@@ -560,19 +582,52 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
         currentFrame.clientHeight,
         emailZoomRef.current,
       );
-      if (Math.abs(currentHeightRef.current - next) > 1) {
-        currentHeightRef.current = next;
-        setHeight(next);
+      const prev = currentHeightRef.current;
+      if (Math.abs(prev - next) <= 1) {
+        if (reason !== "resize") {
+          consecutiveResizeGrowth = 0;
+          lastResizeGrowthAt = 0;
+        }
+        return;
       }
+      if (reason === "resize" && next > prev) {
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        if (lastResizeGrowthAt > 0 && now - lastResizeGrowthAt < RESIZE_LOOP_WINDOW_MS) {
+          consecutiveResizeGrowth += 1;
+        } else {
+          consecutiveResizeGrowth = 1;
+        }
+        lastResizeGrowthAt = now;
+        if (consecutiveResizeGrowth > MAX_CONSECUTIVE_RESIZE_GROWTH) {
+          return;
+        }
+      } else {
+        consecutiveResizeGrowth = 0;
+        lastResizeGrowthAt = 0;
+      }
+      currentHeightRef.current = next;
+      setHeight(next);
     };
 
-    const scheduleMeasure = () => {
-      if (disposed || rafId !== null) return;
+    const scheduleMeasure = (reason: MeasureReason = "resize") => {
+      if (disposed) return;
+      if (rafId !== null) {
+        // Non-resize events (image/font loads, DOM edits, width changes) override resize-only reason.
+        if (pendingReason === "resize" && reason !== "resize") {
+          pendingReason = reason;
+        }
+        return;
+      }
+      pendingReason = reason;
       rafId = requestAnimationFrame(() => {
         rafId = null;
-        measure();
+        const nextReason = pendingReason;
+        pendingReason = "resize";
+        measure(nextReason);
       });
     };
+    const scheduleMediaMeasure = () => scheduleMeasure("media");
+    const scheduleResizeMeasure = () => scheduleMeasure("resize");
 
     const markMeasured = () => {
       if (disposed || hasMarkedMeasured) return;
@@ -667,8 +722,8 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
         void applyDarkEmailAsync(doc, { ...opts, signal: controller.signal }).then((result) => {
           if (disposed || controller.signal.aborted) return;
           commitDarkResult(result);
-          measure();
-          scheduleMeasure();
+          measure("settle");
+          scheduleMeasure("settle");
           markMeasured();
         });
         return true;
@@ -695,12 +750,12 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
         imageReAdaptRafId = null;
         if (disposed) return;
         runDarkEmail({ bypassCache: true });
-        measure();
+        measure("media");
       });
     };
 
     const onImgLoad = (event: Event) => {
-      scheduleMeasure();
+      scheduleMediaMeasure();
       const target = event.currentTarget as HTMLImageElement | null;
       const src = target?.currentSrc || target?.src || "";
       if (/^(?:data:image\/|https?:\/\/)/i.test(src)) {
@@ -715,7 +770,7 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
         if (!img || trackedImgs.has(img)) continue;
         trackedImgs.add(img);
         img.addEventListener("load", onImgLoad);
-        img.addEventListener("error", scheduleMeasure);
+        img.addEventListener("error", scheduleMediaMeasure);
       }
     };
 
@@ -729,7 +784,7 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
         if (disposed) return;
         bindImages();
         const pendingAsync = ensureDarkEmailApplied();
-        measure();
+        measure("settle");
         if (!pendingAsync) {
           markMeasured();
         }
@@ -782,8 +837,8 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
     const onDomContentLoaded = () => {
       bindImages();
       const pendingAsync = ensureDarkEmailApplied();
-      measure();
-      scheduleMeasure();
+      measure("settle");
+      scheduleMeasure("settle");
       if (!pendingAsync) {
         markMeasured();
       }
@@ -792,8 +847,8 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
     doc.addEventListener("click", activate);
     doc.addEventListener("keydown", onKeyDown);
     doc.addEventListener("DOMContentLoaded", onDomContentLoaded);
-    doc.addEventListener("load", scheduleMeasure, true);
-    doc.addEventListener("error", scheduleMeasure, true);
+    doc.addEventListener("load", scheduleMediaMeasure, true);
+    doc.addEventListener("error", scheduleMediaMeasure, true);
     bindImages();
 
     // Images, fonts, DOM edits, and pane resizes reflow the message; keep the frame sized to fit.
@@ -803,7 +858,7 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
       parentWindow?.ResizeObserver ??
       globalThis.ResizeObserver;
     const docResizeObserver =
-      typeof DocResizeObserver === "function" ? new DocResizeObserver(scheduleMeasure) : null;
+      typeof DocResizeObserver === "function" ? new DocResizeObserver(scheduleResizeMeasure) : null;
     if (docResizeObserver) {
       if (doc.body) docResizeObserver.observe(doc.body);
       if (doc.documentElement) docResizeObserver.observe(doc.documentElement);
@@ -811,9 +866,26 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
 
     const ParentResizeObserver = parentWindow?.ResizeObserver ?? globalThis.ResizeObserver;
     const containerEl = canvasRef.current;
+    let lastContainerWidth = containerEl?.clientWidth ?? 0;
+    const onContainerResize = (entries: ResizeObserverEntry[]) => {
+      if (!containerEl) return;
+      const entry = entries?.[0];
+      if (entry?.contentRect && Number.isFinite(entry.contentRect.width)) {
+        const nextWidth = Math.round(entry.contentRect.width);
+        if (Math.abs(nextWidth - lastContainerWidth) < 1) return;
+        lastContainerWidth = nextWidth;
+      } else {
+        const nextWidth = containerEl.clientWidth;
+        if (nextWidth > 0 && lastContainerWidth > 0 && Math.abs(nextWidth - lastContainerWidth) < 1) {
+          return;
+        }
+        lastContainerWidth = nextWidth;
+      }
+      scheduleMeasure("width");
+    };
     const containerResizeObserver =
       typeof ParentResizeObserver === "function" && containerEl
-        ? new ParentResizeObserver(scheduleMeasure)
+        ? new ParentResizeObserver(onContainerResize)
         : null;
     if (containerResizeObserver && containerEl) {
       containerResizeObserver.observe(containerEl);
@@ -829,7 +901,7 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
         ? new MutationObs(() => {
             bindImages();
             ensureSafetyTimer();
-            scheduleMeasure();
+            scheduleMeasure("mutation");
           })
         : null;
     if (mutationObserver && mutationTarget) {
@@ -843,7 +915,7 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
 
     doc.fonts?.ready?.then(
       () => {
-        if (!disposed) scheduleMeasure();
+        if (!disposed) scheduleMediaMeasure();
       },
       () => {},
     );
@@ -853,14 +925,14 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
       hasAppliedDarkEmail = true;
       const pendingAsync = runDarkEmail();
       if (!pendingAsync) {
-        measure();
-        scheduleMeasure();
+        measure("settle");
+        scheduleMeasure("settle");
       }
     };
 
     measureCurrentDocRef.current = () => {
-      measure();
-      scheduleMeasure();
+      measure("settle");
+      scheduleMeasure("settle");
     };
 
     settleRef.current = () => {
@@ -869,7 +941,7 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
       if (!pendingAsync) {
         markMeasured();
       }
-      measure();
+      measure("settle");
     };
 
     cleanupRef.current = () => {
@@ -894,11 +966,11 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
       doc.removeEventListener("click", activate);
       doc.removeEventListener("keydown", onKeyDown);
       doc.removeEventListener("DOMContentLoaded", onDomContentLoaded);
-      doc.removeEventListener("load", scheduleMeasure, true);
-      doc.removeEventListener("error", scheduleMeasure, true);
+      doc.removeEventListener("load", scheduleMediaMeasure, true);
+      doc.removeEventListener("error", scheduleMediaMeasure, true);
       trackedImgs.forEach((img) => {
         img.removeEventListener("load", onImgLoad);
-        img.removeEventListener("error", scheduleMeasure);
+        img.removeEventListener("error", scheduleMediaMeasure);
       });
       trackedImgs.clear();
       docResizeObserver?.disconnect();
@@ -908,14 +980,14 @@ export const HtmlEmailBody = memo(function HtmlEmailBody({
 
     if (fromLoadEvent || doc.readyState !== "loading") {
       const pendingAsync = ensureDarkEmailApplied();
-      measure();
-      scheduleMeasure();
+      measure("initial");
+      scheduleMeasure("settle");
       if (!pendingAsync) {
         markMeasured();
       }
     } else {
-      measure();
-      scheduleMeasure();
+      measure("initial");
+      scheduleMeasure("initial");
       ensureSafetyTimer();
     }
   }, [commitDarkResult]);
