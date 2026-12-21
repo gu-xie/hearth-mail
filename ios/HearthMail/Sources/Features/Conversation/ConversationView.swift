@@ -57,8 +57,11 @@ public struct ConversationView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.openURL) private var openURL
     @State private var manuallyExpandedIds: Set<String> = []
     @State private var manuallyCollapsedIds: Set<String> = []
+    @State private var allowedRemoteImageMessageIds: Set<String> = []
+    @State private var blockedImageCounts: [String: Int] = [:]
     @State private var previewAttachment: MailAttachment? = nil
     @State private var paneWidth: CGFloat = 0
     @State private var isTopBarFrosted: Bool = false
@@ -201,6 +204,8 @@ public struct ConversationView: View {
                 .onChange(of: threadId) { _, _ in
                     manuallyExpandedIds.removeAll()
                     manuallyCollapsedIds.removeAll()
+                    allowedRemoteImageMessageIds.removeAll()
+                    blockedImageCounts.removeAll()
                     settledDismissOffset = 0
                     settledPagerOffset = 0
                     isTopBarFrosted = false
@@ -456,6 +461,89 @@ public struct ConversationView: View {
             .joined(separator: " ")
     }
 
+    @ViewBuilder
+    private func messageBodyView(_ message: ThreadMessage, in thread: MailThread) -> some View {
+        if let htmlBody = message.htmlBody, HTMLEmailSanitizer.hasRenderableHTML(htmlBody) {
+            let allowRemote = (store.settings.loadRemoteImages && !thread.isSuspicious)
+                || allowedRemoteImageMessageIds.contains(message.id)
+            let blockedCount = allowRemote ? 0 : (blockedImageCounts[message.id] ?? 0)
+
+            VStack(alignment: .leading, spacing: 10) {
+                if !allowRemote && blockedCount > 0 {
+                    HStack(spacing: 8) {
+                        Image(systemName: "photo")
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.muted)
+                        Text(blockedCount == 1 ? "1 remote image hidden" : "\(blockedCount) remote images hidden")
+                            .font(HearthTypography.timestamp)
+                            .foregroundStyle(palette.muted)
+                        Spacer(minLength: 4)
+                        Button("Load images") {
+                            HearthHaptics.tap()
+                            allowedRemoteImageMessageIds.insert(message.id)
+                        }
+                        .font(HearthTypography.chip)
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(palette.chip, in: Capsule())
+                        .buttonStyle(HearthTactileButtonStyle(pressedScale: 0.95))
+                        .accessibilityIdentifier("loadRemoteImages_\(message.id)")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        palette.paper.opacity(palette.isDark ? 0.45 : 0.75),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                }
+
+                HTMLEmailWebView(
+                    messageID: message.id,
+                    rawHTML: htmlBody,
+                    inlineImages: store.inlineImages(for: message),
+                    allowRemoteImages: allowRemote,
+                    palette: palette,
+                    largeText: store.settings.readingTextSize == .large,
+                    onOpenLink: handleEmailLink,
+                    onBlockedImagesChanged: { count in
+                        if blockedImageCounts[message.id] != count {
+                            blockedImageCounts[message.id] = count
+                        }
+                    }
+                )
+                .task(id: message.id) {
+                    await store.resolveInlineImagesIfNeeded(for: message, in: thread)
+                }
+            }
+        } else {
+            Text(message.body)
+                .font(HearthTypography.letterBody(large: store.settings.readingTextSize == .large))
+                .foregroundStyle(palette.ink)
+                .lineSpacing(5)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func handleEmailLink(_ url: URL) {
+        guard HTMLEmailSanitizer.isSafeExternalURL(url) else { return }
+        if url.scheme?.lowercased() == "mailto" {
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let recipient = (comps?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let subject = comps?.queryItems?.first(where: { $0.name.caseInsensitiveCompare("subject") == .orderedSame })?.value ?? ""
+            let body = comps?.queryItems?.first(where: { $0.name.caseInsensitiveCompare("body") == .orderedSame })?.value ?? ""
+            let draft = DraftMessage(
+                accountId: store.settings.defaultAccountId,
+                to: recipient,
+                subject: subject,
+                plainBody: body
+            )
+            store.presentedSheet = .compose(draft)
+            return
+        }
+        openURL(url)
+    }
+
     private func messagesSection(_ thread: MailThread) -> some View {
         VStack(spacing: 12) {
             ForEach(thread.messages) { message in
@@ -515,11 +603,7 @@ public struct ConversationView: View {
                             .padding(.horizontal, 14)
 
                         VStack(alignment: .leading, spacing: 14) {
-                            Text(message.body)
-                                .font(HearthTypography.letterBody(large: store.settings.readingTextSize == .large))
-                                .foregroundStyle(palette.ink)
-                                .lineSpacing(5)
-                                .textSelection(.enabled)
+                            messageBodyView(message, in: thread)
 
                             ForEach(message.attachments) { attachment in
                                 Button {

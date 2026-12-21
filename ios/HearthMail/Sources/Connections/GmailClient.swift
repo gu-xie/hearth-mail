@@ -104,6 +104,10 @@ struct ThreadTriageRecord: Codable, Equatable, Sendable {
 }
 
 struct GmailThreadState: Codable, Equatable, Sendable {
+    /// Incremented whenever the cached thread schema adds newly extracted fields (v2: HTML body & inline CID images)
+    /// so pre-upgrade caches transparently re-fetch threads on the next sync.
+    static let currentContentVersion = 2
+
     var historyID: String?
     let received: Date
     var inboxIDs: [String]
@@ -122,6 +126,7 @@ struct GmailThreadState: Codable, Equatable, Sendable {
     var wakeAt: Date?
     var reply: GmailReply?
     var remoteThreadID: String?
+    var contentVersion: Int?
 
     init(
         historyID: String? = nil,
@@ -139,7 +144,8 @@ struct GmailThreadState: Codable, Equatable, Sendable {
         failedModelRevision: UUID? = nil,
         wakeAt: Date? = nil,
         reply: GmailReply? = nil,
-        remoteThreadID: String? = nil
+        remoteThreadID: String? = nil,
+        contentVersion: Int? = nil
     ) {
         self.historyID = historyID
         self.received = received
@@ -157,12 +163,13 @@ struct GmailThreadState: Codable, Equatable, Sendable {
         self.wakeAt = wakeAt
         self.reply = reply
         self.remoteThreadID = remoteThreadID
+        self.contentVersion = contentVersion
     }
 
     enum CodingKeys: String, CodingKey {
         case historyID, received, inboxIDs, unreadIDs, starredIDs, allMessageIDs, restorableIDs, manuallySorted
         case replyOverride, classifiedBy, permittedModel, permittedMessageIDs
-        case failedModelRevision, wakeAt, reply, remoteThreadID
+        case failedModelRevision, wakeAt, reply, remoteThreadID, contentVersion
     }
 
     init(from decoder: Decoder) throws {
@@ -183,6 +190,7 @@ struct GmailThreadState: Codable, Equatable, Sendable {
         wakeAt = try c.decodeIfPresent(Date.self, forKey: .wakeAt)
         reply = try c.decodeIfPresent(GmailReply.self, forKey: .reply)
         remoteThreadID = try c.decodeIfPresent(String.self, forKey: .remoteThreadID)
+        contentVersion = try c.decodeIfPresent(Int.self, forKey: .contentVersion)
     }
 }
 
@@ -317,7 +325,10 @@ struct GmailClient: Sendable {
                 for ref in refs.dropFirst(start).prefix(4) {
                     tasks.addTask {
                         if var previous = cache[ref.id], !previous.isArchived, let history = ref.historyId,
-                           previous.gmail?.reply != nil, previous.gmail?.historyID == history, let received = previous.gmail?.received {
+                           previous.gmail?.reply != nil,
+                           previous.gmail?.historyID == history,
+                           previous.gmail?.contentVersion == GmailThreadState.currentContentVersion,
+                           let received = previous.gmail?.received {
                             previous.ageDays = GmailThread.age(received, now, calendar: calendar)
                             previous.timestampLabel = GmailThread.label(received, now, calendar: calendar)
                             return previous
@@ -335,6 +346,33 @@ struct GmailClient: Sendable {
         results.sort { order[$0.gmail?.remoteThreadID ?? $0.id, default: 0] < order[$1.gmail?.remoteThreadID ?? $1.id, default: 0] }
         let next = listing.nextPageToken?.isEmpty == false ? listing.nextPageToken : nil
         return GmailPage(threads: results, hasMore: next != nil, nextPageToken: next)
+    }
+
+    private struct AttachmentPayload: Decodable {
+        let data: String?
+        let size: Int?
+    }
+
+    func fetchAttachmentData(messageID: String, attachmentID: String, token: String, maxBytes: Int = 1_500_000) async throws -> Data {
+        guard !messageID.isEmpty,
+              messageID.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }),
+              !attachmentID.isEmpty,
+              attachmentID.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 })
+        else { throw ConnectionError.invalidResponse }
+        let req = request("messages/\(messageID)/attachments/\(attachmentID)", token: token)
+        let rawData = try await transport.data(for: req)
+        guard let payload = try? JSONDecoder().decode(AttachmentPayload.self, from: rawData),
+              let encoded = payload.data, !encoded.isEmpty else {
+            throw ConnectionError.invalidResponse
+        }
+        var normalized = encoded
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        normalized += String(repeating: "=", count: (4 - normalized.utf8.count % 4) % 4)
+        guard let bytes = Data(base64Encoded: normalized), !bytes.isEmpty, bytes.count <= maxBytes else {
+            throw ConnectionError.invalidResponse
+        }
+        return bytes
     }
 
     private func conversation(_ id: String, accountID: String, token: String, now: Date, calendar: Calendar) async throws -> MailThread? {

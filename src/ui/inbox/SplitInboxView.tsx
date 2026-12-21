@@ -678,13 +678,14 @@ export function SplitInboxView({
     },
     [onSetDarkEmailSenderPref],
   );
+  const shellRef = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSelection, setSearchSelection] = useState<Thread | null>(null);
   const focusSearchResult = useCallback(() => {
-    const result = listRef.current?.querySelector<HTMLButtonElement>(
+    const result = shellRef.current?.querySelector<HTMLButtonElement>(
       '.mail-search-results button[aria-pressed="true"]',
     );
-    (result ?? listRef.current?.querySelector<HTMLInputElement>(".mail-search-main-input"))
+    (result ?? shellRef.current?.querySelector<HTMLInputElement>(".mail-search-main-input"))
       ?.focus({ preventScroll: true });
   }, []);
   // Focus each new stage before paint. A deferred focus can steal keystrokes
@@ -4099,6 +4100,7 @@ export function SplitInboxView({
 
   return (
     <div
+      ref={shellRef}
       className={`app-shell${activeSpace ? ` has-active-space space-preset-${activeSpace.color_preset}` : ""}`}
       data-theme={resolvedTheme}
       data-active-space={activeSpace ? activeSpace.id : undefined}
@@ -5149,38 +5151,6 @@ export function SplitInboxView({
               </span>
             </div>
           )}
-          <MailSearch
-            open={searchOpen}
-            onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined}
-            accounts={accounts}
-            activeSpace={activeSpace}
-            spaceAccountIds={spaceAccountIdsList}
-            threads={state.threads}
-            fetched={fetchedThreadsById}
-            search={searchThreads}
-            onRerankSearch={enableTauriEvents && activeClassifierKind === "gemini_decision"
-              ? (q, scope) => hearthApi.rerankSearch({
-                  query: q, account_id: scope.accountId, space_id: scope.spaceId, folder: scope.folder,
-                })
-              : undefined}
-            incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure}
-            selectedId={searchSelection?.id ?? null}
-            onSelect={(thread) => {
-              if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) {
-                manuallyMarkedUnreadRef.current = null;
-              }
-              selectedThreadIdRef.current = thread.id;
-              setSearchSelection(thread);
-              autoMarkThreadRead(thread);
-              if (singleStage) setReading(true);
-              onOpenThread?.(thread);
-              loadThreadDetails(thread);
-            }}
-            onClose={() => {
-              setSearchOpen(false);
-              setSearchSelection(null);
-            }}
-          />
           {state.folder === "inbox" &&
             !isLoadingList &&
             (urgentThreadCount > 0 || enabledSmartRules.length > 0 || urgentOnlyFilter || activeSmartRuleId) && (
@@ -5580,6 +5550,40 @@ export function SplitInboxView({
         </>
         )}
       </main>
+
+      <MailSearch
+        open={searchOpen}
+        hidden={singleStage && readerOnly}
+        onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined}
+        accounts={accounts}
+        activeSpace={activeSpace}
+        spaceAccountIds={spaceAccountIdsList}
+        threads={state.threads}
+        fetched={fetchedThreadsById}
+        search={searchThreads}
+        onRerankSearch={enableTauriEvents && activeClassifierKind === "gemini_decision"
+          ? (q, scope) => hearthApi.rerankSearch({
+              query: q, account_id: scope.accountId, space_id: scope.spaceId, folder: scope.folder,
+            })
+          : undefined}
+        incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure}
+        selectedId={searchSelection?.id ?? null}
+        onSelect={(thread) => {
+          if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) {
+            manuallyMarkedUnreadRef.current = null;
+          }
+          selectedThreadIdRef.current = thread.id;
+          setSearchSelection(thread);
+          autoMarkThreadRead(thread);
+          if (singleStage) setReading(true);
+          onOpenThread?.(thread);
+          loadThreadDetails(thread);
+        }}
+        onClose={() => {
+          setSearchOpen(false);
+          setSearchSelection(null);
+        }}
+      />
 
       <CommandPalette
         open={state.paletteOpen}

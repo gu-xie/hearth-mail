@@ -1,7 +1,7 @@
 import Foundation
 
-/// Gmail's MIME tree is read as text. Never load an HTML document, remote
-/// image, font, tracking pixel or file attachment to show a conversation.
+/// Parses Gmail's MIME tree into clean plain text (for previews, search, and AI)
+/// alongside raw HTML and inline `cid:` image metadata for sandboxed rendering.
 struct GmailThread: Decodable {
     let id: String
     let historyId: String?
@@ -22,10 +22,28 @@ struct GmailThread: Decodable {
                 .prefix(2048)).components(separatedBy: .newlines).joined(separator: " ")
         }
 
+        private static let safeInlineImageMIMEs: Set<String> = [
+            "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/bmp"
+        ]
+
         private var isAttachmentPart: Bool {
             let disposition = header("Content-Disposition").lowercased()
             let hasName = !(filename ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             return hasName || body?.attachmentId != nil || disposition.hasPrefix("attachment")
+        }
+
+        private var normalizedContentID: String? {
+            let raw = header("Content-ID").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return nil }
+            let cid = HTMLEmailSanitizer.normalizeCID(raw)
+            return cid.isEmpty ? nil : cid
+        }
+
+        private var isInlineCIDImagePart: Bool {
+            let mime = (mimeType ?? "").lowercased().split(separator: ";").first.map(String.init) ?? ""
+            guard Self.safeInlineImageMIMEs.contains(mime), normalizedContentID != nil else { return false }
+            let disposition = header("Content-Disposition").lowercased()
+            return !disposition.hasPrefix("attachment")
         }
 
         private var decodedEncoding: String.Encoding {
@@ -42,6 +60,38 @@ struct GmailThread: Decodable {
             return .utf8
         }
 
+        private func decodeBase64URL(_ encoded: String) -> Data? {
+            var normalized = encoded
+                .replacingOccurrences(of: "-", with: "+")
+                .replacingOccurrences(of: "_", with: "/")
+            normalized += String(repeating: "=", count: (4 - normalized.utf8.count % 4) % 4)
+            return Data(base64Encoded: normalized)
+        }
+
+        func rawHTML(maxBytes: Int = 512_000, depth: Int = 0) -> String? {
+            guard depth < 16, !isAttachmentPart else { return nil }
+            let mime = (mimeType ?? "text/plain").lowercased()
+            if mime.hasPrefix("multipart/") || parts != nil {
+                for part in parts ?? [] {
+                    if let result = part.rawHTML(maxBytes: maxBytes, depth: depth + 1) { return result }
+                }
+                return nil
+            }
+            guard mime == "text/html", let encoded = body?.data, !encoded.isEmpty,
+                  let bytes = decodeBase64URL(encoded) else { return nil }
+            let preferred = decodedEncoding
+            let bounded = GmailThread.clipUTF8Safe(bytes, maxBytes: maxBytes, isUTF8: preferred == .utf8)
+            let raw: String
+            if preferred == .utf8 {
+                raw = String(decoding: bounded, as: UTF8.self)
+            } else {
+                raw = String(data: bounded, encoding: preferred)
+                    ?? String(decoding: bounded, as: UTF8.self)
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+
         func text(html: Bool, depth: Int = 0) -> String? {
             guard depth < 16, !isAttachmentPart else { return nil }
             let mime = (mimeType ?? "text/plain").lowercased()
@@ -52,9 +102,7 @@ struct GmailThread: Decodable {
                 return nil
             }
             guard mime == (html ? "text/html" : "text/plain"), let encoded = body?.data, !encoded.isEmpty else { return nil }
-            var normalized = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-            normalized += String(repeating: "=", count: (4 - normalized.utf8.count % 4) % 4)
-            guard let bytes = Data(base64Encoded: normalized) else { return nil }
+            guard let bytes = decodeBase64URL(encoded) else { return nil }
             let preferred = decodedEncoding
             let bounded = GmailThread.clipUTF8Safe(bytes, maxBytes: 192_000, isUTF8: preferred == .utf8)
             let raw: String
@@ -70,6 +118,45 @@ struct GmailThread: Decodable {
             return String(text.prefix(32_000)) + (clipped ? "\n\n[Message clipped]" : "")
         }
 
+        func collectInlineImages(
+            depth: Int = 0,
+            dataBudget: inout Int,
+            inlineImages: inout [String: String],
+            inlineAttachments: inout [InlineImageAttachment]
+        ) {
+            guard depth < 16 else { return }
+            if let children = parts, !children.isEmpty {
+                for child in children {
+                    child.collectInlineImages(
+                        depth: depth + 1,
+                        dataBudget: &dataBudget,
+                        inlineImages: &inlineImages,
+                        inlineAttachments: &inlineAttachments
+                    )
+                }
+                return
+            }
+            let rawMime = (mimeType ?? "").lowercased().split(separator: ";").first.map(String.init) ?? ""
+            guard Self.safeInlineImageMIMEs.contains(rawMime), let cid = normalizedContentID else { return }
+            let normalizedMime = rawMime == "image/jpg" ? "image/jpeg" : rawMime
+            let key = cid.lowercased()
+            guard inlineImages[key] == nil, !inlineAttachments.contains(where: { $0.cid.lowercased() == key }) else {
+                return
+            }
+            if let encoded = body?.data, !encoded.isEmpty, let bytes = decodeBase64URL(encoded),
+               !bytes.isEmpty, bytes.count <= 256_000, bytes.count <= dataBudget {
+                dataBudget -= bytes.count
+                inlineImages[key] = "data:\(normalizedMime);base64,\(bytes.base64EncodedString())"
+            } else if let attachmentId = body?.attachmentId, !attachmentId.isEmpty, inlineAttachments.count < 20 {
+                inlineAttachments.append(InlineImageAttachment(
+                    cid: key,
+                    attachmentId: attachmentId,
+                    mimeType: normalizedMime,
+                    sizeBytes: body?.size
+                ))
+            }
+        }
+
         func collectAttachments(messageID: String, depth: Int = 0, into out: inout [MailAttachment]) {
             guard depth < 16, out.count < 50 else { return }
             let mime = (mimeType ?? "application/octet-stream").lowercased()
@@ -77,6 +164,7 @@ struct GmailThread: Decodable {
                 for child in children { child.collectAttachments(messageID: messageID, depth: depth + 1, into: &out) }
                 return
             }
+            if isInlineCIDImagePart { return }
             let rawName = (filename ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let disposition = header("Content-Disposition").lowercased()
             guard !rawName.isEmpty || body?.attachmentId != nil || disposition.hasPrefix("attachment") else { return }
@@ -134,14 +222,22 @@ struct GmailThread: Decodable {
                 || lower.contains("html email")
                 || lower.contains("email client does not support")
         }
-        func asMessage(now: Date, calendar: Calendar, remaining: inout Int) -> ThreadMessage {
+        func asMessage(now: Date, calendar: Calendar, remaining: inout Int, htmlRemaining: inout Int) -> ThreadMessage {
             let plain = remaining > 0 ? payload?.text(html: false) : nil
+            let rawHTMLCandidate: String?
+            if htmlRemaining > 0, let raw = payload?.rawHTML(maxBytes: min(512_000, htmlRemaining)),
+               HTMLEmailSanitizer.hasRenderableHTML(raw) {
+                rawHTMLCandidate = raw
+                htmlRemaining = max(0, htmlRemaining - raw.utf8.count)
+            } else {
+                rawHTMLCandidate = nil
+            }
             let text: String?
             if let plain, !Self.isStubPlainText(plain) {
                 text = plain
-            } else if remaining > 0, let html = payload?.text(html: true) {
-                if let plain, plain.count > html.count { text = plain }
-                else { text = html }
+            } else if remaining > 0, let htmlPlain = payload?.text(html: true) {
+                if let plain, plain.count > htmlPlain.count { text = plain }
+                else { text = htmlPlain }
             } else {
                 text = plain
             }
@@ -152,6 +248,14 @@ struct GmailThread: Decodable {
             remaining = max(0, remaining - display.count)
             var attachments: [MailAttachment] = []
             payload?.collectAttachments(messageID: id, into: &attachments)
+            var inlineImages: [String: String] = [:]
+            var inlineAttachments: [InlineImageAttachment] = []
+            var inlineBudget = 512_000
+            payload?.collectInlineImages(
+                dataBudget: &inlineBudget,
+                inlineImages: &inlineImages,
+                inlineAttachments: &inlineAttachments
+            )
             let toHeader = payload?.header("To") ?? ""
             let ccHeader = payload?.header("Cc") ?? ""
             let replyToHeader = payload?.header("Reply-To") ?? ""
@@ -169,6 +273,9 @@ struct GmailThread: Decodable {
                 referencesHeader: (references?.isEmpty == false) ? references : nil,
                 timestampLabel: GmailThread.label(date, now, calendar: calendar),
                 body: display,
+                htmlBody: rawHTMLCandidate,
+                inlineImages: inlineImages,
+                inlineAttachments: inlineAttachments,
                 isFromMe: has("SENT"),
                 attachments: attachments
             )
@@ -476,7 +583,10 @@ struct GmailThread: Decodable {
         let allIDs = Set(ordered.map(\.id))
         // Bound the protected cache and prioritize the latest replies in a long thread.
         var remaining = 48_000
-        let recent = ordered.suffix(40).reversed().map { $0.asMessage(now: now, calendar: calendar, remaining: &remaining) }
+        var htmlRemaining = 1_200_000
+        let recent = ordered.suffix(40).reversed().map {
+            $0.asMessage(now: now, calendar: calendar, remaining: &remaining, htmlRemaining: &htmlRemaining)
+        }
         var mail = MailThread(
             id: id, accountId: accountID, senderName: sender.name, senderEmail: sender.email,
             subject: subject.isEmpty ? "(No subject)" : subject, preview: String(preview.prefix(300)),
@@ -489,7 +599,8 @@ struct GmailThread: Decodable {
         mail.gmail = GmailThreadState(historyID: historyId, received: latestActivityDate,
                                       inboxIDs: inbox.map(\.id), unreadIDs: unreadIDs,
                                       starredIDs: starredIDs, allMessageIDs: allIDs,
-                                      remoteThreadID: id)
+                                      remoteThreadID: id,
+                                      contentVersion: GmailThreadState.currentContentVersion)
         mail.gmail?.reply = GmailReply(subject: subject, replyTo: last.payload?.header("Reply-To") ?? "",
                                        messageID: last.payload?.header("Message-ID") ?? "",
                                        references: last.payload?.header("References") ?? "")

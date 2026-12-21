@@ -617,6 +617,7 @@ extension HearthAppStore {
         services.auth.signOut()
         connections.removeAll()
         syncedContacts.removeAll()
+        resolvedInlineImages.removeAll()
         signInIssue = nil
         storageBlocked = false
         lastSaved = nil
@@ -1202,5 +1203,57 @@ extension HearthAppStore {
             }
         }
         if changed { persistMailbox() }
+    }
+
+    /// Returns merged inline `cid:` -> `data:image/...;base64,...` map for a message,
+    /// combining any inline parts already embedded in the MIME payload with on-demand
+    /// fetched Gmail attachment parts cached in memory.
+    func inlineImages(for message: ThreadMessage) -> [String: String] {
+        var merged = message.inlineImages
+        if let cached = resolvedInlineImages[message.id] {
+            for (k, v) in cached where merged[k] == nil {
+                merged[k] = v
+            }
+        }
+        return merged
+    }
+
+    /// Resolves any `cid:` inline image parts whose bytes live behind a Gmail `attachmentId`.
+    /// Fetches strictly in-memory via the message's connected Gmail account and caps total bytes.
+    func resolveInlineImagesIfNeeded(for message: ThreadMessage, in thread: MailThread) async {
+        guard !message.inlineAttachments.isEmpty else { return }
+        let existing = inlineImages(for: message)
+        let pending = message.inlineAttachments.filter { existing[$0.cid.lowercased()] == nil }
+        guard !pending.isEmpty,
+              let conn = connection(forAccountID: thread.accountId),
+              !conn.disconnectPending else { return }
+        do {
+            let token = try await services.auth.accessToken(for: conn.account)
+            var fetched: [String: String] = resolvedInlineImages[message.id] ?? [:]
+            var totalBytes = 0
+            for part in pending {
+                try Task.checkCancellation()
+                guard totalBytes < 4_000_000 else { break }
+                if let size = part.sizeBytes, size > 1_500_000 { continue }
+                guard let data = try? await services.gmail.fetchAttachmentData(
+                    messageID: message.id,
+                    attachmentID: part.attachmentId,
+                    token: token
+                ) else { continue }
+                totalBytes += data.count
+                let key = HTMLEmailSanitizer.normalizeCID(part.cid).lowercased()
+                guard !key.isEmpty else { continue }
+                fetched[key] = "data:\(part.mimeType);base64,\(data.base64EncodedString())"
+            }
+            guard !Task.isCancelled, !fetched.isEmpty else { return }
+            resolvedInlineImages[message.id] = fetched
+            if resolvedInlineImages.count > 64 {
+                // Keep memory cache bounded.
+                let overflow = resolvedInlineImages.keys.prefix(resolvedInlineImages.count - 64)
+                for key in overflow { resolvedInlineImages.removeValue(forKey: key) }
+            }
+        } catch {
+            // Opportunistic inline image load; message still renders cleanly without unresolved CIDs.
+        }
     }
 }

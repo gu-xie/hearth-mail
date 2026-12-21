@@ -164,7 +164,49 @@ public enum SampleData {
                         senderEmail: "billing@elm.example.com",
                         recipientSummary: "To Studio",
                         timestampLabel: "8:05",
-                        body: "Thank you for your order with Elm Supply.\n\nItems: Archival cotton paper pack\nOrder total: $24.00\nStatus: Paid."
+                        body: "Thank you for your order with Elm Supply.\n\nItems: Archival cotton paper pack\nOrder total: $24.00\nStatus: Paid.",
+                        htmlBody: """
+                        <!doctype html>
+                        <html>
+                        <head>
+                          <style>
+                            .receipt { font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #1f2328; }
+                            .banner { background: #1e293b; color: #ffffff; padding: 16px 18px; border-radius: 10px 10px 0 0; }
+                            .banner h2 { margin: 0; font-size: 17px; font-weight: 600; }
+                            .banner p { margin: 4px 0 0; font-size: 12px; color: #cbd5e1; }
+                            .card { border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 10px 10px; padding: 16px 18px; background: #ffffff; }
+                            table.items { width: 100%; border-collapse: collapse; margin: 12px 0; }
+                            table.items td { padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 14px; }
+                            table.items td.amount { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+                            .badge { display: inline-block; background: #dcfce7; color: #166534; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+                            .cta { display: inline-block; margin-top: 12px; padding: 9px 14px; background: #0f766e; color: #ffffff !important; text-decoration: none; border-radius: 8px; font-size: 13px; font-weight: 600; }
+                          </style>
+                        </head>
+                        <body>
+                          <div class="receipt">
+                            <div class="banner">
+                              <h2>Elm Supply</h2>
+                              <p>Order #1042 · Receipt</p>
+                            </div>
+                            <div class="card">
+                              <p style="margin:0 0 10px;">Thank you for your order with Elm Supply.</p>
+                              <table class="items">
+                                <tr>
+                                  <td>Archival cotton paper pack (25 sheets)</td>
+                                  <td class="amount">$24.00</td>
+                                </tr>
+                                <tr>
+                                  <td><strong>Total</strong></td>
+                                  <td class="amount">$24.00</td>
+                                </tr>
+                              </table>
+                              <div><span class="badge">Paid</span></div>
+                              <a class="cta" href="https://elm.example.com/orders/1042">View receipt</a>
+                            </div>
+                          </div>
+                        </body>
+                        </html>
+                        """
                     )
                 ]
             ),

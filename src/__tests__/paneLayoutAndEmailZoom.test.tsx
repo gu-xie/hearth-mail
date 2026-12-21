@@ -536,12 +536,17 @@ describe("3-Panel Split vs 2-Panel Focus layout and 2-Panel email zoom", () => {
     expect(shell.dataset.reading).toBe("true");
     expect(listPane.hidden).toBe(true);
 
-    // Pressing "/" while reading exits reader so MailSearch is visible inside #inbox-list.
+    // Pressing "/" while reading exits reader and mounts MailSearch at .app-shell root
+    // (outside #inbox-list / .list-pane so pane backdrop-filter/overflow never clips it under .reader-pane).
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
     });
     expect(shell.dataset.reading).toBeUndefined();
     expect(listPane.hidden).toBe(false);
+    const searchBackdrop = document.querySelector<HTMLElement>(".mail-search-backdrop");
+    expect(searchBackdrop).not.toBeNull();
+    expect(searchBackdrop?.parentElement).toBe(shell);
+    expect(listPane.contains(searchBackdrop)).toBe(false);
     expect(document.querySelector(".mail-search")).not.toBeNull();
 
     // Escape closes search, re-enter reader, then ArrowRight cycles category back to list.
