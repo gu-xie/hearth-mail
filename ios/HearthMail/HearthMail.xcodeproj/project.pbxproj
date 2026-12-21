@@ -71,6 +71,8 @@
 		9B0B286DE3E290F5FA7C7762 /* FormatToolbarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93DD028147C6B22E2F9D0F7B /* FormatToolbarView.swift */; };
 		E9DF93F25421F47D06C95471 /* RichTextEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46031BEFE394E4C72BF8E4FA /* RichTextEditorView.swift */; };
 		69FF2A92317F68871C1FC610 /* ConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD21A124FA32C118211E35D8 /* ConversationView.swift */; };
+		E2C87CD8D6BD4B84D4C8CDAF /* HTMLEmailSanitizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60B603750B27E920E790EEC /* HTMLEmailSanitizer.swift */; };
+		3F2F21E048A7A6CA294346DD /* HTMLEmailWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1619B2ED6E0B8B5CA64176 /* HTMLEmailWebView.swift */; };
 		81D7DF33DCE6AF3503054CEB /* InboxSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E6AECEDA22661C146820034 /* InboxSheets.swift */; };
 		61B76A8F92A605C76C830219 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5017FFB51C8F785A17C248 /* InboxView.swift */; };
 		E6D3AE1C010F15843DA79E84 /* MessageRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15C18B3235903EF78AF77F9A /* MessageRowView.swift */; };
@@ -86,6 +88,7 @@
 		35F0D11998C89C0AF946E339 /* ConnectionFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC53911970935D94915A9F4E /* ConnectionFixtures.swift */; };
 		D613D733F80BD0771DA7BEE6 /* GmailSendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 064D1460A7264875144E4490 /* GmailSendTests.swift */; };
 		1B231FD3CFCD0D847AF8D2A7 /* GoogleCalendarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86834F21534FA01DFDCFFF80 /* GoogleCalendarTests.swift */; };
+		09631EC6B5E2EC72F27CF6EC /* HTMLEmailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 985FEBA049679C41880FF2E7 /* HTMLEmailTests.swift */; };
 		865F980785BA3C57CCB4830B /* HearthCoreUnitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADFCDDD973A5D90565C5705F /* HearthCoreUnitTests.swift */; };
 		CC530A9646193D9BB07B7991 /* MailLoopbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B54985A35795AF200C4643E5 /* MailLoopbackTests.swift */; };
 		DD55F1F73AED02592CC343E7 /* MeetingLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDC01D5926986DB4B8AC1C0C /* MeetingLinkTests.swift */; };
@@ -164,6 +167,8 @@
 		93DD028147C6B22E2F9D0F7B /* FormatToolbarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Compose/FormatToolbarView.swift; sourceTree = SOURCE_ROOT; };
 		46031BEFE394E4C72BF8E4FA /* RichTextEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Compose/RichTextEditorView.swift; sourceTree = SOURCE_ROOT; };
 		CD21A124FA32C118211E35D8 /* ConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Conversation/ConversationView.swift; sourceTree = SOURCE_ROOT; };
+		C60B603750B27E920E790EEC /* HTMLEmailSanitizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Conversation/HTMLEmailSanitizer.swift; sourceTree = SOURCE_ROOT; };
+		7A1619B2ED6E0B8B5CA64176 /* HTMLEmailWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Conversation/HTMLEmailWebView.swift; sourceTree = SOURCE_ROOT; };
 		7E6AECEDA22661C146820034 /* InboxSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Inbox/InboxSheets.swift; sourceTree = SOURCE_ROOT; };
 		0F5017FFB51C8F785A17C248 /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Inbox/InboxView.swift; sourceTree = SOURCE_ROOT; };
 		15C18B3235903EF78AF77F9A /* MessageRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Features/Inbox/MessageRowView.swift; sourceTree = SOURCE_ROOT; };
@@ -179,6 +184,7 @@
 		FC53911970935D94915A9F4E /* ConnectionFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ConnectionFixtures.swift; sourceTree = SOURCE_ROOT; };
 		064D1460A7264875144E4490 /* GmailSendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/GmailSendTests.swift; sourceTree = SOURCE_ROOT; };
 		86834F21534FA01DFDCFFF80 /* GoogleCalendarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/GoogleCalendarTests.swift; sourceTree = SOURCE_ROOT; };
+		985FEBA049679C41880FF2E7 /* HTMLEmailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/HTMLEmailTests.swift; sourceTree = SOURCE_ROOT; };
 		ADFCDDD973A5D90565C5705F /* HearthCoreUnitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/HearthCoreUnitTests.swift; sourceTree = SOURCE_ROOT; };
 		B54985A35795AF200C4643E5 /* MailLoopbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MailLoopbackTests.swift; sourceTree = SOURCE_ROOT; };
 		EDC01D5926986DB4B8AC1C0C /* MeetingLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MeetingLinkTests.swift; sourceTree = SOURCE_ROOT; };
@@ -337,6 +343,8 @@
 			isa = PBXGroup;
 			children = (
 				CD21A124FA32C118211E35D8 /* ConversationView.swift */,
+				C60B603750B27E920E790EEC /* HTMLEmailSanitizer.swift */,
+				7A1619B2ED6E0B8B5CA64176 /* HTMLEmailWebView.swift */,
 			);
 			name = Conversation;
 			sourceTree = "<group>";
@@ -414,6 +422,7 @@
 				FC53911970935D94915A9F4E /* ConnectionFixtures.swift */,
 				064D1460A7264875144E4490 /* GmailSendTests.swift */,
 				86834F21534FA01DFDCFFF80 /* GoogleCalendarTests.swift */,
+				985FEBA049679C41880FF2E7 /* HTMLEmailTests.swift */,
 				ADFCDDD973A5D90565C5705F /* HearthCoreUnitTests.swift */,
 				B54985A35795AF200C4643E5 /* MailLoopbackTests.swift */,
 				EDC01D5926986DB4B8AC1C0C /* MeetingLinkTests.swift */,
@@ -602,6 +611,8 @@
 				9B0B286DE3E290F5FA7C7762 /* FormatToolbarView.swift in Sources */,
 				E9DF93F25421F47D06C95471 /* RichTextEditorView.swift in Sources */,
 				69FF2A92317F68871C1FC610 /* ConversationView.swift in Sources */,
+				E2C87CD8D6BD4B84D4C8CDAF /* HTMLEmailSanitizer.swift in Sources */,
+				3F2F21E048A7A6CA294346DD /* HTMLEmailWebView.swift in Sources */,
 				81D7DF33DCE6AF3503054CEB /* InboxSheets.swift in Sources */,
 				61B76A8F92A605C76C830219 /* InboxView.swift in Sources */,
 				E6D3AE1C010F15843DA79E84 /* MessageRowView.swift in Sources */,
@@ -624,6 +635,7 @@
 				35F0D11998C89C0AF946E339 /* ConnectionFixtures.swift in Sources */,
 				D613D733F80BD0771DA7BEE6 /* GmailSendTests.swift in Sources */,
 				1B231FD3CFCD0D847AF8D2A7 /* GoogleCalendarTests.swift in Sources */,
+				09631EC6B5E2EC72F27CF6EC /* HTMLEmailTests.swift in Sources */,
 				865F980785BA3C57CCB4830B /* HearthCoreUnitTests.swift in Sources */,
 				CC530A9646193D9BB07B7991 /* MailLoopbackTests.swift in Sources */,
 				DD55F1F73AED02592CC343E7 /* MeetingLinkTests.swift in Sources */,
@@ -695,7 +707,7 @@
 		55179AA4F211D1AE3BF13DEE /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				GENERATE_INFOPLIST_FILE = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
@@ -724,7 +736,7 @@
 		0CE4AE239F952701BF1BEF58 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				GENERATE_INFOPLIST_FILE = YES;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
@@ -754,7 +766,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.hearthmail.ios.tests;
@@ -769,7 +781,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.hearthmail.ios.tests;

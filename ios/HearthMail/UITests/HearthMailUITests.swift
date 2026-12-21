@@ -432,6 +432,23 @@ final class HearthMailUITests: XCTestCase {
         XCTAssertEqual(subject.value as? String, "A saved note")
     }
 
+    func testHTMLEmailRendersInWebViewAndRemoteImageSettingExists() {
+        for theme in ["light", "dark"] {
+            start("inbox", theme: theme)
+            let receipt = app.buttons["thread_thread-elm"].firstMatch
+            XCTAssertTrue(receipt.waitForExistence(timeout: 8))
+            receipt.tap()
+            let webView = app.webViews.firstMatch
+            XCTAssertTrue(webView.waitForExistence(timeout: 8), "HTML email should render inside WKWebView (\(theme))")
+            let receiptHeading = webView.staticTexts["Elm Supply"].firstMatch
+            XCTAssertTrue(receiptHeading.waitForExistence(timeout: 8), "HTML email content should paint inside WKWebView (\(theme))")
+            XCTAssertGreaterThan(webView.frame.height, 140, "WKWebView should auto-size to painted HTML content (\(theme))")
+            let viewReceiptLink = webView.links["View receipt"].firstMatch
+            XCTAssertTrue(viewReceiptLink.exists, "Sanitized HTML link should remain interactive (\(theme))")
+            capture("html-email-\(theme)")
+        }
+    }
+
     // The verification script opts in with --screenshots. Wait for the actual
     // app controls on the active display, including any presented sheets.
     func testPreviewGallery() {

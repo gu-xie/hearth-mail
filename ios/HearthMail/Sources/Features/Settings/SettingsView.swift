@@ -357,6 +357,29 @@ public struct SettingsView: View {
 
                 Divider().overlay(palette.line).padding(.leading, 48)
 
+                Toggle(isOn: $store.settings.loadRemoteImages) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "photo")
+                            .font(.system(size: 15))
+                            .foregroundStyle(palette.muted)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Load remote images")
+                                .font(HearthTypography.body)
+                                .foregroundStyle(palette.ink)
+                            Text("Show remote images in HTML mail. Always blocked in suspicious mail.")
+                                .font(HearthTypography.timestamp)
+                                .foregroundStyle(palette.muted)
+                        }
+                    }
+                }
+                .tint(palette.archiveGreen)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .accessibilityIdentifier("loadRemoteImagesToggle")
+
+                Divider().overlay(palette.line).padding(.leading, 48)
+
                 HStack(spacing: 12) {
                     Image(systemName: "lock")
                         .font(.system(size: 15))

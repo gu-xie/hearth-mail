@@ -7,6 +7,10 @@
   animation: mail-search-backdrop-in var(--dur-enter, 180ms) var(--ease-out) both;
 }
 
+.mail-search-backdrop[hidden] {
+  display: none;
+}
+
 .mail-search-backdrop.is-exiting {
   pointer-events: none;
   animation: mail-search-backdrop-out var(--dur-exit, 120ms) var(--ease-in) both;

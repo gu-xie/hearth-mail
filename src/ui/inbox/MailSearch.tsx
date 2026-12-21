@@ -21,6 +21,7 @@ import "./mailSearch.css";
 
 interface Props {
   open?: boolean;
+  hidden?: boolean;
   accounts: Account[];
   activeSpace?: Space | null;
   spaceAccountIds?: readonly string[] | null;
@@ -52,6 +53,7 @@ function getInitials(label: string): string {
 
 export function MailSearch({
   open = true,
+  hidden = false,
   accounts,
   activeSpace = null,
   spaceAccountIds = null,
@@ -475,8 +477,9 @@ export function MailSearch({
     <div
       ref={backdropRef}
       className={`mail-search-backdrop ${open ? "is-open" : "is-exiting"}`}
-      aria-hidden={!open || undefined}
-      inert={!open || undefined}
+      hidden={hidden || undefined}
+      aria-hidden={!open || hidden || undefined}
+      inert={!open || hidden || undefined}
       onAnimationEnd={(event) => {
         if (!open && event.target === event.currentTarget) {
           setPresent(false);

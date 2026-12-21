@@ -315,6 +315,20 @@ public struct PendingModelConsentTarget: Hashable, Codable, Sendable {
     }
 }
 
+public struct InlineImageAttachment: Equatable, Codable, Sendable {
+    public let cid: String
+    public let attachmentId: String
+    public let mimeType: String
+    public let sizeBytes: Int?
+
+    public init(cid: String, attachmentId: String, mimeType: String, sizeBytes: Int? = nil) {
+        self.cid = cid
+        self.attachmentId = attachmentId
+        self.mimeType = mimeType
+        self.sizeBytes = sizeBytes
+    }
+}
+
 public struct ThreadMessage: Identifiable, Equatable, Codable, Sendable {
     public let id: String
     public let senderName: String
@@ -327,6 +341,9 @@ public struct ThreadMessage: Identifiable, Equatable, Codable, Sendable {
     public var referencesHeader: String?
     public let timestampLabel: String
     public let body: String
+    public let htmlBody: String?
+    public let inlineImages: [String: String]
+    public let inlineAttachments: [InlineImageAttachment]
     public let isFromMe: Bool
     public let attachments: [MailAttachment]
     public let suggestedEvent: SuggestedCalendarEvent?
@@ -343,6 +360,9 @@ public struct ThreadMessage: Identifiable, Equatable, Codable, Sendable {
         referencesHeader: String? = nil,
         timestampLabel: String,
         body: String,
+        htmlBody: String? = nil,
+        inlineImages: [String: String] = [:],
+        inlineAttachments: [InlineImageAttachment] = [],
         isFromMe: Bool = false,
         attachments: [MailAttachment] = [],
         suggestedEvent: SuggestedCalendarEvent? = nil
@@ -358,6 +378,9 @@ public struct ThreadMessage: Identifiable, Equatable, Codable, Sendable {
         self.referencesHeader = referencesHeader
         self.timestampLabel = timestampLabel
         self.body = body
+        self.htmlBody = htmlBody
+        self.inlineImages = inlineImages
+        self.inlineAttachments = inlineAttachments
         self.isFromMe = isFromMe
         self.attachments = attachments
         self.suggestedEvent = suggestedEvent
@@ -365,7 +388,8 @@ public struct ThreadMessage: Identifiable, Equatable, Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, senderName, senderEmail, replyTo, recipientSummary, toRecipients, ccRecipients
-        case messageIDHeader, referencesHeader, timestampLabel, body, isFromMe, attachments, suggestedEvent
+        case messageIDHeader, referencesHeader, timestampLabel, body, htmlBody, inlineImages, inlineAttachments
+        case isFromMe, attachments, suggestedEvent
     }
 
     public init(from decoder: Decoder) throws {
@@ -381,6 +405,9 @@ public struct ThreadMessage: Identifiable, Equatable, Codable, Sendable {
         referencesHeader = try c.decodeIfPresent(String.self, forKey: .referencesHeader)
         timestampLabel = try c.decode(String.self, forKey: .timestampLabel)
         body = try c.decode(String.self, forKey: .body)
+        htmlBody = try c.decodeIfPresent(String.self, forKey: .htmlBody)
+        inlineImages = try c.decodeIfPresent([String: String].self, forKey: .inlineImages) ?? [:]
+        inlineAttachments = try c.decodeIfPresent([InlineImageAttachment].self, forKey: .inlineAttachments) ?? []
         isFromMe = try c.decodeIfPresent(Bool.self, forKey: .isFromMe) ?? false
         attachments = try c.decodeIfPresent([MailAttachment].self, forKey: .attachments) ?? []
         suggestedEvent = try c.decodeIfPresent(SuggestedCalendarEvent.self, forKey: .suggestedEvent)
@@ -871,6 +898,7 @@ public struct AppSettings: Equatable, Codable, Sendable {
     public var defaultCalendarMode: CalendarViewMode
     public var automaticSorting: Bool
     public var theme: AppThemePreference
+    public var loadRemoteImages: Bool
 
     public init(
         defaultAccountId: String = "personal",
@@ -879,7 +907,8 @@ public struct AppSettings: Equatable, Codable, Sendable {
         readingTextSize: ReadingTextSize = .standard,
         defaultCalendarMode: CalendarViewMode = .threeDays,
         automaticSorting: Bool = true,
-        theme: AppThemePreference = .system
+        theme: AppThemePreference = .system,
+        loadRemoteImages: Bool = true
     ) {
         self.defaultAccountId = defaultAccountId
         self.swipeDirection = swipeDirection
@@ -888,6 +917,24 @@ public struct AppSettings: Equatable, Codable, Sendable {
         self.defaultCalendarMode = defaultCalendarMode
         self.automaticSorting = automaticSorting
         self.theme = theme
+        self.loadRemoteImages = loadRemoteImages
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case defaultAccountId, swipeDirection, notifications, readingTextSize
+        case defaultCalendarMode, automaticSorting, theme, loadRemoteImages
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        defaultAccountId = try c.decodeIfPresent(String.self, forKey: .defaultAccountId) ?? "personal"
+        swipeDirection = try c.decodeIfPresent(SwipeDirectionSetting.self, forKey: .swipeDirection) ?? .rightArchives
+        notifications = try c.decodeIfPresent(NotificationSetting.self, forKey: .notifications) ?? .peopleOnly
+        readingTextSize = try c.decodeIfPresent(ReadingTextSize.self, forKey: .readingTextSize) ?? .standard
+        defaultCalendarMode = try c.decodeIfPresent(CalendarViewMode.self, forKey: .defaultCalendarMode) ?? .threeDays
+        automaticSorting = try c.decodeIfPresent(Bool.self, forKey: .automaticSorting) ?? true
+        theme = try c.decodeIfPresent(AppThemePreference.self, forKey: .theme) ?? .system
+        loadRemoteImages = try c.decodeIfPresent(Bool.self, forKey: .loadRemoteImages) ?? true
     }
 }
 
