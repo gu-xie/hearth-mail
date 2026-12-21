@@ -597,6 +597,30 @@ describe("Safe Markdown rendering and UI sheets", () => {
       ghLink!.click();
     });
     expect(openExternalUrl).toHaveBeenCalledTimes(2);
+
+    // Case 3: GitHub Releases API succeeds with 0 matching entries (e.g. post-publish lag),
+    // while latest.json already has release notes -> falls back to latest.json instead of empty copy.
+    await act(async () => {
+      root.render(
+        <UpdateSheet
+          open={true}
+          result={updateWithNotes}
+          onInstall={onInstall}
+          onClose={() => {}}
+          fetchReleaseNotes={async () => ({
+            entries: [],
+            source: "github_api",
+            release_url: "https://github.com/gu-xie/hearth-mail/releases/tag/v0.11.18",
+            skipped_earlier_versions: false,
+            rate_limited: false,
+            error: null,
+          })}
+          linkHandlers={{ openExternalUrl }}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("Works offline from latest.json");
+    expect(container.textContent).not.toContain("No release notes for this version.");
   });
 
   it("renders inline notes, Release notes action, and api.github.com privacy copy in Settings -> Updates", async () => {

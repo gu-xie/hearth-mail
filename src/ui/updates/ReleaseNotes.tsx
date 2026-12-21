@@ -128,11 +128,12 @@ export function useReleaseNotes({
     void fetchReleaseNotes(cleanFrom, cleanTo)
       .then((res) => {
         if (!active) return;
-        // If backend fell back with empty entries (e.g. browser demo or manifest not in backend
-        // state) and caller already holds `latest.json` notes, use them as fallback.
+        // If backend returned no entries (e.g. fallback link, browser demo, or GitHub API
+        // replication lag right after a release) and caller already holds `latest.json` notes,
+        // display them instead of an empty state.
         if (
           res.entries.length === 0 &&
-          res.source === "fallback_link" &&
+          (res.source === "fallback_link" || res.source === "github_api") &&
           fallbackNotes?.trim()
         ) {
           setState({

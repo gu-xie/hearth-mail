@@ -60,6 +60,7 @@ import {
   isWindows,
   staysOnDeviceLabel,
 } from "../shared/platform";
+import { invokeWindowDrag } from "../shared/windowDrag";
 import {
   createZoomActionDeduper,
   dispatchZoomActionOverride,
@@ -580,7 +581,9 @@ export function PopoutHost({
     if (event.button !== 0 || event.detail > 1) return;
     if (!isWindows() && event.clientX > 0 && event.clientX < 88) return;
     if ((event.target as HTMLElement).closest("button, a, input, select")) return;
-    void getCurrentWindow().startDragging().catch(() => {});
+    event.preventDefault?.();
+    event.nativeEvent?.stopPropagation?.();
+    invokeWindowDrag();
   };
 
   const titlebar = (

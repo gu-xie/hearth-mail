@@ -313,7 +313,7 @@ describe("Windows custom window chrome & Alt menu bar", () => {
     expect(document.documentElement.style.getPropertyValue("--titlebar-inset")).toBe("88px");
   });
 
-  it("handles Windows drag region (including top-left), double-click maximize, and excludes buttons; preserves Mac traffic-light exclusion", () => {
+  it("handles Windows drag region (including top-left), double-click maximize, and excludes buttons; preserves Mac traffic-light exclusion", async () => {
     enableTauriRuntime();
 
     const header = document.createElement("div");
@@ -326,9 +326,22 @@ describe("Windows custom window chrome & Alt menu bar", () => {
     document.body.appendChild(header);
 
     // Windows: top-left single click starts drag (no macOS traffic lights to avoid)
+    // and suppresses Tauri's injected drag.js so start_dragging is not double-fired.
     setPlatformOverrideForTest("windows");
-    startWindowDragOnMouseDown({ button: 0, detail: 1, clientX: 20, clientY: 20, target: title });
+    const winDragStopProp = vi.fn();
+    const winDragPreventDef = vi.fn();
+    startWindowDragOnMouseDown({
+      button: 0,
+      detail: 1,
+      clientX: 20,
+      clientY: 20,
+      target: title,
+      preventDefault: winDragPreventDef,
+      nativeEvent: { stopPropagation: winDragStopProp },
+    });
     expect(mockWin.startDragging).toHaveBeenCalledTimes(1);
+    expect(winDragPreventDef).toHaveBeenCalledTimes(1);
+    expect(winDragStopProp).toHaveBeenCalledTimes(1);
 
     // Clicking caption/action button NEVER drags or toggles maximize
     startWindowDragOnMouseDown({ button: 0, detail: 1, clientX: 500, clientY: 20, target: btn });
@@ -368,12 +381,55 @@ describe("Windows custom window chrome & Alt menu bar", () => {
     startWindowDragOnMouseDown({ button: 0, detail: 1, clientX: 20, clientY: 20, target: title });
     expect(mockWin.startDragging).not.toHaveBeenCalled();
 
-    startWindowDragOnMouseDown({ button: 0, detail: 1, clientX: 200, clientY: 20, target: title });
+    const macDragStopProp = vi.fn();
+    const macDragPreventDef = vi.fn();
+    startWindowDragOnMouseDown({
+      button: 0,
+      detail: 1,
+      clientX: 200,
+      clientY: 20,
+      target: title,
+      preventDefault: macDragPreventDef,
+      nativeEvent: { stopPropagation: macDragStopProp },
+    });
     expect(mockWin.startDragging).toHaveBeenCalledTimes(1);
+    expect(macDragPreventDef).toHaveBeenCalledTimes(1);
+    expect(macDragStopProp).toHaveBeenCalledTimes(1);
 
-    startWindowDragOnMouseDown({ button: 0, detail: 2, clientX: 200, clientY: 20, target: title });
+    // macOS double-click (detail === 2) must NOT stop propagation so native mouseup zoom keeps working
+    const macDblStopProp = vi.fn();
+    const macDblPreventDef = vi.fn();
+    startWindowDragOnMouseDown({
+      button: 0,
+      detail: 2,
+      clientX: 200,
+      clientY: 20,
+      target: title,
+      preventDefault: macDblPreventDef,
+      nativeEvent: { stopPropagation: macDblStopProp },
+    });
     toggleWindowMaximizeOnDoubleClick({ target: title });
     expect(mockWin.toggleMaximize).not.toHaveBeenCalled();
+    expect(macDblStopProp).not.toHaveBeenCalled();
+    expect(macDblPreventDef).not.toHaveBeenCalled();
+
+    // macOS with real Tauri invoke runtime routes through native start_window_drag command
+    // and falls back to getCurrentWindow().startDragging() if start_window_drag rejects.
+    mockWin.startDragging.mockClear();
+    const mockInvoke = vi.fn(async () => undefined);
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: { invoke: mockInvoke },
+    });
+    startWindowDragOnMouseDown({ button: 0, detail: 1, clientX: 200, clientY: 20, target: title });
+    expect(mockInvoke).toHaveBeenCalledWith(HEARTH_COMMANDS.START_WINDOW_DRAG, {}, undefined);
+    expect(mockWin.startDragging).not.toHaveBeenCalled();
+
+    mockInvoke.mockRejectedValueOnce(new Error("native drag unavailable"));
+    startWindowDragOnMouseDown({ button: 0, detail: 1, clientX: 200, clientY: 20, target: title });
+    await vi.waitFor(() => {
+      expect(mockWin.startDragging).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("toggles Windows native menu bar on bare Alt, ignores Alt+key/AltGr/Alt+click, hides on Escape/pointerdown, and stays inactive on macOS", async () => {

@@ -212,6 +212,7 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "reset_encrypted_mail_cache",
     "retry_unlock_storage",
     "set_window_menu_visible",
+    "start_window_drag",
     "toggle_window_menu",
 ];
 
@@ -1235,6 +1236,7 @@ pub fn run() {
             commands::reset_encrypted_mail_cache,
             commands::retry_unlock_storage,
             window_menu::set_window_menu_visible,
+            window_craft::start_window_drag,
             window_menu::toggle_window_menu,
             commands::list_spaces,
             commands::create_space,

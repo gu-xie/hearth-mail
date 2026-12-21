@@ -268,6 +268,7 @@ export const HEARTH_COMMANDS = {
   RETRY_UNLOCK_STORAGE: "retry_unlock_storage",
   TOGGLE_WINDOW_MENU: "toggle_window_menu",
   SET_WINDOW_MENU_VISIBLE: "set_window_menu_visible",
+  START_WINDOW_DRAG: "start_window_drag",
   PICK_DRAFT_ATTACHMENTS: "pick_draft_attachments",
   ADD_DRAFT_ATTACHMENT_FROM_PATH: "add_draft_attachment_from_path",
   ADD_DRAFT_ATTACHMENT_FROM_BYTES: "add_draft_attachment_from_bytes",
@@ -792,6 +793,10 @@ export const hearthApi = {
   /** Explicitly shows or hides the native window menu bar on Windows (no-op returning false on macOS). */
   setWindowMenuVisible: (visible: boolean): Promise<boolean> =>
     invoke(HEARTH_COMMANDS.SET_WINDOW_MENU_VISIBLE, { visible }),
+
+  /** Starts a native window drag using the cached macOS mouse-down event (or Tauri start_dragging on Windows). */
+  startWindowDrag: (): Promise<void> =>
+    invoke(HEARTH_COMMANDS.START_WINDOW_DRAG),
 
   pickDraftAttachments: (imagesOnly?: boolean): Promise<string[]> =>
     invoke(HEARTH_COMMANDS.PICK_DRAFT_ATTACHMENTS, {
