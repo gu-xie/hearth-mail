@@ -2217,28 +2217,28 @@ mod tests {
         let updater = UpdaterState::default();
         *updater.last.lock().unwrap() = Some(UpdateCheckResult {
             status: UpdateCheckStatus::Available,
-            current_version: "0.11.18".to_string(),
-            available_version: Some("0.11.19".to_string()),
+            current_version: "0.11.19".to_string(),
+            available_version: Some("0.11.20".to_string()),
             notes: Some("## What's new\n- Notes from latest.json".to_string()),
             pub_date: Some("2026-12-16T10:00:00Z".to_string()),
             checked_at: Some(Utc::now()),
             error: None,
         });
-        // API succeeds with releases only up to v0.11.18 (e.g. post-publish API lag).
+        // API succeeds with releases only up to v0.11.19 (e.g. post-publish API lag).
         let source = FakeReleasesSource::new(Ok(sample_releases_fixture()));
 
         let (first, logs) = run_get_release_notes(
             &state,
             &updater,
             &source,
-            Some("0.11.18"),
-            "0.11.19",
+            Some("0.11.19"),
+            "0.11.20",
         )
         .await
         .unwrap();
         assert_eq!(first.source, ReleaseNotesSource::LatestManifest);
         assert_eq!(first.entries.len(), 1);
-        assert_eq!(first.entries[0].version, "0.11.19");
+        assert_eq!(first.entries[0].version, "0.11.20");
         assert_eq!(first.entries[0].body, "## What's new\n- Notes from latest.json");
         assert_eq!(
             first.entries[0].published_at.as_deref(),
@@ -2252,8 +2252,8 @@ mod tests {
             &state,
             &updater,
             &source,
-            Some("0.11.18"),
-            "0.11.19",
+            Some("0.11.19"),
+            "0.11.20",
         )
         .await
         .unwrap();
