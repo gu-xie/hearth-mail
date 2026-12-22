@@ -357,4 +357,150 @@ final class HTMLEmailTests: XCTestCase {
         XCTAssertTrue(decodedMessage.inlineImages.isEmpty)
         XCTAssertTrue(decodedMessage.inlineAttachments.isEmpty)
     }
+
+    func testInlineNamedAndMultipartMixedHTMLPartsAreExtractedWhileExplicitAttachmentsStayExcluded() throws {
+        let payload: [String: Any] = [
+            "id": "t-apple-mail",
+            "historyId": "902",
+            "messages": [[
+                "id": "m-apple-1",
+                "labelIds": ["INBOX"],
+                "internalDate": "1797412000000",
+                "snippet": "Part one Part two",
+                "payload": [
+                    "mimeType": "multipart/mixed",
+                    "headers": [
+                        ["name": "From", "value": "Sender <sender@example.com>"],
+                        ["name": "To", "value": "reader@example.com"],
+                        ["name": "Subject", "value": "Split HTML"]
+                    ],
+                    "parts": [
+                        [
+                            "partId": "0",
+                            "filename": "message.html",
+                            "mimeType": "text/html; charset=utf-8",
+                            "headers": [
+                                ["name": "Content-Disposition", "value": "inline; filename=\"message.html\""]
+                            ],
+                            "body": ["data": FixtureMail.encoded("<p>Part one</p>")]
+                        ],
+                        [
+                            "partId": "1",
+                            "mimeType": "text/html",
+                            "body": ["data": FixtureMail.encoded("<p>Part two</p>")]
+                        ],
+                        [
+                            "partId": "2",
+                            "filename": "report.html",
+                            "mimeType": "text/html",
+                            "headers": [
+                                ["name": "Content-Disposition", "value": "attachment; filename=\"report.html\""]
+                            ],
+                            "body": ["data": FixtureMail.encoded("<p>Attached report should not render inline</p>")]
+                        ]
+                    ]
+                ]
+            ]]
+        ]
+
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let decoded = try JSONDecoder().decode(GmailThread.self, from: data)
+        let thread = try XCTUnwrap(decoded.mail(now: Date(timeIntervalSince1970: 1797413000)))
+        let html = try XCTUnwrap(thread.messages.first?.htmlBody)
+
+        XCTAssertTrue(html.contains("<p>Part one</p>"))
+        XCTAssertTrue(html.contains("<p>Part two</p>"))
+        XCTAssertFalse(html.contains("Attached report should not render inline"))
+    }
+
+    func testSanitizerUnwrapsFormAndButtonContainersWhileKeepingContentAndNeutralizingBodyClip() {
+        let html = """
+        <html>
+        <body style="height: 100%; overflow: hidden;">
+          <form action="https://evil.example.com/submit">
+            <p>Confirm your appointment</p>
+            <input type="hidden" name="token" value="secret">
+            <a href="https://safe.example.com/confirm"><button type="submit">Confirm now</button></a>
+          </form>
+        </body>
+        </html>
+        """
+
+        let prepared = HTMLEmailSanitizer.prepare(rawHTML: html, allowRemoteImages: false, palette: .light)
+        let doc = prepared.documentHTML
+
+        XCTAssertFalse(doc.contains("<form"))
+        XCTAssertFalse(doc.contains("<button"))
+        XCTAssertFalse(doc.contains("<input"))
+        XCTAssertFalse(doc.contains("evil.example.com"))
+        XCTAssertTrue(doc.contains("Confirm your appointment"))
+        XCTAssertTrue(doc.contains("Confirm now"))
+        XCTAssertTrue(doc.contains("href=\"https://safe.example.com/confirm\""))
+        XCTAssertTrue(doc.contains("#hearth-root"))
+        XCTAssertTrue(doc.contains("overflow: visible !important"))
+    }
+
+    @MainActor
+    func testOnDemandHydrationUpgradesArchivedLegacyThreadToHTMLWithoutUnarchiving() async throws {
+        let f = ConnectionFixture()
+        let app = await f.ready()
+        await app.calendarWorker?.value
+
+        var archivedLegacy = MailThread(
+            id: "archived1",
+            accountId: f.identity.user.mailboxID,
+            senderName: "Billing",
+            senderEmail: "billing@example.com",
+            subject: "Old invoice",
+            preview: "Invoice #12",
+            timestampLabel: "Dec 10",
+            ageDays: 6,
+            category: .receipts,
+            classificationReason: "Gmail category",
+            isArchived: true,
+            messages: [
+                ThreadMessage(id: "m-arch-1", senderName: "Billing", recipientSummary: "To you", timestampLabel: "Dec 10", body: "Plain invoice")
+            ]
+        )
+        archivedLegacy.gmail = GmailThreadState(
+            historyID: "55",
+            received: Date(timeIntervalSince1970: 1797000000),
+            inboxIDs: [],
+            unreadIDs: [],
+            starredIDs: [],
+            remoteThreadID: "archived1",
+            contentVersion: nil
+        )
+        app.threads.append(archivedLegacy)
+
+        let hydratedPayload: [String: Any] = [
+            "id": "archived1",
+            "historyId": "55",
+            "messages": [[
+                "id": "m-arch-1",
+                "labelIds": [],
+                "internalDate": "1797000000000",
+                "snippet": "Invoice #12",
+                "payload": [
+                    "mimeType": "multipart/alternative",
+                    "headers": [
+                        ["name": "From", "value": "Billing <billing@example.com>"],
+                        ["name": "Subject", "value": "Old invoice"]
+                    ],
+                    "parts": [
+                        ["partId": "0", "mimeType": "text/plain", "body": ["data": FixtureMail.encoded("Plain invoice")]],
+                        ["partId": "1", "mimeType": "text/html", "body": ["data": FixtureMail.encoded("<table><tr><td><b>HTML Invoice #12</b></td></tr></table>")]]
+                    ]
+                ]
+            ]]
+        ]
+        await f.transport.respond(try JSONSerialization.data(withJSONObject: hydratedPayload))
+
+        await app.hydrateThreadHTMLIfNeeded(threadID: "archived1")
+
+        let upgraded = try XCTUnwrap(app.thread(byId: "archived1"))
+        XCTAssertTrue(upgraded.isArchived)
+        XCTAssertEqual(upgraded.gmail?.contentVersion, GmailThreadState.currentContentVersion)
+        XCTAssertEqual(upgraded.messages.first?.htmlBody, "<table><tr><td><b>HTML Invoice #12</b></td></tr></table>")
+    }
 }
