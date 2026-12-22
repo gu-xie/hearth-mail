@@ -1,4 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { HEARTH_COMMANDS } from "../../contracts/commands";
 import { isWindows } from "./platform";
 
 export interface WindowDragMouseDownEvent {
@@ -31,14 +33,51 @@ export function resetWindowDragStateForTest(): void {
   lastDoubleClickMaximizeAt = 0;
 }
 
+interface TauriInternalsLike {
+  invoke?: unknown;
+}
+
+function getTauriInternals(): TauriInternalsLike | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const internals = (
+    window as unknown as { __TAURI_INTERNALS__?: TauriInternalsLike }
+  ).__TAURI_INTERNALS__;
+  return internals ?? null;
+}
+
 function isTauriRuntime(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    Boolean(
-      (window as unknown as { __TAURI_INTERNALS__?: unknown })
-        .__TAURI_INTERNALS__,
-    )
-  );
+  return Boolean(getTauriInternals());
+}
+
+function hasNativeTauriInvoke(): boolean {
+  return typeof getTauriInternals()?.invoke === "function";
+}
+
+function fallbackStartDragging(): void {
+  const win = getCurrentWindow();
+  if (typeof win.startDragging === "function") {
+    void Promise.resolve(win.startDragging()).catch(() => {});
+  }
+}
+
+/**
+ * Starts a native OS window drag.
+ *
+ * On macOS inside the Tauri runtime, invokes Hearth Mail's `start_window_drag` command
+ * (which uses a local `NSEvent` monitor to pass the real hardware `LeftMouseDown` event
+ * to `performWindowDragWithEvent:`, avoiding `tao`'s `NSApp.currentEvent` race after
+ * WKWebView's async XPC/IPC round-trip), falling back to `getCurrentWindow().startDragging()`.
+ */
+export function invokeWindowDrag(): void {
+  if (!isWindows() && hasNativeTauriInvoke()) {
+    void Promise.resolve(invoke(HEARTH_COMMANDS.START_WINDOW_DRAG)).catch(() => {
+      fallbackStartDragging();
+    });
+    return;
+  }
+  fallbackStartDragging();
 }
 
 function resolveEventElement(target: EventTarget | null): Element | null {
@@ -77,10 +116,11 @@ export function startWindowDragOnMouseDown(event: WindowDragMouseDownEvent): voi
     return;
   }
   if (event.detail === 1) {
-    const win = getCurrentWindow();
-    if (typeof win.startDragging === "function") {
-      void Promise.resolve(win.startDragging()).catch(() => {});
-    }
+    event.preventDefault?.();
+    // Stop propagation to `document` so Tauri's injected drag.js listener does not
+    // invoke `plugin:window|start_dragging` a second time on direct drag-region hits.
+    event.nativeEvent?.stopPropagation?.();
+    invokeWindowDrag();
     return;
   }
   if (event.detail === 2 && isWindows()) {

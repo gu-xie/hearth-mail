@@ -21,6 +21,29 @@ use tauri::utils::config::WindowEffectsConfig;
 #[cfg(target_os = "macos")]
 use tauri::window::{Effect, EffectState, EffectsBuilder};
 
+#[cfg(target_os = "macos")]
+mod macos_drag {
+    use std::ffi::c_void;
+
+    extern "C" {
+        fn hearth_macos_install_window_drag_monitor();
+        fn hearth_macos_start_window_drag(ns_window_ptr: *mut c_void) -> bool;
+    }
+
+    pub fn install_monitor() {
+        unsafe {
+            hearth_macos_install_window_drag_monitor();
+        }
+    }
+
+    pub fn start_window_drag(ns_window_ptr: *mut c_void) -> bool {
+        if ns_window_ptr.is_null() {
+            return false;
+        }
+        unsafe { hearth_macos_start_window_drag(ns_window_ptr) }
+    }
+}
+
 /// Horizontal inset for macOS traffic light buttons (logical points).
 pub const MACOS_TRAFFIC_LIGHT_X: f64 = 16.0;
 /// Vertical offset centering macOS traffic light buttons inside the 44px topbar.
@@ -156,10 +179,38 @@ pub fn apply_main_window_startup_craft<R: Runtime>(window: &WebviewWindow<R>, mo
     apply_window_theme(window, mode);
 
     #[cfg(target_os = "macos")]
-    let _ = window.set_effects(macos_window_effects());
+    {
+        macos_drag::install_monitor();
+        let _ = window.set_effects(macos_window_effects());
+    }
 
     let _ = window.show();
     let _ = window.set_focus();
+}
+
+/// Starts a native OS window drag for the calling webview window.
+///
+/// On macOS, schedules `performWindowDragWithEvent:` on the next main-thread runloop turn
+/// using the real hardware-backed `LeftMouseDown` `NSEvent` captured by our local event
+/// monitor, avoiding `tao`'s `NSApp.currentEvent` race after WKWebView's async XPC/IPC
+/// round-trip. On Windows and Linux, delegates directly to Tauri's `window.start_dragging()`.
+#[tauri::command]
+pub fn start_window_drag<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let target = window.clone();
+        window
+            .run_on_main_thread(move || {
+                if let Ok(ns_window) = target.ns_window() {
+                    let _ = macos_drag::start_window_drag(ns_window);
+                }
+            })
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.start_dragging().map_err(|e| e.to_string())
+    }
 }
 
 /// Synchronizes native window/app appearance across all open windows when theme changes.

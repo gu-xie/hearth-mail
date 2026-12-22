@@ -203,6 +203,38 @@ pub fn updater_network_log_entry(
 }
 
 const UPDATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_TRANSIENT_SEND_RETRIES: u32 = 1;
+const TRANSIENT_RETRY_BACKOFF: Duration = Duration::from_millis(600);
+
+/// Formats a `reqwest::Error` without embedding any request URL while preserving up to two
+/// underlying `source()` causes (e.g. connection refused, DNS failure, TLS error) so update
+/// errors are actionable instead of an opaque `"error sending request"`.
+fn format_reqwest_error(error: reqwest::Error) -> String {
+    let stripped = error.without_url();
+    let mut parts = vec![stripped.to_string()];
+    let mut current: Option<&(dyn std::error::Error + 'static)> =
+        std::error::Error::source(&stripped);
+    while let Some(cause) = current {
+        if parts.len() >= 3 {
+            break;
+        }
+        let text = cause.to_string();
+        if !text.is_empty() && !parts.iter().any(|existing| existing == &text) {
+            parts.push(text);
+        }
+        current = cause.source();
+    }
+    parts.join(": ")
+}
+
+fn is_transient_reqwest_error(error: &reqwest::Error) -> bool {
+    error.is_connect() || error.is_timeout() || error.is_request()
+}
+
+struct UpdateSendError {
+    message: String,
+    retryable: bool,
+}
 
 /// How long one update fetch may take.
 #[derive(Debug, Clone, Copy)]
@@ -224,7 +256,7 @@ fn update_client() -> Result<reqwest::Client, String> {
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("Hearth Mail Updater")
         .build()
-        .map_err(|error| error.without_url().to_string())
+        .map_err(format_reqwest_error)
 }
 
 /// Sends one update request. Under [`UpdateTimeoutPolicy::OverallDeadline`] the per-hop
@@ -234,16 +266,28 @@ fn update_client() -> Result<reqwest::Client, String> {
 async fn send_update_request(
     request: reqwest::RequestBuilder,
     policy: UpdateTimeoutPolicy,
-) -> Result<reqwest::Response, String> {
+) -> Result<reqwest::Response, UpdateSendError> {
     match policy {
-        UpdateTimeoutPolicy::OverallDeadline(_) => request
-            .send()
-            .await
-            .map_err(|error| error.without_url().to_string()),
+        UpdateTimeoutPolicy::OverallDeadline(_) => request.send().await.map_err(|error| {
+            let retryable = is_transient_reqwest_error(&error);
+            UpdateSendError {
+                message: format_reqwest_error(error),
+                retryable,
+            }
+        }),
         UpdateTimeoutPolicy::ReadIdle(idle) => tokio::time::timeout(idle, request.send())
             .await
-            .map_err(|_| "GitHub update request timed out".to_string())?
-            .map_err(|error| error.without_url().to_string()),
+            .map_err(|_| UpdateSendError {
+                message: "GitHub update request timed out".to_string(),
+                retryable: false,
+            })?
+            .map_err(|error| {
+                let retryable = is_transient_reqwest_error(&error);
+                UpdateSendError {
+                    message: format_reqwest_error(error),
+                    retryable,
+                }
+            }),
     }
 }
 
@@ -265,7 +309,7 @@ async fn read_idle_body(
             }
             Ok(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
             Ok(Ok(None)) => break,
-            Ok(Err(error)) => return Err(error.without_url().to_string()),
+            Ok(Err(error)) => return Err(format_reqwest_error(error)),
         }
     }
     Ok(body)
@@ -284,6 +328,7 @@ async fn fetch_update_resource(
         UpdateTimeoutPolicy::ReadIdle(_) => None,
     };
     let mut redirect_count = 0;
+    let mut send_attempts: u32 = 0;
     loop {
         let started = Instant::now();
         let mut request = client
@@ -299,15 +344,28 @@ async fn fetch_update_resource(
         let response = send_update_request(request, timeout).await;
         let response = match response {
             Ok(response) => response,
-            Err(message) => {
-                requests.push(updater_network_log_entry(
+            Err(err) => {
+                let mut entry = updater_network_log_entry(
                     url.as_str(),
                     None,
                     0,
                     started.elapsed(),
-                    Some(message.clone()),
-                ));
-                return Err(message);
+                    Some(err.message.clone()),
+                );
+                entry.retry_attempt = (send_attempts > 0).then_some(send_attempts);
+                requests.push(entry);
+                let has_retry_budget = match deadline {
+                    None => true,
+                    Some(d) => {
+                        d.saturating_duration_since(Instant::now()) > TRANSIENT_RETRY_BACKOFF
+                    }
+                };
+                if err.retryable && send_attempts < MAX_TRANSIENT_SEND_RETRIES && has_retry_budget {
+                    send_attempts += 1;
+                    tokio::time::sleep(TRANSIENT_RETRY_BACKOFF).await;
+                    continue;
+                }
+                return Err(err.message);
             }
         };
         let status = response.status();
@@ -319,16 +377,18 @@ async fn fetch_update_resource(
                     .bytes()
                     .await
                     .map(|bytes| bytes.to_vec())
-                    .map_err(|error| error.without_url().to_string()),
+                    .map_err(format_reqwest_error),
                 UpdateTimeoutPolicy::ReadIdle(idle) => read_idle_body(&mut response, idle).await,
             };
-            requests.push(updater_network_log_entry(
+            let mut entry = updater_network_log_entry(
                 url.as_str(),
                 Some(status.as_u16()),
                 body.as_ref().map_or(0, |bytes| bytes.len() as u64),
                 started.elapsed(),
                 body.as_ref().err().cloned(),
-            ));
+            );
+            entry.retry_attempt = (send_attempts > 0).then_some(send_attempts);
+            requests.push(entry);
             return body.map(|bytes| (status, bytes));
         }
 
@@ -345,15 +405,18 @@ async fn fetch_update_resource(
             301 | 302 | 303 | 307 | 308 => Err("Too many GitHub update redirects".to_string()),
             _ => Err(format!("GitHub update request returned HTTP {status}")),
         };
-        requests.push(updater_network_log_entry(
+        let mut entry = updater_network_log_entry(
             url.as_str(),
             Some(status.as_u16()),
             0,
             started.elapsed(),
             next.as_ref().err().cloned(),
-        ));
+        );
+        entry.retry_attempt = (send_attempts > 0).then_some(send_attempts);
+        requests.push(entry);
         url = next?;
         redirect_count += 1;
+        send_attempts = 0;
     }
 }
 
@@ -842,6 +905,18 @@ pub async fn run_get_release_notes(
             });
             if already_attempted || has_target {
                 let entries = filter_releases(cached, from_version, &normalized_to);
+                if entries.is_empty() {
+                    let fallback = build_fallback_release_notes(
+                        last_check.as_ref(),
+                        from_version,
+                        &normalized_to,
+                        cache.rate_limited,
+                        None,
+                    );
+                    if !fallback.entries.is_empty() {
+                        return Ok((fallback, Vec::new()));
+                    }
+                }
                 return Ok((
                     ReleaseNotesResult {
                         entries,
@@ -887,8 +962,20 @@ pub async fn run_get_release_notes(
         Ok(releases) => {
             let entries = filter_releases(&releases, from_version, &normalized_to);
             if let Ok(mut cache) = updater.notes_cache.lock() {
-                cache.attempted_targets.insert(normalized_to);
+                cache.attempted_targets.insert(normalized_to.clone());
                 cache.releases = Some(releases);
+            }
+            if entries.is_empty() {
+                let fallback = build_fallback_release_notes(
+                    last_check.as_ref(),
+                    from_version,
+                    &normalized_to,
+                    false,
+                    None,
+                );
+                if !fallback.entries.is_empty() {
+                    return Ok((fallback, requests));
+                }
             }
             Ok((
                 ReleaseNotesResult {
@@ -2122,6 +2209,139 @@ mod tests {
             result.release_url,
             "https://github.com/gu-xie/hearth-mail/releases/tag/v0.11.18"
         );
+    }
+
+    #[tokio::test]
+    async fn release_notes_falls_back_to_manifest_when_api_succeeds_without_target_version() {
+        let state = test_state();
+        let updater = UpdaterState::default();
+        *updater.last.lock().unwrap() = Some(UpdateCheckResult {
+            status: UpdateCheckStatus::Available,
+            current_version: "0.11.19".to_string(),
+            available_version: Some("0.11.20".to_string()),
+            notes: Some("## What's new\n- Notes from latest.json".to_string()),
+            pub_date: Some("2026-12-16T10:00:00Z".to_string()),
+            checked_at: Some(Utc::now()),
+            error: None,
+        });
+        // API succeeds with releases only up to v0.11.19 (e.g. post-publish API lag).
+        let source = FakeReleasesSource::new(Ok(sample_releases_fixture()));
+
+        let (first, logs) = run_get_release_notes(
+            &state,
+            &updater,
+            &source,
+            Some("0.11.19"),
+            "0.11.20",
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.source, ReleaseNotesSource::LatestManifest);
+        assert_eq!(first.entries.len(), 1);
+        assert_eq!(first.entries[0].version, "0.11.20");
+        assert_eq!(first.entries[0].body, "## What's new\n- Notes from latest.json");
+        assert_eq!(
+            first.entries[0].published_at.as_deref(),
+            Some("2026-12-16T10:00:00Z")
+        );
+        assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(logs.len(), 1);
+
+        // Second call stays cached (0 extra network calls) and still falls back to manifest.
+        let (second, logs2) = run_get_release_notes(
+            &state,
+            &updater,
+            &source,
+            Some("0.11.19"),
+            "0.11.20",
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.source, ReleaseNotesSource::LatestManifest);
+        assert_eq!(second.entries, first.entries);
+        assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+        assert!(logs2.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_update_resource_retries_once_on_transient_send_error_and_preserves_error_cause() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            // First connection: accept and close immediately so the client hits a transient send error.
+            let (mut first, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            let _ = first.read(&mut buf).await;
+            drop(first);
+
+            // Second connection (retry): succeed.
+            let (mut second, _) = listener.accept().await.unwrap();
+            let _ = second.read(&mut buf).await;
+            second
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .await
+                .unwrap();
+            second.flush().await.unwrap();
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let mut requests = Vec::new();
+        let (status, body) = fetch_update_resource(
+            &client,
+            url::Url::parse(&format!("http://{addr}/latest.json")).unwrap(),
+            "application/json",
+            |_| true,
+            UpdateTimeoutPolicy::OverallDeadline(Duration::from_secs(5)),
+            &mut requests,
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(status.as_u16(), 200);
+        assert_eq!(body, b"OK");
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].status_code, None);
+        assert_eq!(requests[0].retry_attempt, None);
+        assert!(requests[0].error.is_some());
+        assert_eq!(requests[1].status_code, Some(200));
+        assert_eq!(requests[1].retry_attempt, Some(1));
+        assert_eq!(requests[1].error, None);
+
+        // Exhausting retries on a closed port surfaces an actionable cause chain without URLs.
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+
+        let mut refused_requests = Vec::new();
+        let err = fetch_update_resource(
+            &client,
+            url::Url::parse(&format!("http://{closed_addr}/latest.json")).unwrap(),
+            "application/json",
+            |_| true,
+            UpdateTimeoutPolicy::OverallDeadline(Duration::from_secs(5)),
+            &mut refused_requests,
+        )
+        .await
+        .expect_err("connection to closed port must fail");
+        assert!(
+            err.contains(": "),
+            "expected underlying cause detail in reqwest error, got: {err}"
+        );
+        assert!(
+            !err.contains("/latest.json"),
+            "error must strip request URL: {err}"
+        );
+        assert_eq!(refused_requests.len(), 2);
+        assert_eq!(refused_requests[0].retry_attempt, None);
+        assert_eq!(refused_requests[1].retry_attempt, Some(1));
     }
 
     #[tokio::test]

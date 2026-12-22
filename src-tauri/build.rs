@@ -31,6 +31,11 @@ fn main() {
             .file("src/macos_send_helper.m")
             .flag("-fobjc-arc")
             .compile("hearth_macos_send_helper");
+        println!("cargo:rerun-if-changed=src/macos_window_drag.m");
+        cc::Build::new()
+            .file("src/macos_window_drag.m")
+            .flag("-fobjc-arc")
+            .compile("hearth_macos_window_drag");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rustc-link-lib=framework=Contacts");
         println!("cargo:rustc-link-lib=framework=CoreServices");
