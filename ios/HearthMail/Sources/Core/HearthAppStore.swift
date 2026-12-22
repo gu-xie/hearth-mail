@@ -27,6 +27,7 @@ public final class HearthAppStore: ObservableObject, MailStoreProtocol, Calendar
     }
     @Published var syncedContacts: [SyncedContact] = []
     @Published var resolvedInlineImages: [String: [String: String]] = [:]
+    var hydratingThreadIDs: Set<String> = []
     @Published var signInIssue: ConnectionError?
     @Published var signingIn = false
     @Published var storageBlocked = false

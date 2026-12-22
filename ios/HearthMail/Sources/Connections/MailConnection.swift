@@ -618,6 +618,7 @@ extension HearthAppStore {
         connections.removeAll()
         syncedContacts.removeAll()
         resolvedInlineImages.removeAll()
+        hydratingThreadIDs.removeAll()
         signInIssue = nil
         storageBlocked = false
         lastSaved = nil
@@ -1216,6 +1217,49 @@ extension HearthAppStore {
             }
         }
         return merged
+    }
+
+    /// Hydrates full HTML bodies and inline CID metadata on demand when opening a connected
+    /// thread cached before `GmailThreadState.currentContentVersion` (e.g. archived or snoozed
+    /// threads, or inbox threads opened before the initial background refresh finishes).
+    func hydrateThreadHTMLIfNeeded(threadID: String) async {
+        guard connected,
+              !hydratingThreadIDs.contains(threadID),
+              let existing = thread(byId: threadID),
+              let meta = existing.gmail,
+              meta.contentVersion != GmailThreadState.currentContentVersion,
+              let conn = connection(forAccountID: existing.accountId),
+              !conn.disconnectPending,
+              !conn.needsSignIn else { return }
+        let remoteID = meta.remoteThreadID ?? existing.id
+        let generation = syncGeneration
+        hydratingThreadIDs.insert(threadID)
+        defer { hydratingThreadIDs.remove(threadID) }
+        do {
+            let token = try await services.auth.accessToken(for: conn.account)
+            try Task.checkCancellation()
+            guard generation == syncGeneration else { return }
+            noteRequest("Gmail", "Load conversation HTML")
+            guard let hydrated = try await services.gmail.fetchThread(
+                remoteID,
+                accountID: existing.accountId,
+                token: token,
+                calendar: activeCalendar,
+                includeArchived: true
+            ) else { return }
+            try Task.checkCancellation()
+            guard generation == syncGeneration,
+                  let idx = threads.firstIndex(where: { $0.id == threadID }),
+                  threads[idx].gmail?.contentVersion != GmailThreadState.currentContentVersion else { return }
+            threads[idx].messages = hydrated.messages
+            threads[idx].gmail?.contentVersion = GmailThreadState.currentContentVersion
+            if threads[idx].gmail?.reply == nil {
+                threads[idx].gmail?.reply = hydrated.gmail?.reply
+            }
+            _ = persistMailbox()
+        } catch {
+            // Opportunistic hydration; plain text remains readable offline or on transient errors.
+        }
     }
 
     /// Resolves any `cid:` inline image parts whose bytes live behind a Gmail `attachmentId`.

@@ -104,9 +104,10 @@ struct ThreadTriageRecord: Codable, Equatable, Sendable {
 }
 
 struct GmailThreadState: Codable, Equatable, Sendable {
-    /// Incremented whenever the cached thread schema adds newly extracted fields (v2: HTML body & inline CID images)
-    /// so pre-upgrade caches transparently re-fetch threads on the next sync.
-    static let currentContentVersion = 2
+    /// Incremented whenever the cached thread schema or HTML extraction improves
+    /// (v2: initial HTML & inline CID images; v3: inline-named & multipart/mixed HTML parts)
+    /// so pre-upgrade caches transparently re-fetch threads on the next sync or open.
+    static let currentContentVersion = 3
 
     var historyID: String?
     let received: Date
@@ -375,7 +376,25 @@ struct GmailClient: Sendable {
         return bytes
     }
 
-    private func conversation(_ id: String, accountID: String, token: String, now: Date, calendar: Calendar) async throws -> MailThread? {
+    func fetchThread(
+        _ id: String,
+        accountID: String = "google",
+        token: String,
+        now: Date = Date(),
+        calendar: Calendar = .autoupdatingCurrent,
+        includeArchived: Bool = false
+    ) async throws -> MailThread? {
+        try await conversation(id, accountID: accountID, token: token, now: now, calendar: calendar, includeArchived: includeArchived)
+    }
+
+    private func conversation(
+        _ id: String,
+        accountID: String,
+        token: String,
+        now: Date,
+        calendar: Calendar,
+        includeArchived: Bool = false
+    ) async throws -> MailThread? {
         guard !id.isEmpty, id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })
         else { throw ConnectionError.invalidResponse }
         let req = request("threads/\(id)", token: token, query: [URLQueryItem(name: "format", value: "full")])
@@ -384,6 +403,6 @@ struct GmailClient: Sendable {
         catch ConnectionError.missing { return nil } // Removed between list and get.
         guard let thread = try? JSONDecoder().decode(GmailThread.self, from: data), thread.id == id
         else { throw ConnectionError.invalidResponse }
-        return thread.mail(accountID: accountID, now: now, calendar: calendar)
+        return thread.mail(accountID: accountID, now: now, calendar: calendar, includeArchived: includeArchived)
     }
 }

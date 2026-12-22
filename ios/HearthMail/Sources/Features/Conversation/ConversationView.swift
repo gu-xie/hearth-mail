@@ -219,6 +219,9 @@ public struct ConversationView: View {
                         manuallyCollapsedIds.remove(latest.id)
                     }
                 }
+                .task(id: thread.id) {
+                    await store.hydrateThreadHTMLIfNeeded(threadID: thread.id)
+                }
                 .sheet(item: $previewAttachment) { attachment in
                     AttachmentPreviewSheet(attachment: attachment)
                         .hearthSheetChrome(store: store)

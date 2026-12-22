@@ -249,12 +249,16 @@ final class GoogleCalendarTests: XCTestCase {
         XCTAssertFalse(text.contains("calendarLink"))
         XCTAssertFalse(text.contains("googleOwnerID"))
         f.storage.mailbox = try JSONDecoder().decode(MailboxSnapshot.self, from: data)
+        // Build 3 accounts had Gmail scope only; background refresh must neither link Calendar nor upload local events.
+        f.identity.calendarFailure = .calendarPermission
         let app = f.store()
         app.restoreAccount()
         await app.syncWorker?.value
+        await app.calendarWorker?.value
         XCTAssertEqual(app.drafts.first?.googleOwnerID, f.identity.user.id)
         XCTAssertTrue(app.sentDrafts.isEmpty)
         XCTAssertNil(app.calendarLink)
+        f.identity.calendarFailure = nil
         app.refreshCalendar(requestAccess: true)
         await app.calendarWorker?.value
         XCTAssertEqual(app.calendarEvents.filter { $0.google == nil }, [local])

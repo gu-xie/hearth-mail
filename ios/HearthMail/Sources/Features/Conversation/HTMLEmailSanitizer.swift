@@ -103,13 +103,19 @@ public enum HTMLEmailSanitizer {
     }
 
     private static let suppressedContentTags: Set<String> = [
-        "script", "iframe", "frame", "frameset", "object", "embed", "applet",
-        "audio", "video", "source", "track", "portal", "noscript",
-        "form", "input", "button", "textarea", "select", "option", "title"
+        "script", "iframe", "frameset", "object", "applet",
+        "audio", "video", "portal", "noscript",
+        "textarea", "select", "option", "title"
+    ]
+
+    /// Strip these interactive tags while keeping their inner HTML/text (e.g. emails that wrap
+    /// layout sections in `<form>` or CTA labels in `<button>`).
+    private static let unwrappedContainerTags: Set<String> = [
+        "form", "button"
     ]
 
     private static let droppedVoidTags: Set<String> = [
-        "meta", "link", "base"
+        "meta", "link", "base", "input", "embed", "source", "track", "param", "frame", "keygen"
     ]
 
     private static let voidElements: Set<String> = [
@@ -288,7 +294,10 @@ public enum HTMLEmailSanitizer {
           box-sizing: border-box;
           padding: \(padding);
           width: 100%;
+          height: auto !important;
           min-height: 0 !important;
+          max-height: none !important;
+          overflow: visible !important;
         }
         img { max-width: 100%; height: auto; }
         img[hidden] { display: none !important; }
@@ -539,8 +548,8 @@ public enum HTMLEmailSanitizer {
                 continue
             }
 
-            // 3. Dropped void/head elements.
-            if droppedVoidTags.contains(tagName) {
+            // 3. Dropped void/head elements and unwrapped non-navigational containers.
+            if droppedVoidTags.contains(tagName) || unwrappedContainerTags.contains(tagName) {
                 i = afterTag
                 textStart = i
                 continue
@@ -717,6 +726,7 @@ public enum HTMLEmailSanitizer {
                 guard let rawVal = decodedVal else { continue }
                 let sanitized = sanitizeInlineStyle(
                     rawVal,
+                    isBodyWrapper: tagName == "body",
                     allowRemoteImages: allowRemoteImages,
                     blockedRemoteImages: &blockedRemoteImages
                 )
@@ -891,6 +901,7 @@ public enum HTMLEmailSanitizer {
 
     private static func sanitizeInlineStyle(
         _ style: String,
+        isBodyWrapper: Bool = false,
         allowRemoteImages: Bool,
         blockedRemoteImages: inout Int
     ) -> String {
@@ -904,6 +915,15 @@ public enum HTMLEmailSanitizer {
             if dangerRegex.firstMatch(in: out, range: range) != nil {
                 out = dangerRegex.stringByReplacingMatches(in: out, range: range, withTemplate: "")
             }
+        }
+        if isBodyWrapper,
+           let clipRegex = try? NSRegularExpression(
+               pattern: #"(?:^|;)\s*(?:(?:min-|max-)?height|overflow(?:-y)?)\s*:[^;]*"#,
+               options: [.caseInsensitive]
+           ) {
+            let range = NSRange(out.startIndex..<out.endIndex, in: out)
+            out = clipRegex.stringByReplacingMatches(in: out, range: range, withTemplate: "")
+            out = out.trimmingCharacters(in: CharacterSet(charactersIn: "; \t\r\n"))
         }
         if !allowRemoteImages,
            let remoteURLRegex = try? NSRegularExpression(
