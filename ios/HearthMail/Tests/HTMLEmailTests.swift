@@ -411,12 +411,13 @@ final class HTMLEmailTests: XCTestCase {
         XCTAssertTrue(html.contains("<p>Part one</p>"))
         XCTAssertTrue(html.contains("<p>Part two</p>"))
         XCTAssertFalse(html.contains("Attached report should not render inline"))
+        XCTAssertEqual(thread.messages.first?.attachments.map(\.filename), ["report.html"])
     }
 
     func testSanitizerUnwrapsFormAndButtonContainersWhileKeepingContentAndNeutralizingBodyClip() {
         let html = """
         <html>
-        <body style="height: 100%; overflow: hidden;">
+        <body style="height: 100% !important; overflow: hidden !important; background-color: #ffffff;">
           <form action="https://evil.example.com/submit">
             <p>Confirm your appointment</p>
             <input type="hidden" name="token" value="secret">
@@ -438,6 +439,9 @@ final class HTMLEmailTests: XCTestCase {
         XCTAssertTrue(doc.contains("href=\"https://safe.example.com/confirm\""))
         XCTAssertTrue(doc.contains("#hearth-root"))
         XCTAssertTrue(doc.contains("overflow: visible !important"))
+        XCTAssertFalse(doc.contains("overflow: hidden !important"))
+        XCTAssertFalse(doc.contains("height: 100% !important"))
+        XCTAssertTrue(doc.contains("background-color: #ffffff"))
     }
 
     @MainActor

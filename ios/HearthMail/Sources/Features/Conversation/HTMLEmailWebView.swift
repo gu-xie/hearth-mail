@@ -151,6 +151,7 @@ private struct HTMLEmailWebViewRepresentable: UIViewRepresentable {
         context.coordinator.lastRenderKey = renderKey
         context.coordinator.lastDocumentHTML = documentHTML
         context.coordinator.lastMeasuredWidth = availableWidth
+        context.coordinator.processTerminationReloads = 0
         webView.loadHTMLString(documentHTML, baseURL: nil)
         return webView
     }
@@ -162,6 +163,7 @@ private struct HTMLEmailWebViewRepresentable: UIViewRepresentable {
             context.coordinator.lastDocumentHTML = documentHTML
             context.coordinator.lastMeasuredWidth = availableWidth
             context.coordinator.didFinishInitialLoad = false
+            context.coordinator.processTerminationReloads = 0
             webView.loadHTMLString(documentHTML, baseURL: nil)
         } else if availableWidth > 0,
                   abs(availableWidth - context.coordinator.lastMeasuredWidth) > 2 {
@@ -194,6 +196,8 @@ private struct HTMLEmailWebViewRepresentable: UIViewRepresentable {
         var lastDocumentHTML: String = ""
         var lastMeasuredWidth: CGFloat = 0
         var didFinishInitialLoad = false
+        var processTerminationReloads = 0
+        private static let maxProcessTerminationReloads = 2
 
         init(contentHeight: Binding<CGFloat>, onOpenLink: @escaping (URL) -> Void) {
             self._contentHeight = contentHeight
@@ -343,7 +347,9 @@ private struct HTMLEmailWebViewRepresentable: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard !lastDocumentHTML.isEmpty else { return }
+            guard !lastDocumentHTML.isEmpty,
+                  processTerminationReloads < Self.maxProcessTerminationReloads else { return }
+            processTerminationReloads += 1
             didFinishInitialLoad = false
             webView.loadHTMLString(lastDocumentHTML, baseURL: nil)
         }

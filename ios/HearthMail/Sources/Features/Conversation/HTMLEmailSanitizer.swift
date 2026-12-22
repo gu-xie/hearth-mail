@@ -726,6 +726,7 @@ public enum HTMLEmailSanitizer {
                 guard let rawVal = decodedVal else { continue }
                 let sanitized = sanitizeInlineStyle(
                     rawVal,
+                    isBodyWrapper: tagName == "body",
                     allowRemoteImages: allowRemoteImages,
                     blockedRemoteImages: &blockedRemoteImages
                 )
@@ -900,6 +901,7 @@ public enum HTMLEmailSanitizer {
 
     private static func sanitizeInlineStyle(
         _ style: String,
+        isBodyWrapper: Bool = false,
         allowRemoteImages: Bool,
         blockedRemoteImages: inout Int
     ) -> String {
@@ -913,6 +915,15 @@ public enum HTMLEmailSanitizer {
             if dangerRegex.firstMatch(in: out, range: range) != nil {
                 out = dangerRegex.stringByReplacingMatches(in: out, range: range, withTemplate: "")
             }
+        }
+        if isBodyWrapper,
+           let clipRegex = try? NSRegularExpression(
+               pattern: #"(?:^|;)\s*(?:(?:min-|max-)?height|overflow(?:-y)?)\s*:[^;]*"#,
+               options: [.caseInsensitive]
+           ) {
+            let range = NSRange(out.startIndex..<out.endIndex, in: out)
+            out = clipRegex.stringByReplacingMatches(in: out, range: range, withTemplate: "")
+            out = out.trimmingCharacters(in: CharacterSet(charactersIn: "; \t\r\n"))
         }
         if !allowRemoteImages,
            let remoteURLRegex = try? NSRegularExpression(

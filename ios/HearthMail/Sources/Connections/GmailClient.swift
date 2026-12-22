@@ -104,9 +104,10 @@ struct ThreadTriageRecord: Codable, Equatable, Sendable {
 }
 
 struct GmailThreadState: Codable, Equatable, Sendable {
-    /// Incremented whenever the cached thread schema adds newly extracted fields (v2: HTML body & inline CID images)
-    /// so pre-upgrade caches transparently re-fetch threads on the next sync.
-    static let currentContentVersion = 2
+    /// Incremented whenever the cached thread schema or HTML extraction improves
+    /// (v2: initial HTML & inline CID images; v3: inline-named & multipart/mixed HTML parts)
+    /// so pre-upgrade caches transparently re-fetch threads on the next sync or open.
+    static let currentContentVersion = 3
 
     var historyID: String?
     let received: Date

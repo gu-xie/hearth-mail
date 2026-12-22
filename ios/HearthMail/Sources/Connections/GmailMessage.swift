@@ -54,10 +54,9 @@ struct GmailThread: Decodable {
         }
 
         private var isInlineCIDImagePart: Bool {
-            let mime = (mimeType ?? "").lowercased().split(separator: ";").first.map(String.init) ?? ""
+            let mime = normalizedMIMEType
             guard Self.safeInlineImageMIMEs.contains(mime), normalizedContentID != nil else { return false }
-            let disposition = header("Content-Disposition").lowercased()
-            return !disposition.hasPrefix("attachment")
+            return !isExplicitAttachmentDisposition
         }
 
         private var decodedEncoding: String.Encoding {
@@ -172,7 +171,7 @@ struct GmailThread: Decodable {
                 }
                 return
             }
-            let rawMime = (mimeType ?? "").lowercased().split(separator: ";").first.map(String.init) ?? ""
+            let rawMime = normalizedMIMEType
             guard Self.safeInlineImageMIMEs.contains(rawMime), let cid = normalizedContentID else { return }
             let normalizedMime = rawMime == "image/jpg" ? "image/jpeg" : rawMime
             let key = cid.lowercased()
@@ -201,6 +200,7 @@ struct GmailThread: Decodable {
                 return
             }
             if isInlineCIDImagePart { return }
+            if normalizedMIMEType == "text/html" && !isExplicitAttachmentDisposition && body?.attachmentId == nil { return }
             let rawName = (filename ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let disposition = header("Content-Disposition").lowercased()
             guard !rawName.isEmpty || body?.attachmentId != nil || disposition.hasPrefix("attachment") else { return }

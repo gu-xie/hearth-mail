@@ -1239,6 +1239,7 @@ extension HearthAppStore {
             let token = try await services.auth.accessToken(for: conn.account)
             try Task.checkCancellation()
             guard generation == syncGeneration else { return }
+            noteRequest("Gmail", "Load conversation HTML")
             guard let hydrated = try await services.gmail.fetchThread(
                 remoteID,
                 accountID: existing.accountId,
