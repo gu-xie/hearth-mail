@@ -44,7 +44,7 @@ public struct SenderAvatarView: View {
     public var body: some View {
         let colors = palette.eventColors(for: tone)
         Text(initials)
-            .font(.system(size: max(10, size * 0.39), weight: .semibold, design: .rounded))
+            .font(.system(size: max(10, size * 0.39), weight: .semibold, design: .default))
             .foregroundStyle(colors.text)
             .frame(width: size, height: size)
             .background(colors.fill, in: Circle())

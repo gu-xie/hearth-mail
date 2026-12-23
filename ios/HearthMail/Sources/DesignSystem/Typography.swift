@@ -1,21 +1,22 @@
 import SwiftUI
 
-/// Hybrid typography scale: Serif headings & email subjects paired with crisp Sans-serif UI controls.
-/// All tokens use semantic Dynamic Type text styles so larger system text scales smoothly while
-/// preserving Direction D's compact hierarchy at the default `.large` size.
+/// System sans-serif typography scale aligned with the macOS Hearth Mail app
+/// (SF Pro Display for headings & titles, SF Pro Text for UI controls & mail body).
+/// All tokens use semantic Dynamic Type text styles so larger system text scales smoothly.
 public enum HearthTypography {
-    // MARK: - Serif Headings & Editorial Mail Copy
-    public static let navTitleActive = Font.system(.largeTitle, design: .serif)
-    public static let navTitleInactive = Font.system(.title2, design: .serif)
-    public static let sheetTitle = Font.system(.title, design: .serif)
-    public static let sectionHeading = Font.system(.title2, design: .serif)
-    public static let conversationSubject = Font.system(.title, design: .serif)
-    public static let rowSubject = Font.system(.callout, design: .serif)
+    // MARK: - Display Headings & Mail Copy (SF Pro Display / SF Pro Text)
+    public static let navTitleActive = Font.system(.largeTitle, design: .default).weight(.bold)
+    public static let navTitleInactive = Font.system(.title2, design: .default).weight(.semibold)
+    public static let sheetTitle = Font.system(.title2, design: .default).weight(.semibold)
+    public static let sectionHeading = Font.system(.title3, design: .default).weight(.semibold)
+    public static let conversationSubject = Font.system(.title2, design: .default).weight(.semibold)
+    public static let rowSubject = Font.system(.callout, design: .default).weight(.medium)
+    public static let rowSubjectUnread = Font.system(.callout, design: .default).weight(.semibold)
 
     public static func letterBody(large: Bool = false) -> Font {
         large
-            ? Font.system(.title3, design: .serif)
-            : Font.system(.body, design: .serif)
+            ? Font.system(.title3, design: .default)
+            : Font.system(.body, design: .default)
     }
 
     // MARK: - Sans-Serif UI Controls
