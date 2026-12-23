@@ -210,6 +210,42 @@ export function NotificationsSettings({
             }
           />
         </div>
+
+        <div
+          className="hearth-toggle-row"
+          data-setting-id="notifications-verification-codes"
+        >
+          <div>
+            <div className="hearth-toggle-title">
+              Verification code alerts (1-click copy)
+            </div>
+            <div className="hearth-toggle-desc">
+              Pop up a native {osName()} notification with a 1-click Copy button when a
+              sign-in or verification code arrives — even for Security/Updates mail — without
+              switching away from your current app.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            disabled={!config.notifications.enabled}
+            aria-checked={config.notifications.verification_codes ?? true}
+            aria-label="Verification code alerts"
+            data-testid="notifications-verification-codes-toggle"
+            className={`hearth-switch ${
+              (config.notifications.verification_codes ?? true) ? "on" : ""
+            }`}
+            onClick={() =>
+              onChange({
+                ...config,
+                notifications: {
+                  ...config.notifications,
+                  verification_codes: !(config.notifications.verification_codes ?? true),
+                },
+              })
+            }
+          />
+        </div>
       </div>
 
       <div

@@ -192,6 +192,8 @@ pub struct NotificationsConfig {
     pub accounts: Vec<String>,
     #[serde(default = "default_notification_categories")]
     pub categories: Vec<String>,
+    #[serde(default = "default_true")]
+    pub verification_codes: bool,
     #[serde(default)]
     pub quiet_hours: QuietHoursConfig,
 }
@@ -957,6 +959,7 @@ impl Default for NotificationsConfig {
             enabled: true,
             accounts: Vec::new(),
             categories: default_notification_categories(),
+            verification_codes: true,
             quiet_hours: QuietHoursConfig::default(),
         }
     }

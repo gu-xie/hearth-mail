@@ -876,6 +876,8 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
                         sender_email: msg.from_addr.email.clone(),
                         subject,
                         snippet,
+                        body_text: msg.body_text.clone(),
+                        body_html: msg.body_html.clone(),
                         sent_at: msg.sent_at,
                         is_unread: msg.is_unread,
                         is_draft: msg.is_draft,
@@ -886,6 +888,10 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
                         category_id: resolved_cat.clone(),
                         sub_category_id: resolved_sub_cat.clone(),
                         needs_reply: effective_needs_reply,
+                        phishing_risk: t
+                            .decision_signals
+                            .as_ref()
+                            .and_then(|sig| sig.phishing_risk),
                     });
                 }
             }
@@ -2265,12 +2271,12 @@ pub fn hydrate_notification_candidates(
     }
     db.with_connection(|conn| {
         let mut thread_stmt = conn.prepare(
-            "SELECT category_id, sub_category_id, needs_reply, is_unread, is_archived, is_trashed, subject, snippet
+            "SELECT category_id, sub_category_id, needs_reply, is_unread, is_archived, is_trashed, subject, snippet, phishing_risk
              FROM threads
              WHERE id = ?1",
         )?;
         let mut msg_stmt = conn.prepare(
-            "SELECT is_unread, is_draft
+            "SELECT is_unread, is_draft, body_text, body_html
              FROM messages
              WHERE id = ?1",
         )?;
@@ -2287,6 +2293,7 @@ pub fn hydrate_notification_candidates(
                         row.get::<_, i64>(5)? != 0,
                         row.get::<_, String>(6)?,
                         row.get::<_, String>(7)?,
+                        row.get::<_, Option<f64>>(8)?,
                     ))
                 })
                 .optional()?;
@@ -2300,6 +2307,7 @@ pub fn hydrate_notification_candidates(
                 thr_trashed,
                 thr_subj,
                 thr_snip,
+                phishing_risk,
             )) = thread_row
             {
                 candidate.category_id = cat_id;
@@ -2307,6 +2315,7 @@ pub fn hydrate_notification_candidates(
                 candidate.needs_reply = needs_reply;
                 candidate.thread_is_archived = thr_archived;
                 candidate.thread_is_trashed = thr_trashed;
+                candidate.phishing_risk = phishing_risk.filter(|v| v.is_finite());
                 if !thr_unread {
                     candidate.is_unread = false;
                 }
@@ -2321,14 +2330,25 @@ pub fn hydrate_notification_candidates(
                 candidate.thread_is_trashed = true;
             }
 
-            if let Some((msg_unread, msg_draft)) = msg_stmt
+            if let Some((msg_unread, msg_draft, body_text, body_html)) = msg_stmt
                 .query_row(params![candidate.message_id], |row| {
-                    Ok((row.get::<_, i64>(0)? != 0, row.get::<_, i64>(1)? != 0))
+                    Ok((
+                        row.get::<_, i64>(0)? != 0,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
                 })
                 .optional()?
             {
                 candidate.is_unread = candidate.is_unread && msg_unread;
                 candidate.is_draft = candidate.is_draft || msg_draft;
+                if candidate.body_text.is_none() {
+                    candidate.body_text = body_text;
+                }
+                if candidate.body_html.is_none() {
+                    candidate.body_html = body_html;
+                }
             }
         }
         Ok(())

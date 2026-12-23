@@ -336,6 +336,14 @@ export function getSettingsSearchItems(
       keywords: "alerts push banners sound enable disable",
     },
     {
+      id: "notifications-verification-codes",
+      title: "Verification code alerts",
+      description: `Pop up a native ${p.os} notification with a 1-click Copy button when a sign-in or verification code arrives.`,
+      tab: "notifications",
+      sectionLabel: "Notifications",
+      keywords: "verification code otp 2fa mfa auth copy passcode security login",
+    },
+    {
       id: "notifications-categories",
       title: "Notify for categories",
       description: "Pick which split-inbox categories trigger desktop alerts.",

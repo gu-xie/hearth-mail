@@ -209,6 +209,7 @@ model = "qwen2.5-14b-instruct"
 enabled = true
 accounts = []
 categories = ["important", "needs-reply"]
+verification_codes = true
 
 [notifications.quiet_hours]
 enabled = false

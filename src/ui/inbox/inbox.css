@@ -610,6 +610,29 @@
 .thread-row.dense .row-line-3 {
   display: none;
 }
+.thread-row.dense:not(.focus-item):has(.otp-copy-chip) {
+  flex-flow: row wrap;
+  align-content: center;
+}
+.thread-row.dense:not(.focus-item):has(.otp-copy-chip) .row-line-1 {
+  width: 100%;
+}
+.thread-row.dense:not(.focus-item):has(.otp-copy-chip) .row-line-3 {
+  display: flex;
+  order: 2;
+  padding-left: var(--space-3);
+  gap: 0;
+}
+.thread-row.dense:not(.focus-item):has(.otp-copy-chip) .row-line-3 .row-snippet,
+.thread-row.dense:not(.focus-item):has(.otp-copy-chip) .row-line-3 .row-pills {
+  display: none;
+}
+.thread-row.dense:not(.focus-item):has(.otp-copy-chip) .row-line-2 {
+  flex: 1;
+  min-width: 0;
+  order: 3;
+  padding-left: var(--space-1-5);
+}
 .thread-list:not([data-triage-hover-lock]) .thread-row:not(.selected):hover {
   background: var(--bg-surface-hover);
 }
@@ -1358,9 +1381,15 @@
 }
 
 .focus-row .row-pills {
+  order: 1;
   margin-left: var(--space-3);
   max-width: clamp(340px, 37%, 440px);
   min-width: 0;
+}
+
+.focus-row .otp-copy-chip {
+  order: 1;
+  margin-left: var(--space-2);
 }
 
 .focus-item:not(.focus-row, .dense) .row-pills {
@@ -1371,7 +1400,7 @@
   max-width: 100%;
 }
 
-/* Compact stacked rows omit the snippet, but keep warnings next to the subject. */
+/* Compact stacked rows omit the snippet, but keep warnings and copy codes next to the subject. */
 .thread-row.focus-item.dense {
   flex-flow: row wrap;
   align-content: center;
@@ -1386,7 +1415,7 @@
   min-width: 0;
 }
 
-.focus-item.dense .row-line-3:has(.row-pills) {
+.focus-item.dense .row-line-3:has(.row-pills, .otp-copy-chip) {
   display: flex;
   max-width: 64%;
   justify-content: flex-end;
@@ -1433,7 +1462,7 @@
 
 .focus-item .row-meta-right {
   position: relative;
-  order: 1;
+  order: 2;
   min-width: var(--action-width);
   justify-content: flex-end;
 }
@@ -1785,6 +1814,43 @@
   cursor: pointer;
 }
 
+.otp-copy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 19px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-xs);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--specular-top);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: var(--leading-none);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.otp-copy-chip:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--accent-outline, var(--border-strong));
+}
+
+.otp-copy-chip.is-copied {
+  border-color: var(--green-outline);
+  background: var(--green-soft);
+  color: var(--green);
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+}
+
 .smart-filter-strip {
   display: flex;
   flex-wrap: wrap;
@@ -1845,6 +1911,19 @@
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
+  }
+
+  .otp-copy-chip {
+    border: 1px solid ButtonBorder;
+    background: ButtonFace;
+    color: ButtonText;
+    forced-color-adjust: none;
+  }
+
+  .otp-copy-chip.is-copied {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
   }
 
   .smart-filter-chip.active {

@@ -708,6 +708,8 @@ export interface NotificationsConfig {
   enabled: boolean;
   accounts: string[];
   categories: string[];
+  /** Deliver native alerts with a 1-click Copy button for detected sign-in / verification codes (default true). */
+  verification_codes?: boolean;
   quiet_hours: QuietHoursConfig;
 }
 

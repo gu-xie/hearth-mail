@@ -51,6 +51,9 @@ export interface ThreadContextMenuProps {
   onToggleNeedsReply?: (threads: Thread[], needsReply: boolean) => void;
   onMoveCategory: (threads: Thread[], categoryId: string) => void;
   onClearSelection: () => void;
+  /** Optional detected verification code for single-thread context menu 1-click copy. */
+  verificationCode?: string | null;
+  onCopyVerificationCode?: (thread: Thread, code: string) => void;
 }
 
 const VIEWPORT_MARGIN = 8;
@@ -82,6 +85,8 @@ export function ThreadContextMenu({
   onToggleNeedsReply,
   onMoveCategory,
   onClearSelection,
+  verificationCode,
+  onCopyVerificationCode,
 }: ThreadContextMenuProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const primaryMenuRef = useRef<HTMLDivElement>(null);
@@ -506,6 +511,30 @@ export function ThreadContextMenu({
       >
         {!isBulkTarget && (
           <>
+            {verificationCode && onCopyVerificationCode && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="thread-context-item"
+                  data-testid="context-copy-otp-item"
+                  onMouseEnter={handleTopLevelOtherHover}
+                  onClick={() => {
+                    onCopyVerificationCode(thread, verificationCode);
+                    onClose();
+                  }}
+                >
+                  <span className="thread-context-item-left">
+                    <Icon name="copy" />
+                    <span className="thread-context-item-label">
+                      Copy code {verificationCode}
+                    </span>
+                  </span>
+                </button>
+                <div className="thread-context-divider" role="separator" />
+              </>
+            )}
+
             <button
               type="button"
               role="menuitem"

@@ -255,6 +255,7 @@
   :root .mail-search,
   :root .snooze-picker,
   :root .reader-snooze-banner,
+  :root .thread-otp-banner,
   :root .thread-unsub-confirm,
   :root .thread-summary-card,
   :root .move-picker,
@@ -860,20 +861,22 @@
   :root .thread-row.selected .mini-act,
   :root .thread-row.multi-selected .mini-act,
   :root .thread-row.selected .btn-bundle-toggle,
-  :root .thread-row.multi-selected .btn-bundle-toggle {
+  :root .thread-row.multi-selected .btn-bundle-toggle,
+  :root .thread-row.selected .otp-copy-chip,
+  :root .thread-row.multi-selected .otp-copy-chip {
     background-color: ButtonFace !important;
     color: ButtonText !important;
     border: 1px solid HighlightText !important;
   }
 
   /* ButtonFace icons must override the HighlightText inherited by selected rows. */
-  :root .thread-list .thread-row:is(.selected, .multi-selected) :is(.mini-act, .btn-bundle-toggle) :is(span, .hearth-icon) {
+  :root .thread-list .thread-row:is(.selected, .multi-selected) :is(.mini-act, .btn-bundle-toggle, .otp-copy-chip) :is(span, .hearth-icon) {
     color: ButtonText !important;
     stroke: ButtonText !important;
     forced-color-adjust: none;
   }
 
-  :root .thread-list .thread-row:is(.selected, .multi-selected) :is(.mini-act, .btn-bundle-toggle):focus-visible {
+  :root .thread-list .thread-row:is(.selected, .multi-selected) :is(.mini-act, .btn-bundle-toggle, .otp-copy-chip):focus-visible {
     outline: 2px solid HighlightText !important;
     outline-offset: 1px !important;
   }

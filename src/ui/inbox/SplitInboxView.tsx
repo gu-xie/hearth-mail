@@ -164,7 +164,12 @@ import {
   getAccountColor,
   VirtualizedThreadList,
 } from "./VirtualizedThreadList";
-import { ThreadView, type ReplySlotContext } from "../thread";
+import {
+  extractVerificationCodeFromThread,
+  ThreadView,
+  type ReplySlotContext,
+} from "../thread";
+import { copyTextToClipboard } from "../shared/clipboard";
 import {
   CalendarPeekRail,
   extractInviteFromMessages,
@@ -3459,10 +3464,56 @@ export function SplitInboxView({
     },
   });
 
+  const hydratedThreadsById = useMemo<Record<string, FetchedThread>>(() => {
+    if (fetchedThreadsById && Object.keys(loadedFetchedMap).length === 0) {
+      return fetchedThreadsById;
+    }
+    if (!fetchedThreadsById) {
+      return loadedFetchedMap;
+    }
+    return { ...loadedFetchedMap, ...fetchedThreadsById };
+  }, [fetchedThreadsById, loadedFetchedMap]);
+
+  const selectedVerificationCode = useMemo(() => {
+    if (!selectedThread) return null;
+    const fetched =
+      (selectedFetchedThread?.thread.id === selectedThread.id
+        ? selectedFetchedThread
+        : null) ??
+      hydratedThreadsById[selectedThread.id] ??
+      null;
+    return extractVerificationCodeFromThread(selectedThread, fetched)?.code ?? null;
+  }, [selectedThread, selectedFetchedThread, hydratedThreadsById]);
+
+  const handleVerificationCodeCopied = useCallback((_thread: Thread, code: string) => {
+    if (toastRef.current?.canUndo) return;
+    dispatch({
+      type: "SHOW_TOAST",
+      toast: {
+        localId: `otp-copied-${Date.now()}`,
+        message: `Copied verification code ${code}`,
+        canUndo: false,
+      },
+    });
+  }, []);
+
+  const handleCopyVerificationCodeFromCommand = useCallback(
+    (thread: Thread, code: string) => {
+      void copyTextToClipboard(code).then((ok) => {
+        if (ok) {
+          handleVerificationCodeCopied(thread, code);
+        }
+      });
+    },
+    [handleVerificationCodeCopied],
+  );
+
   const paletteItems = useMemo(() => {
     const builtIn = buildCommandPaletteItems({
       selectedThread,
       bulkThreads: selectedThreadsForBulk,
+      verificationCode: selectedVerificationCode,
+      onCopyVerificationCode: handleCopyVerificationCodeFromCommand,
       categories: visibleTopLevelCategories,
       updatesSubCategories,
       accounts,
@@ -3611,6 +3662,8 @@ export function SplitInboxView({
     drafts,
     state.accountId,
     selectedThread,
+    selectedVerificationCode,
+    handleCopyVerificationCodeFromCommand,
     visibleTopLevelCategories,
     updatesSubCategories,
     accounts,
@@ -5384,6 +5437,8 @@ export function SplitInboxView({
             onForwardThread={(t) => handleForward(resolveOriginalThread(t))}
             onContextMenuOpenChange={setContextMenuOpen}
             onVisibleThreadsChange={handleVisibleThreadsChange}
+            fetchedThreadsById={hydratedThreadsById}
+            onCopyVerificationCode={handleVerificationCodeCopied}
             smartRules={smartRules}
             onClickSmartRule={state.folder === "inbox" ? (ruleId) => {
               setActiveSmartRuleId((prev) => (prev === ruleId ? null : ruleId));
@@ -5498,6 +5553,7 @@ export function SplitInboxView({
           summarizeRef={summarizeRef}
           onSummarizeThread={onSummarizeThread}
           onUseQuickReply={onUseQuickReply}
+          onCopyVerificationCode={handleVerificationCodeCopied}
           summaryPrivacyBadge={draftPrivacyBadge}
           onActiveDarkEmailStateChange={handleActiveDarkEmailStateChange}
           onArchive={(thread) => handleArchive(readerSettling && selectedThread ? selectedThread : thread, "pointer")}
