@@ -146,6 +146,8 @@ export interface BuildPaletteItemsOptions {
   onToggleOriginalColors?: () => void;
   canToggleOriginalColors?: boolean;
   showingOriginalColors?: boolean;
+  verificationCode?: string | null;
+  onCopyVerificationCode?: (thread: Thread, code: string) => void;
   onSummarizeThread?: () => void;
   onToggleShortcutsHud?: () => void;
   onSyncNow?: () => void;
@@ -170,6 +172,20 @@ export function buildCommandPaletteItems(
     opts.updatesSubCategories ?? resolveUpdatesSubCategories(opts.categories);
 
   const items: CommandPaletteItem[] = [
+    ...(selectedThread && opts.verificationCode && opts.onCopyVerificationCode
+      ? [
+          {
+            id: "copy-verification-code",
+            label: `Copy Verification Code (${opts.verificationCode})`,
+            group: "Triage" as const,
+            keywords:
+              "otp 2fa auth authentication security passcode login sign in verification code copy",
+            run: () => {
+              opts.onCopyVerificationCode?.(selectedThread, opts.verificationCode!);
+            },
+          },
+        ]
+      : []),
     {
       id: "compose",
       label: "Compose New Email",

@@ -2,8 +2,10 @@ import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { isWindows } from "../shared/platform";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Account, Category, LayoutDensity, SmartRule, Thread } from "../../contracts";
+import type { Account, Category, FetchedThread, LayoutDensity, SmartRule, Thread } from "../../contracts";
+import { copyTextToClipboard } from "../shared/clipboard";
 import { cleanPreviewText, formatSenderShort, formatTimestamp } from "../thread/sanitize";
+import { extractVerificationCodeFromThread } from "../thread/verificationCode";
 import { formatSnoozeIso } from "./snoozeTime";
 import {
   createSelectionBarController,
@@ -105,6 +107,10 @@ export interface VirtualizedThreadListProps {
   smartRules?: readonly SmartRule[];
   /** Optional click handler when a user clicks a Smart Rule pill on a row to filter by it. */
   onClickSmartRule?: (ruleId: string) => void;
+  /** Optional map of already-hydrated threads for full-body verification code detection. */
+  fetchedThreadsById?: Record<string, FetchedThread>;
+  /** Optional callback after a detected verification code is copied from a list row or menu. */
+  onCopyVerificationCode?: (thread: Thread, code: string) => void;
 }
 
 /**
@@ -339,7 +345,38 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
   keyboardContextMenuEnabled = true,
   smartRules,
   onClickSmartRule,
+  fetchedThreadsById,
+  onCopyVerificationCode,
 }: VirtualizedThreadListProps) {
+  const [copiedOtpThreadId, setCopiedOtpThreadId] = useState<string | null>(null);
+  const copiedOtpTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copiedOtpTimerRef.current !== null) {
+        window.clearTimeout(copiedOtpTimerRef.current);
+        copiedOtpTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const handleCopyRowVerificationCode = useCallback(
+    async (thread: Thread, code: string) => {
+      const ok = await copyTextToClipboard(code);
+      if (!ok) return;
+      if (copiedOtpTimerRef.current !== null) {
+        window.clearTimeout(copiedOtpTimerRef.current);
+      }
+      setCopiedOtpThreadId(thread.id);
+      onCopyVerificationCode?.(thread, code);
+      copiedOtpTimerRef.current = window.setTimeout(() => {
+        copiedOtpTimerRef.current = null;
+        setCopiedOtpThreadId((prev) => (prev === thread.id ? null : prev));
+      }, 2000);
+    },
+    [onCopyVerificationCode],
+  );
   const smartRuleById = useMemo(() => {
     const map = new Map<string, SmartRule>();
     if (smartRules) {
@@ -1550,9 +1587,16 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
 
   return (
     <div className="thread-list-region">
-    {context && (
+    {context && (() => {
+      const contextThread =
+        threads.find((t) => t.id === context.thread.id) ?? context.thread;
+      const contextOtp = extractVerificationCodeFromThread(
+        contextThread,
+        fetchedThreadsById?.[contextThread.id],
+      );
+      return (
       <ThreadContextMenu
-        thread={threads.find((t) => t.id === context.thread.id) ?? context.thread}
+        thread={contextThread}
         targetThreads={contextTargetThreads}
         x={context.x}
         y={context.y}
@@ -1561,6 +1605,10 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
         senderBundle={contextSenderBundle}
         onToggleSenderBundle={onToggleSenderBundle}
         onClose={closeContext}
+        verificationCode={contextOtp?.code ?? null}
+        onCopyVerificationCode={(t, code) => {
+          void handleCopyRowVerificationCode(t, code);
+        }}
         onReply={onReplyThread}
         onReplyAll={onReplyAllThread}
         onForward={onForwardThread}
@@ -1595,7 +1643,8 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
         }}
         onClearSelection={() => onClearSelection?.()}
       />
-    )}
+      );
+    })()}
     <div className="mail-arrival-controls">
       <span className="mail-arrival-announcement" role="status" aria-live="polite">{pendingCount > 0 ? `${pendingCount} new ${pendingCount === 1 ? "mail" : "mails"} above` : ""}</span>
       {pendingCount > 0 && <button type="button" onClick={reveal}>{pendingCount} new</button>}
@@ -2001,6 +2050,40 @@ export const VirtualizedThreadList = memo(function VirtualizedThreadList({
                 </div>
 
                 <div className="row-line-3">
+                  {(() => {
+                    const otp = extractVerificationCodeFromThread(
+                      thread,
+                      fetchedThreadsById?.[thread.id],
+                    );
+                    if (!otp) return null;
+                    const isCopied = copiedOtpThreadId === thread.id;
+                    return (
+                      <button
+                        type="button"
+                        tabIndex={actionTabIndex}
+                        className={`otp-copy-chip tabular${isCopied ? " is-copied" : ""}`}
+                        data-testid={`otp-copy-chip-${thread.id}`}
+                        title={
+                          isCopied
+                            ? `Copied ${otp.code}`
+                            : `Copy verification code ${otp.code}`
+                        }
+                        aria-label={
+                          isCopied
+                            ? `Copied verification code ${otp.code}`
+                            : `Copy verification code ${otp.code}`
+                        }
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleCopyRowVerificationCode(thread, otp.code);
+                        }}
+                      >
+                        <Icon name={isCopied ? "check" : "copy"} size={12} />
+                        <span>{isCopied ? "Copied" : otp.code}</span>
+                      </button>
+                    );
+                  })()}
                   <span className="row-snippet">{cleanPreviewText(thread.snippet)}</span>
                   {(() => {
                     const signals = thread.decision_signals;

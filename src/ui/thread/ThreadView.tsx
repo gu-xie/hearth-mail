@@ -53,6 +53,8 @@ import "./thread.css";
 import "./readerFeedback.css";
 import { AttachmentSection } from "./AttachmentSection";
 import { ThreadSummaryCard } from "./ThreadSummaryCard";
+import { VerificationCodeCard } from "./VerificationCodeCard";
+import { extractVerificationCodeFromMessages } from "./verificationCode";
 import {
   ThreadInviteCard,
   extractInviteFromMessages,
@@ -173,6 +175,8 @@ export interface ThreadViewProps {
   calendarPeekOpen?: boolean;
   /** Toggles the right-hand Calendar Peek rail in Mail. */
   onToggleCalendarPeek?: () => void;
+  /** Called when the user copies a detected verification code from the reader card. */
+  onCopyVerificationCode?: (thread: Thread, code: string) => void;
   /** Optional user-defined Smart Rules for resolving matched rule badges in the thread header. */
   smartRules?: readonly SmartRule[];
   /** Reader-only email zoom percentage (100 in 3-panel; 100–150 in 2-panel focus mode). */
@@ -321,6 +325,7 @@ export const ThreadView = memo(function ThreadView({
   onViewInCalendar,
   calendarPeekOpen = false,
   onToggleCalendarPeek,
+  onCopyVerificationCode,
   smartRules = [],
   emailZoomPercent = 100,
   showEmailZoomControls = false,
@@ -385,6 +390,14 @@ export const ThreadView = memo(function ThreadView({
   const threadInvite = useMemo(
     () => extractInviteFromMessages(messages),
     [messages],
+  );
+
+  const verificationCode = useMemo(
+    () =>
+      isSpam
+        ? null
+        : extractVerificationCodeFromMessages(messages, activeThread),
+    [isSpam, messages, activeThread],
   );
 
   const existingInviteEvent = useMemo(() => {
@@ -1498,6 +1511,17 @@ export const ThreadView = memo(function ThreadView({
               >
                 <p className="thread-unsub-error">{unsubError}</p>
               </div>
+            )}
+
+            {verificationCode && !isSpamThread && (
+              <VerificationCodeCard
+                code={verificationCode.code}
+                onCopied={
+                  onCopyVerificationCode
+                    ? (code) => onCopyVerificationCode(activeThread, code)
+                    : undefined
+                }
+              />
             )}
 
             {threadInvite && onConfirmInviteRsvp && onViewInCalendar && (

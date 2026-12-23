@@ -86,6 +86,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     enabled: true,
     accounts: [],
     categories: ["primary", "needs-reply"],
+    verification_codes: true,
     quiet_hours: {
       enabled: false,
       start: "22:00",
@@ -592,6 +593,7 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
       enabled: config.notifications.enabled,
       accounts: [...config.notifications.accounts],
       categories: [...config.notifications.categories],
+      verification_codes: config.notifications.verification_codes ?? true,
       quiet_hours: {
         enabled: config.notifications.quiet_hours.enabled,
         start: config.notifications.quiet_hours.start,

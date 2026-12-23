@@ -10,6 +10,27 @@ typedef void (*HearthScheduledNotificationClickCallback)(const char *queue_id, c
 static HearthNotificationClickCallback g_click_callback = NULL;
 static HearthScheduledNotificationClickCallback g_scheduled_click_callback = NULL;
 
+static NSString *const kHearthVerificationCodeCategory = @"HEARTH_VERIFICATION_CODE";
+static NSString *const kHearthCopyVerificationCodeAction = @"HEARTH_COPY_VERIFICATION_CODE";
+
+static void hearth_copy_nsstring_to_pasteboard(NSString *text) {
+    if (text == nil || [text length] == 0) {
+        return;
+    }
+    NSString *copyText = [text copy];
+    if ([NSThread isMainThread]) {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        [pb setString:copyText forType:NSPasteboardTypeString];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSPasteboard *pb = [NSPasteboard generalPasteboard];
+            [pb clearContents];
+            [pb setString:copyText forType:NSPasteboardTypeString];
+        });
+    }
+}
+
 @interface HearthNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
 
@@ -42,7 +63,18 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
          withCompletionHandler:(void (^)(void))completionHandler {
     (void)center;
     @try {
-        if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
+        if ([response.actionIdentifier isEqualToString:kHearthCopyVerificationCodeAction]) {
+            NSDictionary *userInfo = response.notification.request.content.userInfo;
+            if ([userInfo isKindOfClass:[NSDictionary class]]) {
+                id rawCode = userInfo[@"verification_code"];
+                if ([rawCode isKindOfClass:[NSString class]]) {
+                    NSString *code = (NSString *)rawCode;
+                    if ([code length] > 0) {
+                        hearth_copy_nsstring_to_pasteboard(code);
+                    }
+                }
+            }
+        } else if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
             NSDictionary *userInfo = response.notification.request.content.userInfo;
             NSString *threadId = nil;
             NSString *queueId = nil;
@@ -145,6 +177,19 @@ bool hearth_macos_notifications_install_delegate(HearthNotificationClickCallback
             g_delegate = [[HearthNotificationDelegate alloc] init];
         }
         center.delegate = g_delegate;
+
+        // Register the background "Copy Code" action category so clicking it copies the
+        // verification code straight to NSPasteboard without activating Hearth Mail.
+        UNNotificationAction *copyAction = [UNNotificationAction
+            actionWithIdentifier:kHearthCopyVerificationCodeAction
+                           title:@"Copy Code"
+                         options:UNNotificationActionOptionNone];
+        UNNotificationCategory *otpCategory = [UNNotificationCategory
+            categoryWithIdentifier:kHearthVerificationCodeCategory
+                           actions:@[copyAction]
+                 intentIdentifiers:@[]
+                           options:UNNotificationCategoryOptionNone];
+        [center setNotificationCategories:[NSSet setWithObject:otpCategory]];
         return true;
     }
 }
@@ -178,13 +223,28 @@ bool hearth_macos_notifications_request_permission_if_not_determined(void) {
     }
 }
 
+bool hearth_macos_copy_text_to_clipboard(const char *text) {
+    @autoreleasepool {
+        if (text == NULL || text[0] == '\0') {
+            return false;
+        }
+        NSString *nsText = [NSString stringWithUTF8String:text];
+        if (nsText == nil || [nsText length] == 0) {
+            return false;
+        }
+        hearth_copy_nsstring_to_pasteboard(nsText);
+        return true;
+    }
+}
+
 bool hearth_macos_notifications_deliver(
     const char *identifier,
     const char *title,
     const char *subtitle,
     const char *body,
     const char *thread_id,
-    const char *account_id
+    const char *account_id,
+    const char *verification_code
 ) {
     @autoreleasepool {
         if (identifier == NULL || title == NULL || body == NULL) {
@@ -226,6 +286,13 @@ bool hearth_macos_notifications_deliver(
             NSString *nsAccountId = [NSString stringWithUTF8String:account_id];
             if (nsAccountId != nil && [nsAccountId length] > 0) {
                 userInfo[@"account_id"] = nsAccountId;
+            }
+        }
+        if (verification_code != NULL && verification_code[0] != '\0') {
+            NSString *nsCode = [NSString stringWithUTF8String:verification_code];
+            if (nsCode != nil && [nsCode length] > 0) {
+                content.categoryIdentifier = kHearthVerificationCodeCategory;
+                userInfo[@"verification_code"] = nsCode;
             }
         }
         if ([userInfo count] > 0) {

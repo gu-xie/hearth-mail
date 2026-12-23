@@ -20,6 +20,7 @@ pub mod sweep;
 pub mod traits;
 pub mod types;
 pub mod unsubscribe;
+pub mod verification_code;
 
 pub use calendar::{
     sanitize_video_url, Calendar, CalendarAttendee, CalendarEvent, CalendarProviderKind,
@@ -189,6 +190,10 @@ pub use types::{
     SHIPPING_CATEGORY_SLUG, SOCIAL_CATEGORY_ID, SOCIAL_CATEGORY_SLUG, SPAM_CATEGORY_ID,
     SPAM_CATEGORY_SLUG, TOP_LEVEL_TAB_SLUGS, UPDATES_CATEGORY_ID, UPDATES_CATEGORY_SLUG,
     UPDATES_SUB_CATEGORY_SLUGS,
+};
+pub use verification_code::{
+    extract_text_for_otp_from_html, extract_verification_code, ExtractedVerificationCode,
+    VERIFICATION_CODE_PHISHING_SUPPRESS_THRESHOLD,
 };
 
 #[cfg(test)]

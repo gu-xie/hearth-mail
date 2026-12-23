@@ -12,8 +12,9 @@ use std::sync::{Mutex, OnceLock};
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, Utc};
 use hearth_core::{
-    is_spam_category_ref, Database, NotificationsConfig, NEEDS_REPLY_CATEGORY_ID,
-    NEEDS_REPLY_CATEGORY_SLUG,
+    extract_verification_code, is_spam_category_ref, Database, NotificationsConfig,
+    NEEDS_REPLY_CATEGORY_ID, NEEDS_REPLY_CATEGORY_SLUG,
+    VERIFICATION_CODE_PHISHING_SUPPRESS_THRESHOLD,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -21,7 +22,7 @@ use crate::events::{
     NotificationOpenScheduledEvent, NotificationOpenThreadEvent,
     EVENT_NOTIFICATION_OPEN_SCHEDULED, EVENT_NOTIFICATION_OPEN_THREAD,
 };
-use crate::sync_scheduler::should_notify_for_thread;
+use crate::sync_scheduler::should_notify_for_thread_with_otp;
 
 /// `app_metadata` key recording the UTC timestamp when notification tracking was first initialized.
 pub const METADATA_NOTIFICATIONS_BASELINE_AT: &str = "notifications_baseline_at";
@@ -41,7 +42,7 @@ const MAX_SNIPPET_CHARS: usize = 160;
 const MAX_SUMMARY_EXTRA_LINES: usize = 2;
 
 /// Snapshot of a newly arrived message considered for local notification delivery.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NotificationCandidate {
     pub message_id: String,
     pub thread_id: String,
@@ -50,6 +51,8 @@ pub struct NotificationCandidate {
     pub sender_email: String,
     pub subject: String,
     pub snippet: String,
+    pub body_text: Option<String>,
+    pub body_html: Option<String>,
     pub sent_at: DateTime<Utc>,
     pub is_unread: bool,
     pub is_draft: bool,
@@ -60,6 +63,7 @@ pub struct NotificationCandidate {
     pub category_id: Option<String>,
     pub sub_category_id: Option<String>,
     pub needs_reply: bool,
+    pub phishing_risk: Option<f64>,
 }
 
 /// Inputs to the pure notification planner for one account sync batch.
@@ -91,6 +95,8 @@ pub struct LocalNotification {
     pub is_needs_reply: bool,
     pub is_summary: bool,
     pub message_ids: Vec<String>,
+    /// Detected authentication / verification code attached for a 1-click Copy button.
+    pub verification_code: Option<String>,
 }
 
 /// Pure output of planning notifications for a sync batch.
@@ -258,6 +264,48 @@ fn format_summary_line(candidate: &NotificationCandidate, is_needs_reply: bool) 
 struct ThreadAlertGroup<'a> {
     lead: &'a NotificationCandidate,
     message_ids: Vec<String>,
+    verification_code: Option<String>,
+}
+
+fn candidate_verification_code(candidate: &NotificationCandidate) -> Option<String> {
+    if candidate
+        .phishing_risk
+        .is_some_and(|risk| risk >= VERIFICATION_CODE_PHISHING_SUPPRESS_THRESHOLD)
+    {
+        return None;
+    }
+    extract_verification_code(
+        Some(&candidate.subject),
+        candidate.body_text.as_deref(),
+        candidate.body_html.as_deref(),
+        Some(&candidate.snippet),
+    )
+    .map(|hit| hit.code)
+}
+
+fn build_individual_alert(group: ThreadAlertGroup<'_>) -> LocalNotification {
+    let is_nr = is_needs_reply_candidate(group.lead);
+    let subtitle = if let Some(ref code) = group.verification_code {
+        Some(format!("Verification code: {code}"))
+    } else {
+        match (is_nr, format_subject(group.lead)) {
+            (true, Some(subj)) => Some(format!("Needs Reply · {subj}")),
+            (true, None) => Some("Needs Reply".to_string()),
+            (false, subj) => subj,
+        }
+    };
+    LocalNotification {
+        identifier: format!("hearth-msg-{}", group.lead.message_id),
+        title: format_sender(group.lead),
+        subtitle,
+        body: format_body(group.lead),
+        thread_id: Some(group.lead.thread_id.clone()),
+        account_id: Some(group.lead.account_id.clone()),
+        is_needs_reply: is_nr,
+        is_summary: false,
+        message_ids: group.message_ids,
+        verification_code: group.verification_code,
+    }
 }
 
 /// Pure notification planner for a sync batch:
@@ -308,12 +356,14 @@ pub fn plan_notifications(
         if !is_eligible_inbound_candidate(candidate, ctx.account_email, ctx.baseline_at) {
             continue;
         }
-        if !should_notify_for_thread(
+        let otp_code = candidate_verification_code(candidate);
+        if !should_notify_for_thread_with_otp(
             ctx.config,
             &candidate.account_id,
             candidate.category_id.as_deref(),
             candidate.sub_category_id.as_deref(),
             candidate.needs_reply,
+            otp_code.is_some(),
             ctx.now_local,
         ) {
             continue;
@@ -325,6 +375,7 @@ pub fn plan_notifications(
             .or_insert_with(|| ThreadAlertGroup {
                 lead: candidate,
                 message_ids: Vec::new(),
+                verification_code: otp_code.clone(),
             });
         entry.message_ids.push(candidate.message_id.clone());
         if candidate.sent_at > entry.lead.sent_at
@@ -332,6 +383,7 @@ pub fn plan_notifications(
                 && candidate.message_id > entry.lead.message_id)
         {
             entry.lead = candidate;
+            entry.verification_code = otp_code;
         }
     }
 
@@ -343,8 +395,18 @@ pub fn plan_notifications(
         };
     }
 
-    let mut groups: Vec<ThreadAlertGroup<'_>> = by_thread.into_values().collect();
-    groups.sort_by(|a, b| {
+    let (mut otp_groups, mut regular_groups): (Vec<_>, Vec<_>) = by_thread
+        .into_values()
+        .partition(|g| g.verification_code.is_some());
+
+    otp_groups.sort_by(|a, b| {
+        b.lead
+            .sent_at
+            .cmp(&a.lead.sent_at)
+            .then_with(|| a.lead.message_id.cmp(&b.lead.message_id))
+    });
+
+    regular_groups.sort_by(|a, b| {
         let a_nr = is_needs_reply_candidate(a.lead);
         let b_nr = is_needs_reply_candidate(b.lead);
         b_nr.cmp(&a_nr)
@@ -352,73 +414,68 @@ pub fn plan_notifications(
             .then_with(|| a.lead.message_id.cmp(&b.lead.message_id))
     });
 
-    let alerts = if groups.len() <= MAX_INDIVIDUAL_NOTIFICATIONS_PER_SYNC {
-        groups
-            .into_iter()
-            .map(|group| {
-                let is_nr = is_needs_reply_candidate(group.lead);
-                let subtitle = match (is_nr, format_subject(group.lead)) {
-                    (true, Some(subj)) => Some(format!("Needs Reply · {subj}")),
-                    (true, None) => Some("Needs Reply".to_string()),
-                    (false, subj) => subj,
-                };
-                LocalNotification {
-                    identifier: format!("hearth-msg-{}", group.lead.message_id),
-                    title: format_sender(group.lead),
-                    subtitle,
-                    body: format_body(group.lead),
-                    thread_id: Some(group.lead.thread_id.clone()),
-                    account_id: Some(group.lead.account_id.clone()),
-                    is_needs_reply: is_nr,
-                    is_summary: false,
-                    message_ids: group.message_ids,
-                }
-            })
-            .collect()
-    } else {
-        let total = groups.len();
-        let needs_reply_count = groups
-            .iter()
-            .filter(|g| is_needs_reply_candidate(g.lead))
-            .count();
-        let lead = groups[0].lead;
-        let lead_is_nr = is_needs_reply_candidate(lead);
+    let mut alerts: Vec<LocalNotification> = Vec::new();
+    // Always surface verification-code alerts individually (up to the per-sync cap) so an
+    // urgent login code is never buried inside a multi-message burst summary.
+    for group in otp_groups
+        .into_iter()
+        .take(MAX_INDIVIDUAL_NOTIFICATIONS_PER_SYNC)
+    {
+        alerts.push(build_individual_alert(group));
+    }
 
-        let title = if needs_reply_count > 0 && needs_reply_count == total {
-            format!("{total} messages need a reply")
-        } else if needs_reply_count > 0 {
-            format!("{needs_reply_count} Needs Reply · {total} new messages")
+    if !regular_groups.is_empty() {
+        let total_individual_budget = MAX_INDIVIDUAL_NOTIFICATIONS_PER_SYNC.saturating_sub(alerts.len());
+        if regular_groups.len() <= total_individual_budget {
+            for group in regular_groups {
+                alerts.push(build_individual_alert(group));
+            }
         } else {
-            format!("{total} new messages")
-        };
+            let total = regular_groups.len();
+            let needs_reply_count = regular_groups
+                .iter()
+                .filter(|g| is_needs_reply_candidate(g.lead))
+                .count();
+            let lead = regular_groups[0].lead;
+            let lead_is_nr = is_needs_reply_candidate(lead);
 
-        let subtitle = Some(format_summary_line(lead, lead_is_nr));
+            let title = if needs_reply_count > 0 && needs_reply_count == total {
+                format!("{total} messages need a reply")
+            } else if needs_reply_count > 0 {
+                format!("{needs_reply_count} Needs Reply · {total} new messages")
+            } else {
+                format!("{total} new messages")
+            };
 
-        let mut body_lines: Vec<String> = Vec::new();
-        for group in groups.iter().skip(1).take(MAX_SUMMARY_EXTRA_LINES) {
-            let is_nr = is_needs_reply_candidate(group.lead);
-            body_lines.push(format_summary_line(group.lead, is_nr));
+            let subtitle = Some(format_summary_line(lead, lead_is_nr));
+
+            let mut body_lines: Vec<String> = Vec::new();
+            for group in regular_groups.iter().skip(1).take(MAX_SUMMARY_EXTRA_LINES) {
+                let is_nr = is_needs_reply_candidate(group.lead);
+                body_lines.push(format_summary_line(group.lead, is_nr));
+            }
+            let shown_count = 1 + regular_groups.iter().skip(1).take(MAX_SUMMARY_EXTRA_LINES).count();
+            if total > shown_count {
+                let remaining = total - shown_count;
+                body_lines.push(format!("+{remaining} more"));
+            }
+
+            let all_message_ids = regular_groups.into_iter().flat_map(|g| g.message_ids).collect();
+
+            alerts.push(LocalNotification {
+                identifier: format!("hearth-burst-{}", lead.message_id),
+                title,
+                subtitle,
+                body: body_lines.join("\n"),
+                thread_id: Some(lead.thread_id.clone()),
+                account_id: Some(lead.account_id.clone()),
+                is_needs_reply: needs_reply_count > 0,
+                is_summary: true,
+                message_ids: all_message_ids,
+                verification_code: None,
+            });
         }
-        let shown_count = 1 + groups.iter().skip(1).take(MAX_SUMMARY_EXTRA_LINES).count();
-        if total > shown_count {
-            let remaining = total - shown_count;
-            body_lines.push(format!("+{remaining} more"));
-        }
-
-        let all_message_ids = groups.into_iter().flat_map(|g| g.message_ids).collect();
-
-        vec![LocalNotification {
-            identifier: format!("hearth-burst-{}", lead.message_id),
-            title,
-            subtitle,
-            body: body_lines.join("\n"),
-            thread_id: Some(lead.thread_id.clone()),
-            account_id: Some(lead.account_id.clone()),
-            is_needs_reply: needs_reply_count > 0,
-            is_summary: true,
-            message_ids: all_message_ids,
-        }]
-    };
+    }
 
     NotificationPlan {
         considered_message_ids,
@@ -447,6 +504,7 @@ mod macos_ffi {
             callback: ScheduledClickCallback,
         );
         pub fn hearth_macos_notifications_request_permission_if_not_determined() -> bool;
+        pub fn hearth_macos_copy_text_to_clipboard(text: *const c_char) -> bool;
         pub fn hearth_macos_notifications_deliver(
             identifier: *const c_char,
             title: *const c_char,
@@ -454,6 +512,7 @@ mod macos_ffi {
             body: *const c_char,
             thread_id: *const c_char,
             account_id: *const c_char,
+            verification_code: *const c_char,
         ) -> bool;
         pub fn hearth_macos_notifications_deliver_scheduled(
             identifier: *const c_char,
@@ -635,6 +694,10 @@ fn to_c_string_sanitized(value: &str) -> std::ffi::CString {
 pub const NOTIFICATION_OPEN_THREAD_ARG_PREFIX: &str = "hearth-notification://open-thread?";
 /// URI prefix used for Windows protocol-activated scheduled-send notification deep links (AC 104).
 pub const NOTIFICATION_OPEN_SCHEDULED_ARG_PREFIX: &str = "hearth-notification://open-scheduled?";
+/// URI prefix used for 1-click verification code copy actions on native Windows toast buttons.
+pub const NOTIFICATION_COPY_CODE_ARG_PREFIX: &str = "hearth-notification://copy-code?";
+/// Maximum accepted character length for a verification code in a notification action payload.
+pub const MAX_NOTIFICATION_CODE_CHARS: usize = 32;
 /// Stable Hearth Mail bundle identifier used for headless Windows toast AppUserModelID resolution.
 pub const HEARTH_BUNDLE_IDENTIFIER: &str = "com.hearthmail.app";
 /// Maximum accepted byte length of a single notification activation argument (2 KiB).
@@ -831,13 +894,174 @@ pub fn dispatch_open_thread(
         .is_ok()
 }
 
+/// Formats the 1-click action button label for a Windows verification code toast.
+pub fn format_copy_code_action_label(code: &str) -> String {
+    let cleaned = strip_control_chars_and_trim(code);
+    if cleaned.is_empty() {
+        "Copy code".to_string()
+    } else {
+        format!("Copy {cleaned}")
+    }
+}
+
+/// Encodes a sanitized notification copy-code action argument
+/// (`hearth-notification://copy-code?code=...`).
+pub fn encode_notification_copy_code_arg(code: &str) -> Option<String> {
+    let cleaned = strip_control_chars_and_trim(code);
+    if cleaned.is_empty()
+        || cleaned.chars().count() > MAX_NOTIFICATION_CODE_CHARS
+        || !cleaned
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    let encoded = format!(
+        "{NOTIFICATION_COPY_CODE_ARG_PREFIX}code={}",
+        percent_encode_component(&cleaned)
+    );
+    if encoded.len() > MAX_NOTIFICATION_ARG_BYTES {
+        return None;
+    }
+    Some(encoded)
+}
+
+/// Parses and validates a `hearth-notification://copy-code?code=...` action argument.
+pub fn parse_notification_copy_code_arg(raw: &str) -> Option<String> {
+    if raw.len() > MAX_NOTIFICATION_ARG_BYTES {
+        return None;
+    }
+    let prefix_len = NOTIFICATION_COPY_CODE_ARG_PREFIX.len();
+    let prefix = raw.as_bytes().get(..prefix_len)?;
+    if !prefix.eq_ignore_ascii_case(NOTIFICATION_COPY_CODE_ARG_PREFIX.as_bytes()) {
+        return None;
+    }
+    let query = &raw[prefix_len..];
+    let mut code: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_val) = pair.split_once('=')?;
+        let key = percent_decode_utf8(raw_key)?.trim().to_ascii_lowercase();
+        if key == "code" {
+            code = Some(percent_decode_utf8(raw_val)?);
+        }
+    }
+    let cleaned = strip_control_chars_and_trim(&code?);
+    if cleaned.is_empty()
+        || cleaned.chars().count() > MAX_NOTIFICATION_CODE_CHARS
+        || !cleaned
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    Some(cleaned)
+}
+
+/// Extracts the first valid copy-code action argument from process CLI args (`args[1..]`).
+pub fn extract_single_instance_copy_code_arg(args: &[String]) -> Option<String> {
+    args.iter()
+        .skip(1)
+        .find_map(|arg| parse_notification_copy_code_arg(arg))
+}
+
+/// Copies plain text directly to the OS clipboard without stealing foreground window focus.
+/// Never logs the copied text.
+pub fn copy_text_to_system_clipboard(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let c_text = to_c_string_sanitized(text);
+        unsafe { macos_ffi::hearth_macos_copy_text_to_clipboard(c_text.as_ptr()) }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        copy_text_to_windows_clipboard(text)
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = text;
+        false
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn copy_text_to_windows_clipboard(text: &str) -> bool {
+    use std::ptr::{copy_nonoverlapping, null_mut};
+    use std::thread;
+    use std::time::Duration;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+
+    const CF_UNICODETEXT: u32 = 13;
+
+    let mut utf16: Vec<u16> = text.encode_utf16().collect();
+    utf16.push(0);
+    let byte_len = utf16.len() * std::mem::size_of::<u16>();
+
+    unsafe {
+        let mut opened = false;
+        for attempt in 0..3 {
+            if OpenClipboard(null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            if attempt < 2 {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        if !opened {
+            return false;
+        }
+
+        let ok = (|| {
+            if EmptyClipboard() == 0 {
+                return false;
+            }
+            let h_mem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if h_mem.is_null() {
+                return false;
+            }
+            let ptr = GlobalLock(h_mem);
+            if ptr.is_null() {
+                GlobalFree(h_mem);
+                return false;
+            }
+            copy_nonoverlapping(utf16.as_ptr() as *const u8, ptr as *mut u8, byte_len);
+            GlobalUnlock(h_mem);
+
+            // On success Windows owns `h_mem`; only free it if SetClipboardData fails.
+            if SetClipboardData(CF_UNICODETEXT, h_mem).is_null() {
+                GlobalFree(h_mem);
+                return false;
+            }
+            true
+        })();
+
+        CloseClipboard();
+        ok
+    }
+}
+
 /// Handles single-instance CLI arguments forwarded on Windows when a notification activation
-/// launches a second instance with a `hearth-notification://open-thread?...` or
-/// `hearth-notification://open-scheduled?...` argument.
+/// launches a second instance with a `hearth-notification://copy-code?...`,
+/// `hearth-notification://open-thread?...`, or `hearth-notification://open-scheduled?...` argument.
 ///
 /// Returns `true` when a valid notification argument was found and dispatched, or `false`
 /// when no valid notification argument was present so fallback handlers (e.g. `mailto:`) can run.
 pub fn handle_single_instance_notification_args(app: &AppHandle, args: &[String]) -> bool {
+    if let Some(code) = extract_single_instance_copy_code_arg(args) {
+        let _ = copy_text_to_system_clipboard(&code);
+        return true;
+    }
     if let Some(sched) = extract_single_instance_scheduled_notification_event(args) {
         let _ = dispatch_open_scheduled(app, &sched.queue_id, sched.account_id);
         return true;
@@ -1357,6 +1581,12 @@ pub fn deliver_local_notification(notification: &LocalNotification) -> bool {
         let c_thread = to_c_string_sanitized(notification.thread_id.as_deref().unwrap_or_default());
         let c_account =
             to_c_string_sanitized(notification.account_id.as_deref().unwrap_or_default());
+        let c_code = to_c_string_sanitized(
+            notification
+                .verification_code
+                .as_deref()
+                .unwrap_or_default(),
+        );
 
         unsafe {
             macos_ffi::hearth_macos_notifications_deliver(
@@ -1366,6 +1596,7 @@ pub fn deliver_local_notification(notification: &LocalNotification) -> bool {
                 c_body.as_ptr(),
                 c_thread.as_ptr(),
                 c_account.as_ptr(),
+                c_code.as_ptr(),
             )
         }
     }
@@ -1389,11 +1620,21 @@ pub fn deliver_local_notification(notification: &LocalNotification) -> bool {
         if let Some(ref second_line) = line2 {
             toast = toast.text2(second_line.as_str());
         }
+        if let Some(ref code) = notification.verification_code {
+            if let Some(action_arg) = encode_notification_copy_code_arg(code) {
+                let label = format_copy_code_action_label(code);
+                toast = toast.add_button(label.as_str(), action_arg.as_str());
+            }
+        }
 
         let app_handle = app.clone();
         let thread_id = notification.thread_id.clone();
         let account_id = notification.account_id.clone();
-        toast = toast.on_activated(move |_action| {
+        toast = toast.on_activated(move |action| {
+            if let Some(code) = action.as_deref().and_then(parse_notification_copy_code_arg) {
+                let _ = copy_text_to_system_clipboard(&code);
+                return Ok(());
+            }
             if let Some(ref tid) = thread_id {
                 let _ = dispatch_open_thread(&app_handle, tid, account_id.clone());
             } else {
@@ -1441,6 +1682,8 @@ mod tests {
             sender_email: "alex@example.com".to_string(),
             subject: format!("Subject for {msg_id}"),
             snippet: format!("Preview text for {msg_id}"),
+            body_text: None,
+            body_html: None,
             sent_at,
             is_unread: true,
             is_draft: false,
@@ -1451,6 +1694,7 @@ mod tests {
             category_id: category_id.map(ToString::to_string),
             sub_category_id: None,
             needs_reply: is_needs_reply_category(category_id),
+            phishing_risk: None,
         }
     }
 
@@ -1459,6 +1703,7 @@ mod tests {
             enabled: true,
             accounts: vec![],
             categories: vec![],
+            verification_codes: true,
             quiet_hours: QuietHoursConfig::default(),
         }
     }
@@ -1728,6 +1973,7 @@ mod tests {
             enabled: true,
             accounts: vec!["acc-work".to_string()],
             categories: vec!["needs-reply".to_string()],
+            verification_codes: true,
             quiet_hours: QuietHoursConfig {
                 enabled: true,
                 start: "22:00".to_string(),
@@ -1779,6 +2025,7 @@ mod tests {
             enabled: true,
             accounts: vec![],
             categories: vec!["needs-reply".to_string(), "security".to_string()],
+            verification_codes: true,
             quiet_hours: QuietHoursConfig::default(),
         };
         let seen = HashSet::new();
@@ -1850,6 +2097,7 @@ mod tests {
             is_needs_reply: true,
             is_summary: false,
             message_ids: vec!["m-1".to_string()],
+            verification_code: None,
         };
         assert!(!deliver_local_notification(&alert));
     }
@@ -1866,6 +2114,7 @@ mod tests {
             is_needs_reply: true,
             is_summary: false,
             message_ids: vec!["m-1".to_string()],
+            verification_code: None,
         };
         assert_eq!(
             format_windows_toast_body(&alert),
@@ -1892,6 +2141,7 @@ mod tests {
             is_needs_reply: true,
             is_summary: false,
             message_ids: vec!["m-1".to_string()],
+            verification_code: None,
         };
         assert_eq!(
             windows_toast_text_lines(&alert),
@@ -2538,5 +2788,123 @@ mod tests {
         assert!(sent_xml.contains("Sent: Weekly note"));
         assert!(sent_xml.contains(r#"<audio silent="true"/>"#));
         assert!(!sent_xml.contains(r#"activationType="protocol""#));
+    }
+
+    #[test]
+    fn verification_code_notifications_bypass_category_filter_and_survive_bursts() {
+        let cfg = NotificationsConfig {
+            enabled: true,
+            accounts: vec![],
+            categories: vec!["primary".to_string(), "needs-reply".to_string()],
+            verification_codes: true,
+            quiet_hours: QuietHoursConfig::default(),
+        };
+        let seen = HashSet::new();
+
+        let mut otp = base_candidate("m-otp", "t-otp", Some("cat-updates"), dt(12, 5, 0));
+        otp.sub_category_id = Some("cat-security".to_string());
+        otp.sender_name = Some("Acme Security".to_string());
+        otp.subject = "Your Acme verification code".to_string();
+        otp.snippet = "Use verification code 482910 to sign in.".to_string();
+
+        // Burst of 4 regular primary messages + 1 OTP in Updates > Security.
+        let r1 = base_candidate("m-1", "t-1", Some("cat-primary"), dt(12, 1, 0));
+        let r2 = base_candidate("m-2", "t-2", Some("cat-primary"), dt(12, 2, 0));
+        let r3 = base_candidate("m-3", "t-3", Some("cat-primary"), dt(12, 3, 0));
+        let r4 = base_candidate("m-4", "t-4", Some("cat-primary"), dt(12, 4, 0));
+
+        let plan = plan_notifications(
+            &[r1, r2, r3, r4, otp.clone()],
+            &NotificationPlanContext {
+                config: &cfg,
+                account_email: "me@example.com",
+                already_seen_message_ids: &seen,
+                baseline_at: Some(dt(12, 0, 0)),
+                now_local: local_time(14, 0),
+                is_initial_sync: false,
+            },
+        );
+
+        // OTP gets its own dedicated alert first (never buried in the burst summary).
+        assert_eq!(plan.alerts.len(), 2);
+        assert_eq!(plan.alerts[0].thread_id.as_deref(), Some("t-otp"));
+        assert_eq!(plan.alerts[0].title, "Acme Security");
+        assert_eq!(
+            plan.alerts[0].subtitle.as_deref(),
+            Some("Verification code: 482910")
+        );
+        assert_eq!(plan.alerts[0].verification_code.as_deref(), Some("482910"));
+        assert!(!plan.alerts[0].is_summary);
+
+        // Remaining 4 regular threads coalesce into a summary alert.
+        assert!(plan.alerts[1].is_summary);
+        assert!(plan.alerts[1].verification_code.is_none());
+
+        // When verification_codes setting is turned off, Updates > Security is filtered out.
+        let mut disabled_otp_cfg = cfg.clone();
+        disabled_otp_cfg.verification_codes = false;
+        let disabled_plan = plan_notifications(
+            &[otp.clone()],
+            &NotificationPlanContext {
+                config: &disabled_otp_cfg,
+                account_email: "me@example.com",
+                already_seen_message_ids: &seen,
+                baseline_at: Some(dt(12, 0, 0)),
+                now_local: local_time(14, 0),
+                is_initial_sync: false,
+            },
+        );
+        assert!(disabled_plan.alerts.is_empty());
+
+        // High phishing-risk threads never attach a verification code or bypass category filters.
+        let mut phish_otp = otp;
+        phish_otp.phishing_risk = Some(0.85);
+        let phish_plan = plan_notifications(
+            &[phish_otp],
+            &NotificationPlanContext {
+                config: &cfg,
+                account_email: "me@example.com",
+                already_seen_message_ids: &seen,
+                baseline_at: Some(dt(12, 0, 0)),
+                now_local: local_time(14, 0),
+                is_initial_sync: false,
+            },
+        );
+        assert!(phish_plan.alerts.is_empty());
+    }
+
+    #[test]
+    fn notification_copy_code_arg_encodes_parses_and_rejects_invalid_inputs() {
+        assert_eq!(format_copy_code_action_label("482910"), "Copy 482910");
+        assert_eq!(format_copy_code_action_label("X7K-9M2"), "Copy X7K-9M2");
+        assert_eq!(format_copy_code_action_label("   "), "Copy code");
+
+        let encoded = encode_notification_copy_code_arg("482910").expect("should encode");
+        assert_eq!(encoded, "hearth-notification://copy-code?code=482910");
+        assert_eq!(
+            parse_notification_copy_code_arg(&encoded).as_deref(),
+            Some("482910")
+        );
+
+        let args = vec![
+            "hearth-mail.exe".to_string(),
+            encoded,
+        ];
+        assert_eq!(
+            extract_single_instance_copy_code_arg(&args).as_deref(),
+            Some("482910")
+        );
+
+        // Rejects non-alphanumeric / injection / empty / wrong-prefix payloads.
+        assert!(encode_notification_copy_code_arg("").is_none());
+        assert!(encode_notification_copy_code_arg("123 456; rm -rf").is_none());
+        assert!(parse_notification_copy_code_arg(
+            "hearth-notification://open-thread?thread_id=t-1"
+        )
+        .is_none());
+        assert!(parse_notification_copy_code_arg(
+            "hearth-notification://copy-code?code="
+        )
+        .is_none());
     }
 }

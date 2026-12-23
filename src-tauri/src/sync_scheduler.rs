@@ -443,6 +443,31 @@ pub fn should_notify_for_thread(
     needs_reply: bool,
     now_local: NaiveTime,
 ) -> bool {
+    should_notify_for_thread_with_otp(
+        cfg,
+        account_id,
+        category_id,
+        sub_category_id,
+        needs_reply,
+        false,
+        now_local,
+    )
+}
+
+/// Pure notification filter/gate supporting schema v6 top-level tabs (`primary`, `social`,
+/// `promotions`, `updates`, `forums`), Updates sub-labels (`receipts`, `shipping`, `security`,
+/// `notifications`), the cross-category `needs-reply` flag, and optional verification-code
+/// priority alerts (bypassing only the category filter when `cfg.verification_codes` is on,
+/// while still honoring `enabled`, `accounts`, and `quiet_hours`).
+pub fn should_notify_for_thread_with_otp(
+    cfg: &NotificationsConfig,
+    account_id: &str,
+    category_id: Option<&str>,
+    sub_category_id: Option<&str>,
+    needs_reply: bool,
+    has_verification_code: bool,
+    now_local: NaiveTime,
+) -> bool {
     if !cfg.enabled {
         return false;
     }
@@ -451,7 +476,9 @@ pub fn should_notify_for_thread(
         return false;
     }
 
-    if !cfg.categories.is_empty() {
+    let allow_via_otp = has_verification_code && cfg.verification_codes;
+
+    if !allow_via_otp && !cfg.categories.is_empty() {
         let cat_slug = category_id.map(normalize_notification_category_slug);
         let sub_slug = sub_category_id.map(normalize_notification_category_slug);
         let is_needs_reply = needs_reply
@@ -522,6 +549,7 @@ mod tests {
             enabled: false,
             accounts: vec!["acc-work".to_string()],
             categories: vec!["primary".to_string(), "needs-reply".to_string()],
+            verification_codes: true,
             quiet_hours: QuietHoursConfig::default(),
         };
 
@@ -571,6 +599,7 @@ mod tests {
             enabled: true,
             accounts: vec![],
             categories: vec!["needs-reply".to_string()],
+            verification_codes: true,
             quiet_hours: QuietHoursConfig::default(),
         };
         // Cross-category Needs Reply flag notifies regardless of top-level tab.
@@ -604,6 +633,7 @@ mod tests {
             enabled: true,
             accounts: vec![],
             categories: vec!["security".to_string()],
+            verification_codes: true,
             quiet_hours: QuietHoursConfig::default(),
         };
         assert!(should_notify_for_thread(
@@ -628,6 +658,7 @@ mod tests {
             enabled: true,
             accounts: vec![],
             categories: vec!["updates".to_string()],
+            verification_codes: true,
             quiet_hours: QuietHoursConfig::default(),
         };
         assert!(should_notify_for_thread(
@@ -654,6 +685,7 @@ mod tests {
             enabled: true,
             accounts: vec![],
             categories: vec!["important".to_string()],
+            verification_codes: true,
             quiet_hours: QuietHoursConfig {
                 enabled: true,
                 start: "22:00".to_string(),
@@ -696,6 +728,7 @@ mod tests {
             enabled: true,
             accounts: vec![],
             categories: vec![],
+            verification_codes: true,
             quiet_hours: QuietHoursConfig {
                 enabled: true,
                 start: "12:00".to_string(),
