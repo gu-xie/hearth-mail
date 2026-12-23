@@ -116,7 +116,7 @@ struct InboxSetup: View {
 
     private func heading(_ title: String, _ description: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.system(.largeTitle, design: .serif)).tracking(-0.8)
+            Text(title).font(HearthTypography.navTitleActive).tracking(-0.6)
             Text(description).foregroundStyle(palette.muted).fixedSize(horizontal: false, vertical: true)
         }
     }

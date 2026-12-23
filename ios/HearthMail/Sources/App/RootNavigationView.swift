@@ -370,14 +370,14 @@ public struct RootNavigationView: View {
                             .font(
                                 isSelected
                                     ? (metrics.isNarrowCover
-                                        ? Font.system(.title, design: .serif)
+                                        ? Font.system(.title, design: .default).weight(.bold)
                                         : HearthTypography.navTitleActive)
                                     : (metrics.isNarrowCover
-                                        ? Font.system(.title3, design: .serif)
+                                        ? Font.system(.title3, design: .default).weight(.semibold)
                                         : HearthTypography.navTitleInactive)
                             )
                             .foregroundStyle(isSelected ? palette.ink : palette.muted)
-                            .tracking(isSelected ? -1.0 : -0.4)
+                            .tracking(isSelected ? -0.6 : -0.2)
                             .lineLimit(1)
                             .minimumScaleFactor(isA11ySize ? 0.55 : 0.75)
                             .fixedSize(horizontal: !isA11ySize, vertical: false)

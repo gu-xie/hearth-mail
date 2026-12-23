@@ -396,6 +396,7 @@ public struct ConversationView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(thread.subject)
                 .font(HearthTypography.conversationSubject)
+                .tracking(-0.4)
                 .foregroundStyle(palette.ink)
 
             ScrollView(.horizontal, showsIndicators: false) {

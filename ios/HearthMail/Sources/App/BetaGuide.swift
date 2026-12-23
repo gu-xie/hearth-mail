@@ -34,8 +34,8 @@ struct BetaGuide: View {
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 10) {
                 Text("A little less mail.")
-                    .font(.system(.largeTitle, design: .serif))
-                    .tracking(-0.8)
+                    .font(HearthTypography.navTitleActive)
+                    .tracking(-0.6)
                 Text("Try a sample inbox and calendar. Nothing you write will be sent.")
                     .foregroundStyle(palette.muted)
             }

@@ -203,9 +203,9 @@ public struct CalendarView: View {
     private var coverCalendarHeader: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Calendar")
-                .font(Font.system(.title, design: .serif))
+                .font(Font.system(.title, design: .default).weight(.bold))
                 .foregroundStyle(palette.ink)
-                .tracking(-0.8)
+                .tracking(-0.6)
                 .lineLimit(1)
             Spacer(minLength: 0)
         }

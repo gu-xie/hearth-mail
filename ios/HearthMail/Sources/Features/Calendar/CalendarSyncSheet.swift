@@ -139,7 +139,7 @@ struct CalendarSyncSheet: View {
 
     private var introduction: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("See your Google calendars.").font(.system(.title, design: .serif))
+            Text("See your Google calendars.").font(HearthTypography.sheetTitle).tracking(-0.4)
             Text("Allow Hearth Mail to read your calendar list and display, create, update, or delete events on calendars you have permission to edit.")
             Label("See events in Agenda, Timeline and multi-day views.", systemImage: "calendar")
             Label("Save events and respond to invitations when you choose.", systemImage: "checkmark.circle")

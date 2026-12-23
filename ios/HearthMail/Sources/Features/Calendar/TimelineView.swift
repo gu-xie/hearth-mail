@@ -65,7 +65,8 @@ public struct TimelineView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             Text(CalendarDateFormatters.formatFullDayHeading(store.selectedDate, calendar: calendar))
-                .font(isSplitPartner ? Font.system(size: 19, weight: .regular, design: .serif) : HearthTypography.sectionHeading)
+                .font(isSplitPartner ? Font.system(size: 18, weight: .semibold, design: .default) : HearthTypography.sectionHeading)
+                .tracking(-0.3)
                 .foregroundStyle(palette.ink)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)

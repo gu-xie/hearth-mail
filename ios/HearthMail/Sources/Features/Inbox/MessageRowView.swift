@@ -345,10 +345,10 @@ public struct MessageRowView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
 
-            // Line 2: Serif Subject sharing the line with right-aligned subtle category label
+            // Line 2: Subject sharing the line with right-aligned subtle category label
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(thread.subject)
-                    .font(.system(.callout, design: .serif))
+                    .font(thread.isUnread ? HearthTypography.rowSubjectUnread : HearthTypography.rowSubject)
                     .foregroundStyle(palette.ink)
                     .lineLimit(1)
 
