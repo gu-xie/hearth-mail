@@ -547,9 +547,8 @@ fn scrub_non_code_artifacts(input: &str) -> String {
                 out.push(' ');
             }
             first = false;
-            let trimmed_tok = raw_tok.trim_matches(|c: char| {
-                matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';')
-            });
+            let trimmed_tok =
+                raw_tok.trim_matches(['<', '>', '(', ')', '[', ']', '"', '\'', ',', ';']);
             let lower = trimmed_tok.to_ascii_lowercase();
             if lower.starts_with("http://") || lower.starts_with("https://") {
                 out.push(' ');
@@ -1317,8 +1316,8 @@ fn scan_standalone_lines(text: &str) -> Option<ExtractedVerificationCode> {
         }
 
         let unwrapped = trimmed
-            .trim_start_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | '['))
-            .trim_end_matches(|c: char| matches!(c, '"' | '\'' | '`' | ')' | ']' | '.'))
+            .trim_start_matches(['"', '\'', '`', '(', '['])
+            .trim_end_matches(['"', '\'', '`', ')', ']', '.'])
             .trim();
 
         if let Some(code) = normalize_candidate(unwrapped) {
