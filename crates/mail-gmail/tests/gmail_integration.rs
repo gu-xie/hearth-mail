@@ -22,8 +22,8 @@ use hearth_mail_gmail::{
     OAuthTokens, QuotaClock, QuotaConfig, QuotaPriority, VirtualQuotaClock,
     APPROVED_GOOGLE_OAUTH_SCOPES, DIFFERENT_ACCOUNT_ERROR_MESSAGE, GMAIL_MODIFY_SCOPE,
     GOOGLE_CALENDAR_EVENTS_SCOPE, GOOGLE_CALENDAR_LIST_READONLY_SCOPE, GOOGLE_CALENDAR_SCOPES,
-    GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE, HEARTH_GMAIL_SCOPES,
-    LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY, SENT_BACKFILL_DAYS, SENT_BACKFILL_MAX_THREADS,
+    GOOGLE_PEOPLE_CONTACTS_SCOPE, HEARTH_GMAIL_SCOPES, LEGACY_GMAIL_OAUTH_CLIENT_SECRET_KEY,
+    SENT_BACKFILL_DAYS, SENT_BACKFILL_MAX_THREADS,
 };
 
 #[derive(Debug, Clone)]
@@ -2104,12 +2104,15 @@ async fn hearth_oauth_pkce_loopback_flow_minimal_scope_state_and_error_detail() 
         vec![
             "https://www.googleapis.com/auth/gmail.modify",
             "https://www.googleapis.com/auth/contacts.readonly",
-            "https://www.googleapis.com/auth/contacts.other.readonly",
             "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
             "https://www.googleapis.com/auth/calendar.events",
         ]
     );
     assert_eq!(query.get("scope").unwrap(), &HEARTH_GMAIL_SCOPES.join(" "));
+    assert!(
+        !requested_scopes.contains(&"https://www.googleapis.com/auth/contacts.other.readonly"),
+        "Hearth OAuth must not request contacts.other.readonly"
+    );
     assert!(
         !requested_scopes.contains(&"https://www.googleapis.com/auth/gmail.send"),
         "Hearth OAuth must not request gmail.send"
@@ -3620,12 +3623,12 @@ async fn official_signin_url_requests_expected_five_scopes_only() {
         vec![
             GMAIL_MODIFY_SCOPE,
             GOOGLE_PEOPLE_CONTACTS_SCOPE,
-            GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
             GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
             GOOGLE_CALENDAR_EVENTS_SCOPE,
         ]
     );
-    assert_eq!(hearth_scopes.len(), 5);
+    assert_eq!(hearth_scopes.len(), 4);
+    assert!(!hearth_scopes.contains(&"https://www.googleapis.com/auth/contacts.other.readonly"));
     assert!(!hearth_scopes.contains(&"https://www.googleapis.com/auth/gmail.send"));
     assert!(!hearth_scopes.contains(&"https://mail.google.com/"));
 }
@@ -3641,7 +3644,7 @@ async fn initial_signin_without_gmail_modify_scope_fails_and_stores_nothing() {
                     "refresh_token": "synthetic-contacts-only-refresh",
                     "expires_in": 3600,
                     "token_type": "Bearer",
-                    "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                    "scope": GOOGLE_PEOPLE_CONTACTS_SCOPE
                 })
                 .to_string(),
             )
@@ -3706,7 +3709,7 @@ async fn standalone_people_oauth_uses_official_client_without_include_granted_sc
                         "refresh_token": "synthetic-hearth-people-refresh",
                         "expires_in": 3600,
                         "token_type": "Bearer",
-                        "scope": format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                        "scope": format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}")
                     })
                     .to_string(),
                 ),
@@ -3717,7 +3720,7 @@ async fn standalone_people_oauth_uses_official_client_without_include_granted_sc
                         "refresh_token": "synthetic-people-only-refresh",
                         "expires_in": 3600,
                         "token_type": "Bearer",
-                        "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                        "scope": GOOGLE_PEOPLE_CONTACTS_SCOPE
                     })
                     .to_string(),
                 ),
@@ -3748,16 +3751,7 @@ async fn standalone_people_oauth_uses_official_client_without_include_granted_sc
                 .to_string(),
             )
         } else if req.method == "GET" && req.target.starts_with("/v1/otherContacts") {
-            (
-                200,
-                json!({
-                    "otherContacts": [{
-                        "names": [{ "displayName": "Other Contact" }],
-                        "emailAddresses": [{ "value": "other@example.com" }]
-                    }]
-                })
-                .to_string(),
-            )
+            panic!("Hearth Mail must never request /v1/otherContacts");
         } else {
             (404, json!({ "error": "not_found" }).to_string())
         }
@@ -3801,14 +3795,14 @@ async fn standalone_people_oauth_uses_official_client_without_include_granted_sc
         hearth_q.get("login_hint").map(String::as_str),
         Some("alex.hearth@example.com")
     );
-    assert!(hearth_q
+    assert_eq!(
+        hearth_q.get("scope").map(String::as_str),
+        Some(GOOGLE_PEOPLE_CONTACTS_SCOPE)
+    );
+    assert!(!hearth_q
         .get("scope")
         .unwrap()
-        .contains(GOOGLE_PEOPLE_CONTACTS_SCOPE));
-    assert!(hearth_q
-        .get("scope")
-        .unwrap()
-        .contains(GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE));
+        .contains("contacts.other.readonly"));
 
     // Seed original main mail token to prove standalone People consent does not modify it.
     let main_mail_tokens = OAuthTokens {
@@ -3856,7 +3850,8 @@ async fn standalone_people_oauth_uses_official_client_without_include_granted_sc
         .fetch_google_people_contacts(&hearth_account)
         .await
         .unwrap();
-    assert_eq!(hearth_cards.len(), 2);
+    assert_eq!(hearth_cards.len(), 1);
+    assert_eq!(hearth_cards[0].emails, vec!["saved@example.com"]);
 
     // 2. Contacts-only token verifies identity via /v1/people/me?personFields=emailAddresses.
     let only_tokens = provider
@@ -3883,7 +3878,7 @@ async fn incremental_people_consent_rejects_different_google_account_and_stores_
             let scope = if params.get("code").map(String::as_str) == Some("code-with-gmail") {
                 format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}")
             } else {
-                format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                GOOGLE_PEOPLE_CONTACTS_SCOPE.to_string()
             };
             (
                 200,
@@ -3986,7 +3981,7 @@ async fn incremental_people_consent_missing_refresh_token_reuses_existing_isolat
                     "access_token": "synthetic-new-no-refresh-access",
                     "expires_in": 3600,
                     "token_type": "Bearer",
-                    "scope": format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                    "scope": format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}")
                 })
                 .to_string(),
             )
@@ -4098,7 +4093,7 @@ async fn people_fetch_handles_legacy_tokens_and_client_kind_errors() {
                 )
             }
         } else if req.method == "GET" && req.target.starts_with("/v1/otherContacts") {
-            (200, json!({ "otherContacts": [] }).to_string())
+            panic!("Hearth Mail must never request /v1/otherContacts");
         } else {
             (404, json!({ "error": "not_found" }).to_string())
         }
@@ -4126,7 +4121,7 @@ async fn people_fetch_handles_legacy_tokens_and_client_kind_errors() {
         "access_token": "synthetic-legacy-ok",
         "refresh_token": "synthetic-legacy-refresh",
         "token_type": "Bearer",
-        "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+        "scope": GOOGLE_PEOPLE_CONTACTS_SCOPE
     })
     .to_string();
     secrets
@@ -4958,10 +4953,10 @@ async fn phase4_gmail_drafts_create_update_multipart_get_list_delete_and_network
         assert!(entry.error.as_deref().is_none_or(|e| !e.contains("synthetic-drafts-access-token")));
     }
 
-    // 9. Confirm exact 5-scope inventory (drafts use existing gmail.modify).
+    // 9. Confirm exact 4-scope inventory (drafts use existing gmail.modify).
     assert!(HEARTH_GMAIL_SCOPES.contains(&GMAIL_MODIFY_SCOPE));
     assert!(!HEARTH_GMAIL_SCOPES.iter().any(|s| s.contains("compose") || s.contains("draft")));
-    assert_eq!(APPROVED_GOOGLE_OAUTH_SCOPES.len(), 5);
+    assert_eq!(APPROVED_GOOGLE_OAUTH_SCOPES.len(), 4);
 }
 
 #[tokio::test]
@@ -5060,7 +5055,7 @@ async fn calendar_oauth_release_gate_and_standalone_identity_verification() {
         .find(|(k, _)| k == "scope")
         .map(|(_, v)| v.split_whitespace().map(str::to_string).collect())
         .unwrap_or_default();
-    assert_eq!(gated_scopes.len(), 3, "{gated_scopes:?}");
+    assert_eq!(gated_scopes.len(), 2, "{gated_scopes:?}");
     assert!(!gated_scopes.iter().any(|s| s.contains("calendar")));
     let gate_err = gated
         .start_calendar_oauth(Some("alice@example.com"))
@@ -5161,4 +5156,90 @@ async fn calendar_oauth_release_gate_and_standalone_identity_verification() {
         updated.refresh_token.as_deref(),
         Some("synthetic-cal-refresh")
     );
+}
+
+#[tokio::test]
+async fn granular_google_permission_combinations_succeed_and_degrade_gracefully() {
+    let server = MockHttpServer::start(|req| {
+        if req.method == "POST" && req.target == "/token" {
+            let params: HashMap<String, String> = url::form_urlencoded::parse(req.body.as_bytes())
+                .into_owned()
+                .collect();
+            let scope = match params.get("code").map(String::as_str) {
+                Some("gmail-only") => GMAIL_MODIFY_SCOPE.to_string(),
+                Some("gmail-contacts") => {
+                    format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}")
+                }
+                Some("gmail-calendar") => format!(
+                    "{GMAIL_MODIFY_SCOPE} {GOOGLE_CALENDAR_LIST_READONLY_SCOPE} {GOOGLE_CALENDAR_EVENTS_SCOPE}"
+                ),
+                Some("all-four") => HEARTH_GMAIL_SCOPES.join(" "),
+                _ => return (400, json!({ "error": "invalid_grant" }).to_string()),
+            };
+            (
+                200,
+                json!({
+                    "access_token": "synthetic-access",
+                    "refresh_token": "synthetic-refresh",
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                    "scope": scope
+                })
+                .to_string(),
+            )
+        } else {
+            (404, json!({ "error": "not_found" }).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            oauth_token_url: format!("{}/token", server.base_url),
+            hearth_oauth_client: Some(GmailOAuthClient {
+                client_id: "111111111111-synthetichearth.apps.googleusercontent.com".to_string(),
+                client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
+            }),
+            ..Default::default()
+        },
+        secrets.clone(),
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+
+    let cases = [
+        ("acc-gmail-only", "gmail-only", false, false),
+        ("acc-gmail-contacts", "gmail-contacts", true, false),
+        ("acc-gmail-calendar", "gmail-calendar", false, true),
+        ("acc-all-four", "all-four", true, true),
+    ];
+
+    for (acct_id, code, expect_contacts, expect_calendar) in cases {
+        let tokens = provider
+            .exchange_code(acct_id, code, "verifier", "http://127.0.0.1/cb")
+            .await
+            .unwrap();
+        assert!(hearth_mail_gmail::oauth::token_has_gmail_modify_scope(
+            &tokens
+        ));
+        assert_eq!(
+            provider.has_people_authorization(acct_id),
+            expect_contacts,
+            "contacts auth mismatch for {code}"
+        );
+        assert_eq!(
+            provider.has_calendar_authorization(acct_id),
+            expect_calendar,
+            "calendar auth mismatch for {code}"
+        );
+        assert!(
+            !tokens
+                .scope
+                .as_deref()
+                .unwrap_or("")
+                .contains("contacts.other.readonly"),
+            "contacts.other.readonly must never be present for {code}"
+        );
+    }
 }

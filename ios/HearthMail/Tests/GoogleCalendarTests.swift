@@ -714,4 +714,61 @@ final class GoogleCalendarTests: XCTestCase {
         let afterCount = await f.transport.requests.filter { $0.url?.host == "www.googleapis.com" }.count
         XCTAssertEqual(afterCount, beforeCount)
     }
+
+    func testOAuthScopesExcludeOtherContactsAndSharedWritableCalendarAllowsEditAndDelete() async throws {
+        // Exact Google OAuth scope set excludes contacts.other.readonly
+        XCTAssertFalse(
+            GoogleSession.unifiedScopes.contains("https://www.googleapis.com/auth/contacts.other.readonly")
+        )
+        XCTAssertEqual(
+            Set(GoogleSession.unifiedScopes),
+            Set([
+                "openid",
+                "email",
+                "profile",
+                "https://www.googleapis.com/auth/gmail.modify",
+                "https://www.googleapis.com/auth/contacts.readonly",
+                "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+                "https://www.googleapis.com/auth/calendar.events"
+            ])
+        )
+
+        // Shared writable calendar owned by another Google account (role: "writer", primary: false)
+        // marks events without external guests as editable even when organizer.self is false.
+        let sharedSource = GoogleCalendarSource(
+            id: "colleague@example.com",
+            name: "Colleague Shared",
+            role: "writer",
+            primary: false,
+            tone: .sage
+        )
+        XCTAssertTrue(sharedSource.writable)
+
+        let rawJSON = Data("""
+        {
+          "id": "shared-ev-1",
+          "etag": "\\"etag-shared-1\\"",
+          "status": "confirmed",
+          "summary": "Team Planning",
+          "start": { "dateTime": "2026-12-22T15:00:00Z", "timeZone": "UTC" },
+          "end": { "dateTime": "2026-12-22T16:00:00Z", "timeZone": "UTC" },
+          "organizer": { "email": "colleague@example.com", "self": false }
+        }
+        """.utf8)
+        let decoded = try JSONDecoder().decode(GoogleEvent.self, from: rawJSON)
+        let parsed = try XCTUnwrap(decoded.event(in: sharedSource))
+        XCTAssertEqual(parsed.google?.editable, true)
+
+        // Read-only shared calendar rejects edits.
+        let readOnlySource = GoogleCalendarSource(
+            id: "holidays@group.calendar.google.com",
+            name: "Holidays",
+            role: "reader",
+            primary: false,
+            tone: .sky
+        )
+        XCTAssertFalse(readOnlySource.writable)
+        let parsedRO = try XCTUnwrap(decoded.event(in: readOnlySource))
+        XCTAssertEqual(parsedRO.google?.editable, false)
+    }
 }

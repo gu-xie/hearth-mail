@@ -571,7 +571,6 @@ describe("Hearth Mail Phase 0 contracts", () => {
       enabled: false,
       authorized: false,
       saved_contacts_granted: false,
-      other_contacts_granted: false,
       synced_count: 0,
       last_synced_at: null,
       last_error: null,

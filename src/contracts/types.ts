@@ -1353,12 +1353,10 @@ export interface GooglePeopleAccountStatus {
   ineligible_reason?: string | null;
   /** True when Google contacts is enabled for this account AND authorized === true. */
   enabled: boolean;
-  /** True when at least one contacts scope is granted (saved_contacts_granted || other_contacts_granted). */
+  /** True when https://www.googleapis.com/auth/contacts.readonly is granted. */
   authorized: boolean;
   /** True when https://www.googleapis.com/auth/contacts.readonly is granted. */
   saved_contacts_granted: boolean;
-  /** True when https://www.googleapis.com/auth/contacts.other.readonly is granted. */
-  other_contacts_granted: boolean;
   /** Number of distinct contact addresses currently imported from Google contacts for this account. */
   synced_count: number;
   /** RFC 3339 UTC timestamp of the last completed sync, if any. */

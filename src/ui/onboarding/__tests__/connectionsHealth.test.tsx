@@ -216,7 +216,7 @@ describe("connections health: summary", () => {
     const preview = previewConnectionsHealth([account("acc-1", "one@synthetic.example")], DEFAULT_APP_CONFIG, NOW);
     expect(preview.demo_mode).toBe(true);
     expect(preview.accounts[0].token).toBe("demo");
-    expect(preview.classifier?.profile_id).toBe("local");
+    expect(preview.classifier?.profile_id).toBe("off");
     expect(preview.drafting?.off).toBe(true);
     expect(summarizeHealth(preview)[0]).toMatchObject({ value: "1 demo account", tone: "neutral" });
   });

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionsHealth, GmailOAuthClientStatus } from "../../../contracts";
-import { PRIVACY_POLICY_URL } from "../../privacy";
+import { GOOGLE_LIMITED_USE_POLICY_URL, PRIVACY_POLICY_URL } from "../../privacy";
 import { AccountsConnectionsSettings, DEFAULT_APP_CONFIG } from "../../settings";
 import { setPlatformOverrideForTest, type HearthPlatform } from "../../shared/platform";
 import {
@@ -28,7 +28,7 @@ const OFFICIAL_CLIENT_STATUS: GmailOAuthClientStatus = {
 };
 
 const EXPECTED_DISCLOSURE_FULL =
-  "Hearth Mail will ask Google for Gmail access (read, organize and send mail) and, optionally, read-only access to your contacts for autocomplete and Google Calendar access for two-way sync. You can uncheck optional permissions on Google's consent screen. Your mail, contacts and calendars are saved only on this device. Hearth has no servers and does not sell or share Google data. Hearth Mail's use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements. Privacy Policy";
+  "Connect your Google account Hearth Mail requests Gmail access to read, organize, compose, and send email. You can optionally allow: Google Contacts — Suggest recipients from your saved contacts. Google Calendar — Display your calendars and create, update, or delete events. Your account data is stored locally on your device. AI features are optional. If you enable a cloud AI provider, relevant content may be sent to that provider to perform the features you enable. Hearth Mail does not sell your Google user data. Hearth Mail's use and transfer of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements. Privacy Policy";
 
 function makeGmailApi(overrides: Partial<GmailSetupApi> = {}): GmailSetupApi {
   return {
@@ -189,9 +189,33 @@ describe("Google OAuth verification prerequisites (#171)", () => {
           disclosure.compareDocumentPosition(signInBtn) & Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
 
-        const normalizedDisclosure = disclosure.textContent!.replace(/\s+/g, " ").trim();
+        const normalizedDisclosure = Array.from(
+          disclosure.querySelectorAll(
+            ".hearth-google-disclosure-title, .hearth-google-disclosure-p, .hearth-google-disclosure-list li, .hearth-google-disclosure-footer",
+          ),
+        )
+          .map((el) => el.textContent?.replace(/\s+/g, " ").trim() ?? "")
+          .filter(Boolean)
+          .join(" ");
         expect(normalizedDisclosure).toBe(EXPECTED_DISCLOSURE_FULL);
         expect(GOOGLE_SIGNIN_DISCLOSURE_TEXT).not.toContain("gmail.send");
+        expect(GOOGLE_SIGNIN_DISCLOSURE_TEXT).not.toContain("does not sell or share Google data");
+
+        // Limited Use Policy link opens via external opener without webview navigation
+        const limitedUseLink = disclosure.querySelector<HTMLAnchorElement>(
+          `a[href="${GOOGLE_LIMITED_USE_POLICY_URL}"]`,
+        )!;
+        expect(limitedUseLink).not.toBeNull();
+        expect(limitedUseLink.textContent?.trim()).toBe("Google API Services User Data Policy");
+
+        const limitedUseClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+        await act(async () => {
+          limitedUseLink.dispatchEvent(limitedUseClick);
+        });
+        expect(limitedUseClick.defaultPrevented).toBe(true);
+        expect(gmailApi.openUrl).toHaveBeenCalledWith(
+          "https://developers.google.com/terms/api-services-user-data-policy",
+        );
 
         // Privacy Policy link opens via external opener without webview navigation
         const policyLink = disclosure.querySelector<HTMLAnchorElement>(
@@ -253,8 +277,28 @@ describe("Google OAuth verification prerequisites (#171)", () => {
           disclosure.compareDocumentPosition(signInBtn) & Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
 
-        const normalizedDisclosure = disclosure.textContent!.replace(/\s+/g, " ").trim();
+        const normalizedDisclosure = Array.from(
+          disclosure.querySelectorAll(
+            ".hearth-google-disclosure-title, .hearth-google-disclosure-p, .hearth-google-disclosure-list li, .hearth-google-disclosure-footer",
+          ),
+        )
+          .map((el) => el.textContent?.replace(/\s+/g, " ").trim() ?? "")
+          .filter(Boolean)
+          .join(" ");
         expect(normalizedDisclosure).toBe(EXPECTED_DISCLOSURE_FULL);
+
+        const limitedUseLink = disclosure.querySelector<HTMLAnchorElement>(
+          `a[href="${GOOGLE_LIMITED_USE_POLICY_URL}"]`,
+        )!;
+        expect(limitedUseLink).not.toBeNull();
+        const limitedUseClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+        await act(async () => {
+          limitedUseLink.dispatchEvent(limitedUseClick);
+        });
+        expect(limitedUseClick.defaultPrevented).toBe(true);
+        expect(gmailApi.openUrl).toHaveBeenCalledWith(
+          "https://developers.google.com/terms/api-services-user-data-policy",
+        );
 
         const policyLink = disclosure.querySelector<HTMLAnchorElement>(
           `a[href="${PRIVACY_POLICY_URL}"]`,
@@ -312,7 +356,6 @@ describe("Google OAuth verification prerequisites (#171)", () => {
     expect(officialScopes).toEqual([
       "https://www.googleapis.com/auth/gmail.modify",
       "https://www.googleapis.com/auth/contacts.readonly",
-      "https://www.googleapis.com/auth/contacts.other.readonly",
       "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
       "https://www.googleapis.com/auth/calendar.events",
     ]);
@@ -332,8 +375,9 @@ describe("Google OAuth verification prerequisites (#171)", () => {
     ].map((m) => m[1]);
     expect(listedScopes).toEqual(officialScopes);
     expect(officialScopeList![0]).not.toContain("gmail.send");
+    expect(officialScopeList![0]).not.toContain("contacts.other.readonly");
 
-    // Optional Google Calendar scopes are included in the unified 5-scope list in section 1
+    // Optional Google Calendar scopes are included in the unified 4-scope list in section 1
     // and stay in exact sync with GOOGLE_CALENDAR_SCOPES.
     const calendarScopesBlock = oauthRs.match(
       /pub const GOOGLE_CALENDAR_SCOPES:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
@@ -435,17 +479,22 @@ describe("Google OAuth verification prerequisites (#171)", () => {
     expect(indexHtml).not.toContain("gmail.send");
   });
 
-  it("keeps README.md, site/privacy.html, and site/index.html aligned on the exact five scopes and Hearth Mail name", async () => {
+  it("keeps README.md, site/privacy.html, site/index.html, and iOS aligned on the exact four data scopes and removes misleading claims", async () => {
     const approvedScopes = [
       "https://www.googleapis.com/auth/gmail.modify",
       "https://www.googleapis.com/auth/contacts.readonly",
-      "https://www.googleapis.com/auth/contacts.other.readonly",
       "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
       "https://www.googleapis.com/auth/calendar.events",
     ];
     const readme = await readRepoFile("README.md");
     const privacyHtml = await readRepoFile("site/privacy.html");
     const indexHtml = await readRepoFile("site/index.html");
+    const downloadHtml = await readRepoFile("site/download.html");
+    const iosSession = await readRepoFile("ios/HearthMail/Sources/Connections/GoogleSession.swift");
+    const iosContacts = await readRepoFile(
+      "ios/HearthMail/Sources/Connections/GoogleContactsClient.swift",
+    );
+    const iosSetup = await readRepoFile("ios/HearthMail/Sources/App/InboxSetup.swift");
 
     expect(readme).toContain("Hearth Mail");
     expect(privacyHtml).toContain("Hearth Mail");
@@ -454,19 +503,95 @@ describe("Google OAuth verification prerequisites (#171)", () => {
     for (const scope of approvedScopes) {
       expect(readme).toContain(scope);
       expect(privacyHtml).toContain(scope);
+      expect(iosSession).toContain(scope);
     }
 
     for (const forbidden of [
+      "contacts.other.readonly",
+      "/v1/otherContacts",
+      "otherContacts",
       "gmail.send",
       "mail.google.com",
-      "include_granted_scopes",
       "client_secret.json",
       "credentials.json",
+      "Hearth has no servers and does not sell or share Google data",
+      "Hearth never sees your mail",
+      "Your data never leaves your Mac",
+      "No third parties ever receive your data",
+      "Google data is never shared",
+      "Everything always happens locally",
     ]) {
       expect(readme).not.toContain(forbidden);
       expect(privacyHtml).not.toContain(forbidden);
       expect(indexHtml).not.toContain(forbidden);
+      expect(downloadHtml).not.toContain(forbidden);
+      expect(iosContacts).not.toContain(forbidden);
     }
+
+    // Desktop & iOS disclosure files both include required Limited Use & Privacy Policy links
+    expect(iosSetup).toContain("https://hearthmail.app/privacy.html");
+    expect(iosSetup).toContain("https://developers.google.com/terms/api-services-user-data-policy");
+    expect(iosSetup).toContain("Hearth Mail does not sell your Google user data.");
     expect(privacyHtml).toContain("Google Calendar and CalDAV sync");
+    expect(readme).not.toContain("include_granted_scopes");
+    expect(privacyHtml).not.toContain("include_granted_scopes");
+    expect(indexHtml).not.toContain("include_granted_scopes");
+  });
+
+  it("fresh onboarding defaults both AI Sorter and AI Drafting to Off and Google sign-in never enables cloud AI", async () => {
+    const savedConfigs: (typeof DEFAULT_APP_CONFIG)[] = [];
+    await act(async () => {
+      root!.render(
+        <FirstRunWizard
+          config={DEFAULT_APP_CONFIG}
+          accounts={[]}
+          initialStep="classifier"
+          onSaveConfig={async (cfg) => {
+            savedConfigs.push(cfg);
+            return cfg;
+          }}
+          onFinish={() => {}}
+          onExploreDemo={() => {}}
+          gmailSetupApi={makeGmailApi()}
+          imapSetupApi={browserImapSetupApi}
+          preflightApi={preflightApi}
+          secretApi={secretApi}
+          initialClientStatus={OFFICIAL_CLIENT_STATUS}
+        />,
+      );
+    });
+
+    // Step 2 (Sorter): "No AI sorting" is selected by default on fresh installs
+    const sorterRadios = [...container!.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    const offSorter = sorterRadios.find((r) => r.textContent?.includes("No AI sorting"))!;
+    expect(offSorter).toBeTruthy();
+    expect(offSorter.getAttribute("aria-checked")).toBe("true");
+
+    const toDrafting = [...container!.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Continue to Drafting",
+    )!;
+    await act(async () => {
+      toDrafting.click();
+    });
+    expect(savedConfigs[0].classifier.active).toBe("off");
+
+    // Step 3 (Drafting): "Off — draft manually" is selected by default on fresh installs
+    const draftingRadios = [...container!.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    const offDrafting = draftingRadios.find((r) =>
+      r.textContent?.includes("Off — draft manually"),
+    )!;
+    const cloudDrafting = draftingRadios.find((r) =>
+      r.textContent?.includes("Cloud OpenAI-Compatible API"),
+    )!;
+    expect(offDrafting.getAttribute("aria-checked")).toBe("true");
+    expect(cloudDrafting.getAttribute("aria-checked")).toBe("false");
+
+    const toLayout = [...container!.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Continue to Layout",
+    )!;
+    await act(async () => {
+      toLayout.click();
+    });
+    expect(savedConfigs[1].drafting.active).toBe("off");
   });
 });

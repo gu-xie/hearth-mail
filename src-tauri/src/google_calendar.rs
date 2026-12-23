@@ -895,6 +895,7 @@ pub async fn sync_google_calendars_with_base_url(
                 remote_cal_id,
                 summary,
                 color,
+                is_primary,
                 is_read_only,
                 account_space_id.as_deref(),
             ) {
@@ -1526,7 +1527,9 @@ mod tests {
                 };
                 let rec = recorded_clone.clone();
                 tokio::spawn(async move {
-                    let raw = read_full_http_request(&mut socket).await.unwrap_or_default();
+                    let raw = read_full_http_request(&mut socket)
+                        .await
+                        .unwrap_or_default();
                     let first = raw.lines().next().unwrap_or("");
                     let parts: Vec<&str> = first.split_whitespace().collect();
                     let method = parts.first().copied().unwrap_or("GET").to_string();
@@ -1771,6 +1774,7 @@ mod tests {
                 "primary",
                 "Primary",
                 SpaceColorPreset::Cobalt,
+                true,
                 false,
                 None,
             )
@@ -1859,6 +1863,7 @@ mod tests {
                 "primary",
                 "Primary",
                 SpaceColorPreset::Cobalt,
+                true,
                 false,
                 None,
             )
@@ -1902,6 +1907,7 @@ mod tests {
                 "primary",
                 "Primary",
                 SpaceColorPreset::Cobalt,
+                true,
                 false,
                 None,
             )
@@ -2121,5 +2127,294 @@ mod tests {
         // Fresh sign-in re-enables calendar automatically when scopes are present.
         assert!(prepare_google_calendar_after_signin(&state, &account_id));
         assert!(is_account_calendar_connected(&state, &account_id));
+    }
+
+    #[tokio::test]
+    async fn shared_writable_calendar_create_update_delete_and_readonly_rejection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let recorded: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = recorded.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let rec = recorded_clone.clone();
+                tokio::spawn(async move {
+                    let raw = read_full_http_request(&mut socket)
+                        .await
+                        .unwrap_or_default();
+                    let first = raw.lines().next().unwrap_or("");
+                    let parts: Vec<&str> = first.split_whitespace().collect();
+                    let method = parts.first().copied().unwrap_or("GET").to_string();
+                    let target = parts.get(1).copied().unwrap_or("/").to_string();
+                    rec.lock().unwrap().push((method.clone(), target.clone()));
+
+                    let (status, resp_body) = if method == "GET"
+                        && target.starts_with("/calendar/v3/users/me/calendarList")
+                    {
+                        (
+                            "200 OK",
+                            json!({
+                                "items": [
+                                    {
+                                        "id": "alex@example.com",
+                                        "summary": "Alex Primary",
+                                        "primary": true,
+                                        "accessRole": "owner"
+                                    },
+                                    {
+                                        "id": "colleague@example.com",
+                                        "summary": "Colleague Shared",
+                                        "primary": false,
+                                        "accessRole": "writer"
+                                    },
+                                    {
+                                        "id": "holidays@group.calendar.google.com",
+                                        "summary": "Company Holidays",
+                                        "primary": false,
+                                        "accessRole": "reader"
+                                    }
+                                ]
+                            })
+                            .to_string(),
+                        )
+                    } else if method == "GET" && target.contains("/events") {
+                        (
+                            "200 OK",
+                            json!({
+                                "items": [{
+                                    "id": "ro-ev-1",
+                                    "iCalUID": "ro-ev-1@google.com",
+                                    "status": "confirmed",
+                                    "summary": "Holiday",
+                                    "start": { "dateTime": "2026-12-25T09:00:00Z", "timeZone": "UTC" },
+                                    "end": { "dateTime": "2026-12-25T10:00:00Z", "timeZone": "UTC" }
+                                }],
+                                "nextSyncToken": "sync-tok-1"
+                            })
+                            .to_string(),
+                        )
+                    } else if method == "POST"
+                        && target == "/calendar/v3/calendars/colleague%40example.com/events?sendUpdates=none"
+                    {
+                        (
+                            "200 OK",
+                            json!({
+                                "id": "shared-ev-remote-1",
+                                "iCalUID": "shared-ev-remote-1@google.com"
+                            })
+                            .to_string(),
+                        )
+                    } else if method == "PATCH"
+                        && target == "/calendar/v3/calendars/colleague%40example.com/events/shared-ev-remote-1?sendUpdates=none"
+                    {
+                        ("200 OK", json!({ "id": "shared-ev-remote-1" }).to_string())
+                    } else if method == "DELETE"
+                        && target == "/calendar/v3/calendars/colleague%40example.com/events/shared-ev-remote-1?sendUpdates=none"
+                    {
+                        ("204 No Content", String::new())
+                    } else {
+                        ("404 Not Found", json!({ "error": "unexpected" }).to_string())
+                    };
+
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let (state, _dir, account_id) = make_test_state_with_gmail();
+        let sink = NoopEventSink;
+
+        let sync = sync_google_calendars_with_base_url(&state, &sink, Some(account_id), &base_url)
+            .await
+            .unwrap();
+        assert_eq!(sync.calendars_synced, 3);
+        assert!(sync.errors.is_empty());
+
+        let cals = state.db.list_calendars().unwrap();
+        let primary = cals
+            .iter()
+            .find(|c| c.provider_calendar_id.as_deref() == Some("alex@example.com"))
+            .unwrap();
+        let shared_writer = cals
+            .iter()
+            .find(|c| c.provider_calendar_id.as_deref() == Some("colleague@example.com"))
+            .unwrap();
+        let read_only = cals
+            .iter()
+            .find(|c| {
+                c.provider_calendar_id.as_deref() == Some("holidays@group.calendar.google.com")
+            })
+            .unwrap();
+        assert!(primary.is_primary);
+        assert!(!primary.is_read_only);
+        assert!(!shared_writer.is_primary);
+        assert!(!shared_writer.is_read_only);
+        assert!(!read_only.is_primary);
+        assert!(read_only.is_read_only);
+
+        // 1. Create, update, and delete on the writable shared calendar owned by another Google account.
+        let created = state
+            .db
+            .create_calendar_event(&hearth_core::CreateCalendarEventRequest {
+                calendar_id: shared_writer.id.clone(),
+                title: "Shared Team Sync".to_string(),
+                description: "Agenda".to_string(),
+                location: Some("Room 4".to_string()),
+                video_url: None,
+                start_at: Utc.with_ymd_and_hms(2026, 12, 22, 15, 0, 0).unwrap(),
+                end_at: Utc.with_ymd_and_hms(2026, 12, 22, 16, 0, 0).unwrap(),
+                timezone: "UTC".to_string(),
+                is_all_day: false,
+                rrule: None,
+                status: EventStatus::Confirmed,
+                self_rsvp: RsvpStatus::Accepted,
+                organizer_email: None,
+                organizer_name: None,
+                linked_thread_id: None,
+                is_timeblock: false,
+                attendees: Vec::new(),
+                uid: None,
+            })
+            .unwrap();
+        push_create_google_event_with_base_url(&state, &sink, &created, &base_url)
+            .await
+            .unwrap();
+        let created = state.db.get_calendar_event(&created.id).unwrap().unwrap();
+        assert_eq!(
+            created.provider_event_id.as_deref(),
+            Some("shared-ev-remote-1")
+        );
+
+        let updated = state
+            .db
+            .update_calendar_event(&hearth_core::UpdateCalendarEventRequest {
+                id: created.id.clone(),
+                calendar_id: None,
+                title: Some("Shared Team Sync (Updated)".to_string()),
+                description: None,
+                location: None,
+                video_url: None,
+                start_at: None,
+                end_at: None,
+                timezone: None,
+                is_all_day: None,
+                rrule: None,
+                status: None,
+                self_rsvp: None,
+                linked_thread_id: None,
+                is_timeblock: None,
+                attendees: None,
+            })
+            .unwrap();
+        push_update_google_event_with_base_url(&state, &sink, &updated, &base_url)
+            .await
+            .unwrap();
+
+        state.db.delete_calendar_event(&updated.id).unwrap();
+        push_delete_google_event_with_base_url(
+            &state,
+            &sink,
+            shared_writer,
+            "shared-ev-remote-1",
+            &base_url,
+        )
+        .await
+        .unwrap();
+
+        // 2. Read-only calendar rejects create, update, and delete cleanly with zero mutations.
+        let ro_create_err = state
+            .db
+            .create_calendar_event(&hearth_core::CreateCalendarEventRequest {
+                calendar_id: read_only.id.clone(),
+                title: "Blocked".to_string(),
+                description: String::new(),
+                location: None,
+                video_url: None,
+                start_at: Utc.with_ymd_and_hms(2026, 12, 22, 15, 0, 0).unwrap(),
+                end_at: Utc.with_ymd_and_hms(2026, 12, 22, 16, 0, 0).unwrap(),
+                timezone: "UTC".to_string(),
+                is_all_day: false,
+                rrule: None,
+                status: EventStatus::Confirmed,
+                self_rsvp: RsvpStatus::Accepted,
+                organizer_email: None,
+                organizer_name: None,
+                linked_thread_id: None,
+                is_timeblock: false,
+                attendees: Vec::new(),
+                uid: None,
+            })
+            .unwrap_err();
+        assert!(
+            ro_create_err.to_string().contains("read-only"),
+            "{ro_create_err}"
+        );
+
+        let ro_events = state
+            .db
+            .list_calendar_events(&hearth_core::ListCalendarEventsRequest {
+                calendar_ids: Some(vec![read_only.id.clone()]),
+                ..Default::default()
+            })
+            .unwrap();
+        let ro_ev = &ro_events[0];
+        let ro_update_err = state
+            .db
+            .update_calendar_event(&hearth_core::UpdateCalendarEventRequest {
+                id: ro_ev.id.clone(),
+                calendar_id: None,
+                title: Some("Should Fail".to_string()),
+                description: None,
+                location: None,
+                video_url: None,
+                start_at: None,
+                end_at: None,
+                timezone: None,
+                is_all_day: None,
+                rrule: None,
+                status: None,
+                self_rsvp: None,
+                linked_thread_id: None,
+                is_timeblock: None,
+                attendees: None,
+            })
+            .unwrap_err();
+        assert!(
+            ro_update_err.to_string().contains("read-only"),
+            "{ro_update_err}"
+        );
+
+        let ro_delete_err = state.db.delete_calendar_event(&ro_ev.id).unwrap_err();
+        assert!(
+            ro_delete_err.to_string().contains("read-only"),
+            "{ro_delete_err}"
+        );
+
+        let reqs = recorded.lock().unwrap().clone();
+        assert!(reqs.iter().any(|(m, t)| {
+            m == "POST"
+                && t == "/calendar/v3/calendars/colleague%40example.com/events?sendUpdates=none"
+        }));
+        assert!(reqs.iter().any(|(m, t)| {
+            m == "PATCH"
+                && t == "/calendar/v3/calendars/colleague%40example.com/events/shared-ev-remote-1?sendUpdates=none"
+        }));
+        assert!(reqs.iter().any(|(m, t)| {
+            m == "DELETE"
+                && t == "/calendar/v3/calendars/colleague%40example.com/events/shared-ev-remote-1?sendUpdates=none"
+        }));
+        assert!(!reqs
+            .iter()
+            .any(|(m, t)| m != "GET" && t.contains("holidays%40group.calendar.google.com")));
+
+        server.abort();
     }
 }

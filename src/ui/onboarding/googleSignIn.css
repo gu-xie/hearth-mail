@@ -7,14 +7,53 @@
  */
 
 .hearth-google-disclosure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  width: 100%;
+  box-sizing: border-box;
   margin: 0;
-  padding: var(--space-2-5) var(--space-3);
+  padding: var(--space-3) var(--space-3-5);
   border: var(--hairline) solid var(--border-hairline);
   border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   color: var(--text-secondary);
   font-size: var(--text-sm);
   line-height: var(--leading-normal);
+}
+
+.hearth-google-disclosure-title {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: var(--leading-snug);
+}
+
+.hearth-google-disclosure-p {
+  margin: 0;
+}
+
+.hearth-google-disclosure-optional {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.hearth-google-disclosure-list {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.hearth-google-disclosure-list strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.hearth-google-disclosure-footer {
+  padding-top: var(--space-0-5);
 }
 
 .hearth-google-disclosure-link {
@@ -28,6 +67,12 @@
 .hearth-google-disclosure-link:hover,
 .hearth-google-disclosure-link:focus-visible {
   color: var(--text-primary);
+}
+
+.hearth-google-disclosure-link:focus-visible {
+  outline: none;
+  border-radius: var(--radius-xs);
+  box-shadow: var(--focus-ring);
 }
 
 .hearth-google-signin-box {

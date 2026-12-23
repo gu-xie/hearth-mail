@@ -734,7 +734,7 @@ export const hearthApi = {
       enabled,
     }),
 
-  /** Re-syncs Google saved and Other contacts for an enabled Google account. */
+  /** Re-syncs saved Google Contacts for an enabled Google account. */
   refreshGooglePeopleContacts: (
     accountId: string,
   ): Promise<ContactSourcesStatus> =>

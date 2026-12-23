@@ -1,4 +1,5 @@
 export {
+  GOOGLE_SIGNIN_DISCLOSURE_HEADING,
   GOOGLE_SIGNIN_DISCLOSURE_TEXT,
   GoogleSignInButton,
   GoogleSignInDisclosure,

@@ -235,6 +235,7 @@ describe("AI server discovery: rendering", () => {
       <FirstRunWizard
         config={{
           ...DEFAULT_APP_CONFIG,
+          classifier: { ...DEFAULT_APP_CONFIG.classifier, active: "local" },
           privacy: { ...DEFAULT_APP_CONFIG.privacy, local_only_mode: true },
         }}
         initialStep="classifier"

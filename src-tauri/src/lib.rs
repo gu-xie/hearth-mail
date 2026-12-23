@@ -743,10 +743,16 @@ pub(crate) fn start_unlocked_runtime(app_handle: &tauri::AppHandle, state: AppSt
     app_handle.manage(dispatcher);
     {
         let backfill_state = state.clone();
+        let backfill_sink = Arc::clone(&sink);
         tauri::async_runtime::spawn(async move {
             // Wait briefly so first paint completes without SQLite contention.
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             commands::run_contact_backfill_background(&backfill_state).await;
+            contact_sources::migrate_legacy_google_other_contacts_cache(
+                &backfill_state,
+                Some(backfill_sink.as_ref()),
+            )
+            .await;
         });
     }
     if !state.demo_mode {

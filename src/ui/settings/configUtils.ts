@@ -24,7 +24,7 @@ import {
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
   classifier: {
-    active: "local",
+    active: "off",
     fallback: [],
     timeout_ms: 1500,
     min_confidence: 0.6,

@@ -289,6 +289,7 @@ export function CalendarWorkspace({
 
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddInput, setQuickAddInput] = useState("");
+  const [quickAddCalendarOverride, setQuickAddCalendarOverride] = useState<string | null>(null);
   const quickAddInputRef = useRef<HTMLInputElement | null>(null);
 
   const [privateNoteDraft, setPrivateNoteDraft] = useState("");
@@ -412,6 +413,14 @@ export function CalendarWorkspace({
         ? (spaces.find((s) => s.id === activeSpaceId) ?? null)
         : null,
     [spaces, activeSpaceId],
+  );
+
+  const writableCalendars = useMemo(
+    () =>
+      calendars.filter(
+        (c) => !c.is_read_only && !c.is_local_only && c.provider !== "local",
+      ),
+    [calendars],
   );
 
   const visibleCalendarIds = useMemo(() => {
@@ -928,20 +937,34 @@ export function CalendarWorkspace({
   const openQuickAdd = useCallback((prefill = "") => {
     pendingFocusEventIdRef.current = null;
     setQuickAddInput(prefill);
+    setQuickAddCalendarOverride(null);
     setQuickAddOpen(true);
     window.setTimeout(() => quickAddInputRef.current?.focus(), 0);
   }, []);
 
+  const quickAddExplicitTag = /\/[a-z0-9_-]+/i.test(quickAddInput);
+  const effectiveQuickAddCalendarId = useMemo(() => {
+    if (
+      !quickAddExplicitTag &&
+      quickAddCalendarOverride &&
+      writableCalendars.some((c) => c.id === quickAddCalendarOverride)
+    ) {
+      return quickAddCalendarOverride;
+    }
+    return parsedQuickAdd.calendarId;
+  }, [quickAddExplicitTag, quickAddCalendarOverride, writableCalendars, parsedQuickAdd.calendarId]);
+
   const handleCommitQuickAdd = useCallback(async () => {
     if (!quickAddInput.trim()) return;
     const p = parsedQuickAdd;
-    if (!p.calendarId) {
+    const targetCalendarId = effectiveQuickAddCalendarId;
+    if (!targetCalendarId) {
       showToast("Connect Google Calendar or a CalDAV calendar in Settings first.");
       return;
     }
     try {
       const created = await api.createEvent({
-        calendar_id: p.calendarId,
+        calendar_id: targetCalendarId,
         title: p.title,
         location: p.location,
         start_at: p.startAt.toISOString(),
@@ -952,6 +975,7 @@ export function CalendarWorkspace({
       });
       setQuickAddOpen(false);
       setQuickAddInput("");
+      setQuickAddCalendarOverride(null);
       setInspectorAnchor(null);
       setInspectorPos(null);
       setSelectedEventId(created.id);
@@ -974,6 +998,7 @@ export function CalendarWorkspace({
   }, [
     quickAddInput,
     parsedQuickAdd,
+    effectiveQuickAddCalendarId,
     api,
     localTzIana,
     onEventsChanged,
@@ -1093,7 +1118,12 @@ export function CalendarWorkspace({
   }, [draftEvent, editingTitle, editingLocation, editingDescription, privateNoteDraft, api, onEventsChanged, showToast, formatErrorMessage]);
 
   const handleSaveTitle = useCallback(async () => {
-    if (!selectedEvent || selectedEvent.id === DRAFT_EVENT_ID) return;
+    if (
+      !selectedEvent ||
+      selectedEvent.id === DRAFT_EVENT_ID ||
+      calendarById.get(selectedEvent.calendar_id)?.is_read_only
+    )
+      return;
     const trimmed = editingTitle.trim();
     if (!trimmed || trimmed === selectedEvent.title) return;
     const prevTitle = selectedEvent.title;
@@ -1276,6 +1306,11 @@ export function CalendarWorkspace({
   const handleShiftSelectedEvent = useCallback(
     async (deltaMinutes: number) => {
       if (!selectedEvent) return;
+      if (
+        selectedEvent.id !== DRAFT_EVENT_ID &&
+        calendarById.get(selectedEvent.calendar_id)?.is_read_only
+      )
+        return;
       const prevStart = selectedEvent.start_at;
       const prevEnd = selectedEvent.end_at;
       const nextStart = new Date(new Date(prevStart).getTime() + deltaMinutes * 60_000).toISOString();
@@ -1336,6 +1371,7 @@ export function CalendarWorkspace({
   const handleDuplicateEvent = useCallback(
     async (ev: CalendarEvent) => {
       if (ev.id === DRAFT_EVENT_ID) return;
+      if (calendarById.get(ev.calendar_id)?.is_read_only) return;
       const shiftMs = ev.is_all_day ? 24 * 60 * 60_000 : 60 * 60_000;
       const nextStart = new Date(new Date(ev.start_at).getTime() + shiftMs).toISOString();
       const nextEnd = new Date(new Date(ev.end_at).getTime() + shiftMs).toISOString();
@@ -1386,6 +1422,10 @@ export function CalendarWorkspace({
     async (snapshot: CalendarEvent, providedPrivateNote?: string) => {
       if (snapshot.id === DRAFT_EVENT_ID) {
         handleDiscardDraft(true);
+        return;
+      }
+      if (calendarById.get(snapshot.calendar_id)?.is_read_only) {
+        showToast("This calendar is read-only and cannot be modified.");
         return;
       }
       try {
@@ -2935,7 +2975,7 @@ export function CalendarWorkspace({
                     className="nav-item"
                     data-testid={`calendar-toggle-${cal.id}`}
                     onClick={() => void handleToggleCalendarVisible(cal)}
-                    title={`${cal.name}${space ? ` · ${space.name}` : ""}`}
+                    title={`${cal.name}${cal.is_read_only ? " (Read-only)" : ""}${space ? ` · ${space.name}` : ""}`}
                   >
                     <span className="nav-item-left">
                       <span
@@ -2945,6 +2985,11 @@ export function CalendarWorkspace({
                       </span>
                       <span className="truncate">{cal.name}</span>
                     </span>
+                    {cal.is_read_only && (
+                      <span className="cal-tz-offset" title="Read-only calendar">
+                        Read-only
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -3916,12 +3961,39 @@ export function CalendarWorkspace({
                   >
                     <Icon name="chevronLeft" size={14} />
                   </button>
-                  {selectedCal ? (
+                  {isDraftSelected && writableCalendars.length > 0 ? (
+                    <label className="cal-dest-picker" title="Destination calendar for new event">
+                      <span
+                        className={`space-dot ${calendarColorClass(selectedCal?.color_preset ?? "cobalt")}`}
+                      />
+                      <select
+                        className="cal-dest-select"
+                        aria-label="Destination calendar"
+                        data-testid="cal-draft-calendar-select"
+                        value={selectedEvent.calendar_id}
+                        onChange={(e) => {
+                          const nextCalId = e.target.value;
+                          setDraftEvent((prev) =>
+                            prev ? { ...prev, calendar_id: nextCalId } : prev,
+                          );
+                        }}
+                      >
+                        {writableCalendars.map((cal) => (
+                          <option key={cal.id} value={cal.id}>
+                            {cal.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : selectedCal ? (
                     <span className="hearth-chip">
                       <span
                         className={`space-dot ${calendarColorClass(selectedCal.color_preset)}`}
                       />
                       <span>{selectedCal.name}</span>
+                      {selectedCal.is_read_only && (
+                        <span className="cal-tz-offset">· Read-only</span>
+                      )}
                     </span>
                   ) : (
                     <span className="type-caps">Event Details</span>
@@ -3931,7 +4003,7 @@ export function CalendarWorkspace({
                 <span className="type-caps">Coming Up</span>
               )}
               <div className="cal-topbar-group">
-                {selectedEvent && !isDraftSelected && (
+                {selectedEvent && !isDraftSelected && !selectedCal?.is_read_only && (
                   <button
                     type="button"
                     className="btn-icon"
@@ -3964,6 +4036,7 @@ export function CalendarWorkspace({
                     value={editingTitle}
                     placeholder={isDraftSelected ? "New Event" : undefined}
                     aria-label="Event title"
+                    disabled={Boolean(!isDraftSelected && selectedCal?.is_read_only)}
                     onChange={(e) => setEditingTitle(e.target.value)}
                     onBlur={() => void handleSaveTitle()}
                     onKeyDown={(e) => {
@@ -3994,7 +4067,7 @@ export function CalendarWorkspace({
                           : `${formatEventTimeRange(selectedEvent.start_at, selectedEvent.end_at)} · ${formatEventDuration(selectedEvent.start_at, selectedEvent.end_at)}`}
                       </span>
                     </div>
-                    {!selectedEvent.is_all_day && (
+                    {!selectedEvent.is_all_day && !selectedCal?.is_read_only && (
                       <div className="cal-topbar-group">
                         <button
                           type="button"
@@ -4448,6 +4521,28 @@ export function CalendarWorkspace({
                   <span>{parsedQuickAdd.location}</span>
                 </span>
               )}
+              {writableCalendars.length > 0 && (
+                <label className="hearth-chip cal-dest-picker" title="Destination calendar">
+                  <span
+                    className={`space-dot ${calendarColorClass(
+                      calendarById.get(effectiveQuickAddCalendarId)?.color_preset ?? "cobalt",
+                    )}`}
+                  />
+                  <select
+                    className="cal-dest-select"
+                    aria-label="Destination calendar"
+                    data-testid="cal-quickadd-calendar-select"
+                    value={effectiveQuickAddCalendarId}
+                    onChange={(e) => setQuickAddCalendarOverride(e.target.value)}
+                  >
+                    {writableCalendars.map((cal) => (
+                      <option key={cal.id} value={cal.id}>
+                        {cal.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {parsedQuickAdd.hasConflict ? (
                 <span className="cal-conflict-pill">
                   <Icon name="warning" size={12} />
@@ -4479,7 +4574,7 @@ export function CalendarWorkspace({
                   data-testid="cal-quickadd-submit"
                   onClick={() => void handleCommitQuickAdd()}
                 >
-                  <span>Add locally</span>
+                  <span>Add event</span>
                   <KeyboardHint>↵</KeyboardHint>
                 </button>
               </div>

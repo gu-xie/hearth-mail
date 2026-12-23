@@ -15,6 +15,7 @@ struct AccountSettings: View {
                     }
 
                     if store.services.auth.available {
+                        GoogleSignInDisclosureCard()
                         Button {
                             Task { _ = await store.addGoogleAccount() }
                         } label: {

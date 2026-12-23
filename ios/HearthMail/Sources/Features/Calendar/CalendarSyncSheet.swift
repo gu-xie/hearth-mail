@@ -140,10 +140,14 @@ struct CalendarSyncSheet: View {
     private var introduction: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("See your Google calendars.").font(.system(.title, design: .serif))
-            Text("Allow Hearth to see your calendar list and view and edit events. Start with your primary calendar, then choose any others to include.")
+            Text("Allow Hearth Mail to read your calendar list and display, create, update, or delete events on calendars you have permission to edit.")
             Label("See events in Agenda, Timeline and multi-day views.", systemImage: "calendar")
             Label("Save events and respond to invitations when you choose.", systemImage: "checkmark.circle")
-            Label("Events already on this device stay local. Calendar data isn’t sent to AI models.", systemImage: "lock")
+            Label("Calendar data is stored locally on your device. Hearth Mail does not sell your Google user data.", systemImage: "lock")
+            Text("Hearth Mail's use and transfer of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.")
+                .font(.footnote).foregroundStyle(palette.muted)
+            Link("Privacy Policy", destination: GoogleSignInDisclosureCard.privacyPolicyURL)
+                .font(.footnote.weight(.medium)).foregroundStyle(palette.ink).underline()
             syncButton("Connect Google Calendar", requestAccess: true)
             Text("Optional. You can use Gmail without connecting Calendar.")
                 .font(.footnote).foregroundStyle(palette.muted)

@@ -4,6 +4,7 @@ import { PrivacyBadge } from "./PrivacyBadge.tsx";
 
 export {
   DEFAULT_JEV_BASE_URL,
+  GOOGLE_LIMITED_USE_POLICY_URL,
   PRIVACY_POLICY_URL,
   classifyEndpointPrivacy,
   classifyHostPrivacy,
@@ -17,6 +18,8 @@ export {
   isLoopbackHost,
   networkEntryUsesPrivacyBadge,
   offlinePrivacyBadge,
+  openExternalPolicyUrl,
+  openGoogleLimitedUsePolicy,
   openPrivacyPolicy,
   privacyScopeShortLabel,
   safeClassifyEndpointPrivacy,

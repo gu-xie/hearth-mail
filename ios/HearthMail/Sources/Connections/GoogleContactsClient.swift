@@ -17,12 +17,11 @@ public struct SyncedContact: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// Fetches Google Contacts via the People API using the unified Google OAuth session.
-/// Read-only; never modifies or deletes contacts.
+/// Fetches saved Google Contacts via the People API (`people.connections.list`) using the
+/// unified Google OAuth session (`contacts.readonly`). Read-only; never modifies or deletes contacts.
 struct GoogleContactsClient: Sendable {
     private let transport: any HTTPTransport
     private let connectionsURL = URL(string: "https://people.googleapis.com/v1/people/me/connections")!
-    private let otherContactsURL = URL(string: "https://people.googleapis.com/v1/otherContacts")!
 
     init(transport: any HTTPTransport) {
         self.transport = transport
@@ -45,10 +44,6 @@ struct GoogleContactsClient: Sendable {
         let connections: [Person]?
     }
 
-    private struct OtherContactsResponse: Decodable {
-        let otherContacts: [Person]?
-    }
-
     func fetchContacts(token: String, accountID: String) async throws -> [SyncedContact] {
         var req = URLRequest(url: connectionsURL.appending(queryItems: [
             URLQueryItem(name: "personFields", value: "names,emailAddresses"),
@@ -61,19 +56,7 @@ struct GoogleContactsClient: Sendable {
             throw ConnectionError.invalidResponse
         }
 
-        var people = decoded.connections ?? []
-
-        // Best-effort include Google "Other Contacts" (people the user has interacted with).
-        var otherReq = URLRequest(url: otherContactsURL.appending(queryItems: [
-            URLQueryItem(name: "readMask", value: "names,emailAddresses"),
-            URLQueryItem(name: "pageSize", value: "200")
-        ]))
-        otherReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        if let otherData = try? await transport.data(for: otherReq),
-           let otherDecoded = try? JSONDecoder().decode(OtherContactsResponse.self, from: otherData),
-           let others = otherDecoded.otherContacts {
-            people.append(contentsOf: others)
-        }
+        let people = decoded.connections ?? []
 
         var seen = Set<String>()
         var result: [SyncedContact] = []

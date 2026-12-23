@@ -1,9 +1,16 @@
-import { PRIVACY_POLICY_URL, openPrivacyPolicy } from "../privacy/privacyBadge";
+import {
+  GOOGLE_LIMITED_USE_POLICY_URL,
+  PRIVACY_POLICY_URL,
+  openGoogleLimitedUsePolicy,
+  openPrivacyPolicy,
+} from "../privacy/privacyBadge";
 import { GoogleGLogo } from "../shared/Icon";
 import "./googleSignIn.css";
 
+export const GOOGLE_SIGNIN_DISCLOSURE_HEADING = "Connect your Google account";
+
 export const GOOGLE_SIGNIN_DISCLOSURE_TEXT =
-  "Hearth Mail will ask Google for Gmail access (read, organize and send mail) and, optionally, read-only access to your contacts for autocomplete and Google Calendar access for two-way sync. You can uncheck optional permissions on Google's consent screen. Your mail, contacts and calendars are saved only on this device. Hearth has no servers and does not sell or share Google data. Hearth Mail's use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements.";
+  "Connect your Google account. Hearth Mail requests Gmail access to read, organize, compose, and send email. You can optionally allow: Google Contacts — Suggest recipients from your saved contacts. Google Calendar — Display your calendars and create, update, or delete events. Your account data is stored locally on your device. AI features are optional. If you enable a cloud AI provider, relevant content may be sent to that provider to perform the features you enable. Hearth Mail does not sell your Google user data. Hearth Mail's use and transfer of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements.";
 
 export interface GoogleSignInDisclosureProps {
   /** Opens external URLs in the user's default browser (e.g. `gmailSetupApi.openUrl`). */
@@ -21,24 +28,72 @@ export function GoogleSignInDisclosure({
   testId = "google-signin-disclosure",
 }: GoogleSignInDisclosureProps) {
   return (
-    <p
+    <div
       className={`hearth-google-disclosure${className ? ` ${className}` : ""}`}
       data-testid={testId}
     >
-      {GOOGLE_SIGNIN_DISCLOSURE_TEXT}{" "}
-      <a
-        href={PRIVACY_POLICY_URL}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="hearth-google-disclosure-link"
-        onClick={(e) => {
-          e.preventDefault();
-          void openPrivacyPolicy(onOpenExternalUrl).catch(() => {});
-        }}
-      >
-        Privacy Policy
-      </a>
-    </p>
+      <div className="hearth-google-disclosure-title">
+        {GOOGLE_SIGNIN_DISCLOSURE_HEADING}
+      </div>
+      <p className="hearth-google-disclosure-p">
+        Hearth Mail requests Gmail access to read, organize, compose, and send
+        email.
+      </p>
+      <div className="hearth-google-disclosure-optional">
+        <p className="hearth-google-disclosure-p">You can optionally allow:</p>
+        <ul className="hearth-google-disclosure-list">
+          <li>
+            <strong>Google Contacts</strong> — Suggest recipients from your
+            saved contacts.
+          </li>
+          <li>
+            <strong>Google Calendar</strong> — Display your calendars and
+            create, update, or delete events.
+          </li>
+        </ul>
+      </div>
+      <p className="hearth-google-disclosure-p">
+        Your account data is stored locally on your device.
+      </p>
+      <p className="hearth-google-disclosure-p">
+        AI features are optional. If you enable a cloud AI provider, relevant
+        content may be sent to that provider to perform the features you enable.
+      </p>
+      <p className="hearth-google-disclosure-p">
+        Hearth Mail does not sell your Google user data.
+      </p>
+      <p className="hearth-google-disclosure-p">
+        Hearth Mail&apos;s use and transfer of information received from Google
+        APIs adheres to the{" "}
+        <a
+          href={GOOGLE_LIMITED_USE_POLICY_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="hearth-google-disclosure-link"
+          onClick={(e) => {
+            e.preventDefault();
+            void openGoogleLimitedUsePolicy(onOpenExternalUrl).catch(() => {});
+          }}
+        >
+          Google API Services User Data Policy
+        </a>
+        , including the Limited Use requirements.
+      </p>
+      <div className="hearth-google-disclosure-footer">
+        <a
+          href={PRIVACY_POLICY_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="hearth-google-disclosure-link"
+          onClick={(e) => {
+            e.preventDefault();
+            void openPrivacyPolicy(onOpenExternalUrl).catch(() => {});
+          }}
+        >
+          Privacy Policy
+        </a>
+      </div>
+    </div>
   );
 }
 

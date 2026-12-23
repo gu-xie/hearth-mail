@@ -1,8 +1,8 @@
 //! Optional contact sources for recipient autocomplete (GitHub issues #102 & #135):
 //! - macOS Contacts (`Contacts.framework`, read-only names & emails, off by default)
-//! - Google contacts via People API (`contacts.readonly` + `contacts.other.readonly`,
-//!   requested at Google sign-in for both built-in Hearth and BYO OAuth clients, with
-//!   granular consent and incremental consent isolated from Gmail mail tokens)
+//! - Saved Google Contacts via People API (`contacts.readonly`,
+//!   requested at Google sign-in with granular consent and standalone consent isolated from Gmail
+//!   mail tokens)
 //!
 //! Privacy invariants:
 //! - macOS Contacts defaults to OFF after install or upgrade and NEVER prompts for permission
@@ -15,7 +15,7 @@
 //!   (cleanly preserving/recomputing any underlying mail-history rows).
 //! - App logs and errors NEVER include email addresses, contact display names, or query text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -39,6 +39,10 @@ pub const METADATA_GOOGLE_PEOPLE_ACCOUNTS_JSON: &str = "contact_source_google_pe
 /// `app_metadata` key storing whether the one-time Google contacts reconnect banner was dismissed (`"1"`).
 pub const METADATA_GOOGLE_CONTACTS_RECONNECT_DISMISSED: &str =
     "contact_source_google_contacts_reconnect_dismissed";
+/// `app_metadata` key storing JSON set of account IDs whose legacy Google Other Contacts cache
+/// migration (`contacts.other.readonly` removal) has completed.
+pub const METADATA_OTHER_CONTACTS_CACHE_MIGRATED_ACCOUNTS_JSON: &str =
+    "contact_source_other_contacts_migrated_accounts_v1";
 
 /// Default timeout waiting for the browser OAuth loopback callback during incremental Google People consent.
 pub const GOOGLE_PEOPLE_OAUTH_TIMEOUT: Duration = Duration::from_secs(180);
@@ -72,7 +76,6 @@ pub struct GooglePeopleAccountStatus {
     pub enabled: bool,
     pub authorized: bool,
     pub saved_contacts_granted: bool,
-    pub other_contacts_granted: bool,
     pub synced_count: usize,
     pub last_synced_at: Option<String>,
     pub last_error: Option<String>,
@@ -431,7 +434,6 @@ pub fn get_contact_sources_status_with_reader(
             enabled,
             authorized,
             saved_contacts_granted: scope_status.saved_contacts,
-            other_contacts_granted: scope_status.other_contacts,
             synced_count,
             last_synced_at: meta.and_then(|m| m.last_synced_at.clone()),
             last_error: meta.and_then(|m| m.last_error.clone()),
@@ -987,8 +989,7 @@ where
     finish_status_with_event(state, reader, sink)
 }
 
-/// Refreshes Google contacts (saved and/or other contacts depending on granted scopes) for an
-/// already-enabled Gmail account (both built-in Hearth and BYO clients).
+/// Refreshes saved Google Contacts for an already-enabled Gmail account.
 pub async fn refresh_google_people_contacts_with_deps(
     state: &AppState,
     reader: &dyn MacOsContactsReader,
@@ -1036,6 +1037,121 @@ pub async fn refresh_google_people_contacts_with_deps(
     }
 
     finish_status_with_event(state, reader, sink)
+}
+
+fn load_migrated_other_contacts_accounts(db: &Database) -> BTreeSet<String> {
+    db.get_metadata(METADATA_OTHER_CONTACTS_CACHE_MIGRATED_ACCOUNTS_JSON)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_migrated_other_contacts_accounts(db: &Database, set: &BTreeSet<String>) {
+    if let Ok(serialized) = serde_json::to_string(set) {
+        let _ = db.set_metadata(
+            METADATA_OTHER_CONTACTS_CACHE_MIGRATED_ACCOUNTS_JSON,
+            &serialized,
+        );
+    }
+}
+
+/// Safe, idempotent migration cleaning up legacy Google Other Contacts entries from the derived
+/// `contact_addresses` index after removing `contacts.other.readonly`.
+///
+/// Because earlier versions stored both saved Google Contacts and Google Other Contacts under
+/// `source = 'people'`, provenance within `source = 'people'` is ambiguous:
+/// - Accounts without `contacts.readonly` (for example, legacy grants holding only
+///   `contacts.other.readonly`) have their `source = 'people'` rows purged locally while
+///   preserving/recomputing mail-derived rows from `contact_events` and never touching macOS
+///   Contacts or user-created data.
+/// - Accounts with `contacts.readonly` and Google Contacts enabled perform a one-time refresh
+///   from `/v1/people/me/connections` only (skipping when `local_only_mode` is on), which
+///   replaces the derived `source = 'people'` cache with saved contacts only and cleanly drops
+///   legacy Other Contacts-only rows without deleting saved contacts if offline.
+/// - Accounts with Google Contacts disabled purge any leftover `source = 'people'` rows.
+/// - Existing accounts are never disconnected and their Google authorization is never revoked.
+pub async fn migrate_legacy_google_other_contacts_cache(
+    state: &AppState,
+    sink: Option<&dyn HearthEventSink>,
+) {
+    if state.demo_mode {
+        return;
+    }
+    let Ok(accounts) = state.db.list_accounts() else {
+        return;
+    };
+    let local_only = state
+        .read_config()
+        .map(|cfg| cfg.privacy.local_only_mode)
+        .unwrap_or(false);
+    let mut migrated = load_migrated_other_contacts_accounts(&state.db);
+    let mut people_meta = load_google_people_meta(&state.db);
+    let mut meta_changed = false;
+    let mut migrated_changed = false;
+
+    for account in accounts
+        .into_iter()
+        .filter(|a| a.provider == MailProviderKind::Gmail)
+    {
+        if migrated.contains(&account.id) {
+            continue;
+        }
+        let cached_people_count = state
+            .db
+            .count_optional_source_contacts(ContactSource::People, Some(&account.id))
+            .unwrap_or(0);
+        if cached_people_count == 0 {
+            migrated.insert(account.id);
+            migrated_changed = true;
+            continue;
+        }
+
+        let scope_status = state.gmail_provider.people_scope_status(&account.id);
+        let is_enabled = people_meta
+            .get(&account.id)
+            .is_some_and(|m| m.enabled && !is_explicitly_disabled(Some(m)));
+
+        if !scope_status.saved_contacts || !is_enabled {
+            let _ = state
+                .db
+                .delete_optional_contact_source(ContactSource::People, Some(&account.id));
+            if !scope_status.saved_contacts {
+                if let Some(entry) = people_meta.get_mut(&account.id) {
+                    if entry.enabled {
+                        entry.enabled = false;
+                        meta_changed = true;
+                    }
+                }
+            }
+            migrated.insert(account.id);
+            migrated_changed = true;
+            continue;
+        }
+
+        if local_only {
+            continue;
+        }
+
+        let started_at = Utc::now();
+        let refresh_ok = sync_google_people_account_cards(state, &account, true)
+            .await
+            .is_ok();
+        if let Some(s) = sink {
+            emit_new_network_logs(state, s, started_at);
+        }
+        if refresh_ok {
+            migrated.insert(account.id);
+            migrated_changed = true;
+        }
+    }
+
+    if meta_changed {
+        let _ = save_google_people_meta(&state.db, &people_meta);
+    }
+    if migrated_changed {
+        save_migrated_other_contacts_accounts(&state.db, &migrated);
+    }
 }
 
 /// Permanently dismisses the one-time "Reconnect to add your Google contacts" banner in
@@ -1182,7 +1298,6 @@ mod tests {
     use hearth_mail_gmail::oauth::{
         load_tokens_at_key, people_token_secret_key, save_tokens, save_tokens_at_key,
         token_secret_key, OAuthTokens, GMAIL_MODIFY_SCOPE, GOOGLE_PEOPLE_CONTACTS_SCOPE,
-        GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
     };
     use hearth_mail_gmail::{GmailConfig, GmailOAuthClient, LegacyOAuthClientKind, GmailProvider};
     use hearth_ops::{OpEventSink, OpStatusEvent, ThreadUpdatedEvent};
@@ -1344,7 +1459,6 @@ mod tests {
         assert!(!byo.enabled);
         assert!(!byo.authorized);
         assert!(!byo.saved_contacts_granted);
-        assert!(!byo.other_contacts_granted);
         assert_eq!(byo.synced_count, 0);
 
         let hearth = status
@@ -1357,7 +1471,6 @@ mod tests {
         assert!(!hearth.enabled);
         assert!(!hearth.authorized);
         assert!(!hearth.saved_contacts_granted);
-        assert!(!hearth.other_contacts_granted);
 
         // Both existing accounts lacking contacts scopes appear in the one-time reconnect banner.
         assert!(status.google_contacts_reconnect_prompt.should_show);
@@ -1539,8 +1652,8 @@ mod tests {
             "desktop OAuth must not emit include_granted_scopes"
         );
         assert_eq!(login_hint, expected_login_hint);
-        assert!(scope_param.contains(GOOGLE_PEOPLE_CONTACTS_SCOPE));
-        assert!(scope_param.contains(GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE));
+        assert_eq!(scope_param, GOOGLE_PEOPLE_CONTACTS_SCOPE);
+        assert!(!scope_param.contains("contacts.other.readonly"));
 
         std::thread::spawn(move || {
             let cb = Url::parse(&redirect_uri).unwrap();
@@ -1582,7 +1695,7 @@ mod tests {
                         "refresh_token": "synthetic-people-refresh",
                         "expires_in": 3600,
                         "token_type": "Bearer",
-                        "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                        "scope": GOOGLE_PEOPLE_CONTACTS_SCOPE
                     })
                     .to_string()
                 } else if first_line.contains("/gmail/v1/users/me/profile") {
@@ -1604,13 +1717,7 @@ mod tests {
                     })
                     .to_string()
                 } else {
-                    serde_json::json!({
-                        "otherContacts": [{
-                            "names": [{ "displayName": "Riley Other" }],
-                            "emailAddresses": [{ "value": "riley.other@example.com" }]
-                        }]
-                    })
-                    .to_string()
+                    panic!("unexpected Google People request: {first_line}");
                 };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1689,8 +1796,7 @@ mod tests {
         assert!(hearth.enabled);
         assert!(hearth.authorized);
         assert!(hearth.saved_contacts_granted);
-        assert!(hearth.other_contacts_granted);
-        assert_eq!(hearth.synced_count, 3);
+        assert_eq!(hearth.synced_count, 2);
         assert_eq!(hearth.last_error, None);
         assert_eq!(
             secrets
@@ -1737,8 +1843,7 @@ mod tests {
         assert!(byo.enabled);
         assert!(byo.authorized);
         assert!(byo.saved_contacts_granted);
-        assert!(byo.other_contacts_granted);
-        assert_eq!(byo.synced_count, 3);
+        assert_eq!(byo.synced_count, 2);
         assert!(byo.last_synced_at.is_some());
         assert_eq!(byo.last_error, None);
         // Once both accounts are authorized, the reconnect banner hides automatically.
@@ -1828,7 +1933,7 @@ mod tests {
                 .db
                 .count_optional_source_contacts(ContactSource::People, Some("acc-hearth"))
                 .unwrap(),
-            3,
+            2,
             "disabling acc-byo must NOT affect acc-hearth imported rows"
         );
 
@@ -1854,7 +1959,7 @@ mod tests {
             .unwrap();
         assert!(byo_on_again.enabled);
         assert!(byo_on_again.authorized);
-        assert_eq!(byo_on_again.synced_count, 3);
+        assert_eq!(byo_on_again.synced_count, 2);
         assert_eq!(
             sink.contact_updates.lock().unwrap().len(),
             3,
@@ -1901,13 +2006,7 @@ mod tests {
                     })
                     .to_string()
                 } else {
-                    serde_json::json!({
-                        "otherContacts": [{
-                            "names": [{ "displayName": "Jordan Other" }],
-                            "emailAddresses": [{ "value": "jordan.other@example.com" }]
-                        }]
-                    })
-                    .to_string()
+                    panic!("unexpected People API request: {first_line}");
                 };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1939,8 +2038,7 @@ mod tests {
                 state.db.clone(),
             )),
         ));
-        let full_scope =
-            format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}");
+        let full_scope = format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}");
         seed_gmail_account_with_scope(
             &state,
             "acc-builtin",
@@ -1994,8 +2092,7 @@ mod tests {
         assert!(entry.enabled);
         assert!(entry.authorized);
         assert!(entry.saved_contacts_granted);
-        assert!(entry.other_contacts_granted);
-        assert_eq!(entry.synced_count, 2);
+        assert_eq!(entry.synced_count, 1);
         assert_eq!(entry.last_error, None);
         assert!(
             !sink.contact_updates.lock().unwrap().is_empty(),
@@ -2049,7 +2146,7 @@ mod tests {
             .find(|a| a.account_id == "acc-builtin")
             .unwrap();
         assert!(on_again.enabled);
-        assert_eq!(on_again.synced_count, 2);
+        assert_eq!(on_again.synced_count, 1);
 
         stop.store(true, Ordering::SeqCst);
         let _ = mock_server.join();
@@ -2096,7 +2193,6 @@ mod tests {
         assert!(!none_status.authorized);
         assert!(!none_status.enabled);
         assert!(!none_status.saved_contacts_granted);
-        assert!(!none_status.other_contacts_granted);
 
         // Toggle ON when Not granted must NOT start an import or open browser (AC 3).
         let toggle_err = set_google_people_contacts_enabled_with_deps(
@@ -2112,7 +2208,7 @@ mod tests {
         .unwrap_err();
         assert!(toggle_err.contains("Grant access"), "{toggle_err}");
 
-        // 2. Partial scope: saved contacts granted, Other contacts missing.
+        // 2. Saved contacts granted (contacts.readonly).
         seed_gmail_account_with_scope(
             &state,
             "acc-partial",
@@ -2132,7 +2228,6 @@ mod tests {
         assert!(partial.authorized);
         assert!(partial.enabled);
         assert!(partial.saved_contacts_granted);
-        assert!(!partial.other_contacts_granted);
 
         // 3. Legacy token with missing/empty scope -> treated as NOT granted (AC 13).
         seed_gmail_account_with_scope(
@@ -2158,7 +2253,6 @@ mod tests {
                 .unwrap();
             assert!(!item.authorized, "{id} should be Not granted");
             assert!(!item.saved_contacts_granted);
-            assert!(!item.other_contacts_granted);
         }
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -2175,8 +2269,7 @@ mod tests {
             vec![],
         );
 
-        let full_scope =
-            format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}");
+        let full_scope = format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}");
         seed_gmail_account_with_scope(
             &state,
             "acc-disabled",
@@ -2354,9 +2447,7 @@ mod tests {
                     state.db.clone(),
                 )),
             ));
-            let full_scope = format!(
-                "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}"
-            );
+            let full_scope = format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}");
             seed_gmail_account_with_scope(
                 &state,
                 "acc-err",
@@ -2454,7 +2545,7 @@ mod tests {
                         "refresh_token": "wrong-account-refresh",
                         "expires_in": 3600,
                         "token_type": "Bearer",
-                        "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                        "scope": GOOGLE_PEOPLE_CONTACTS_SCOPE
                     })
                     .to_string()
                 } else if first_line.contains("/gmail/v1/users/me/profile") {
@@ -2582,7 +2673,7 @@ mod tests {
                     })
                     .to_string()
                 } else {
-                    serde_json::json!({ "otherContacts": [] }).to_string()
+                    panic!("unexpected People API request: {first_line}");
                 };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -2633,9 +2724,7 @@ mod tests {
                 access_token: "byo-people-access".to_string(),
                 refresh_token: Some("byo-people-refresh".to_string()),
                 token_type: "Bearer".to_string(),
-                scope: Some(format!(
-                    "{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}"
-                )),
+                scope: Some(GOOGLE_PEOPLE_CONTACTS_SCOPE.to_string()),
                 expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
                 client_kind: LegacyOAuthClientKind::Hearth,
             },
@@ -2757,7 +2846,7 @@ mod tests {
                         "access_token": "synthetic-no-refresh-access",
                         "expires_in": 3600,
                         "token_type": "Bearer",
-                        "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                        "scope": GOOGLE_PEOPLE_CONTACTS_SCOPE
                     })
                     .to_string()
                 } else if first_line.contains("/v1/people/me/connections") {
@@ -2768,8 +2857,6 @@ mod tests {
                         }]
                     })
                     .to_string()
-                } else if first_line.contains("/v1/otherContacts") {
-                    serde_json::json!({ "otherContacts": [] }).to_string()
                 } else {
                     serde_json::json!({
                         "emailAddresses": [{ "value": "refresh.case@example.com" }]
@@ -2879,7 +2966,6 @@ mod tests {
         assert!(ok_item.enabled);
         assert!(ok_item.authorized);
         assert!(ok_item.saved_contacts_granted);
-        assert!(ok_item.other_contacts_granted);
         assert_eq!(ok_item.last_error, None);
         assert_eq!(ok_item.synced_count, 1);
         let stored_people =
@@ -3021,6 +3107,215 @@ mod tests {
         assert!(!gmail.eligible, "legacy BYO account must not be eligible");
         assert!(!gmail.authorized);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn legacy_other_contacts_migration_cleans_stale_entries_while_preserving_saved_and_mail_contacts(
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let saw_other_contacts = Arc::new(AtomicBool::new(false));
+        let saw_other_clone = Arc::clone(&saw_other_contacts);
+        listener.set_nonblocking(true).unwrap();
+
+        let mock_server = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.contains("/v1/otherContacts") {
+                    saw_other_clone.store(true, Ordering::SeqCst);
+                }
+                let body = serde_json::json!({
+                    "connections": [{
+                        "names": [{ "displayName": "Saved Friend" }],
+                        "emailAddresses": [{ "value": "saved.friend@example.com" }]
+                    }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-other-contacts-mig-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        let base = format!("http://{addr}");
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: base.clone(),
+                people_api_base_url: base.clone(),
+                oauth_token_url: format!("{base}/token"),
+                hearth_oauth_client: Some(GmailOAuthClient {
+                    client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
+                        .to_string(),
+                    client_secret: Some("synthetic-hearth-secret".to_string()),
+                }),
+                ..GmailConfig::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+
+        // Account A: legacy broad token with both contacts.readonly + legacy contacts.other.readonly
+        let legacy_broad = format!(
+            "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} https://www.googleapis.com/auth/contacts.other.readonly"
+        );
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-broad",
+            "broad@example.com",
+            LegacyOAuthClientKind::Hearth,
+            Some(&legacy_broad),
+        );
+        // Account B: legacy token with ONLY gmail.modify + contacts.other.readonly (no saved contacts)
+        let legacy_other_only =
+            format!("{GMAIL_MODIFY_SCOPE} https://www.googleapis.com/auth/contacts.other.readonly");
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-other-only",
+            "otheronly@example.com",
+            LegacyOAuthClientKind::Hearth,
+            Some(&legacy_other_only),
+        );
+
+        let now_ts = Utc::now().timestamp();
+        // Seed both saved and legacy Other Contacts under source = 'people' for Account A & B
+        state
+            .db
+            .replace_optional_contacts(
+                ContactSource::People,
+                &["acc-broad".to_string()],
+                &[
+                    OptionalContactCard {
+                        display_name: Some("Saved Friend".to_string()),
+                        emails: vec!["saved.friend@example.com".to_string()],
+                    },
+                    OptionalContactCard {
+                        display_name: Some("Stale Other".to_string()),
+                        emails: vec!["stale.other@example.com".to_string()],
+                    },
+                ],
+                now_ts,
+            )
+            .unwrap();
+        state
+            .db
+            .replace_optional_contacts(
+                ContactSource::People,
+                &["acc-other-only".to_string()],
+                &[OptionalContactCard {
+                    display_name: Some("Other Only Legacy".to_string()),
+                    emails: vec!["other.legacy@example.com".to_string()],
+                }],
+                now_ts,
+            )
+            .unwrap();
+        // Also seed a macOS Contact to verify migration never deletes non-People contacts.
+        state
+            .db
+            .replace_optional_contacts(
+                ContactSource::Contacts,
+                &["acc-broad".to_string(), "acc-other-only".to_string()],
+                &[OptionalContactCard {
+                    display_name: Some("Local Mac Friend".to_string()),
+                    emails: vec!["mac.friend@example.com".to_string()],
+                }],
+                now_ts,
+            )
+            .unwrap();
+
+        let mut meta = BTreeMap::new();
+        meta.insert(
+            "acc-broad".to_string(),
+            GooglePeopleAccountMeta {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        meta.insert(
+            "acc-other-only".to_string(),
+            GooglePeopleAccountMeta {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        save_google_people_meta(&state.db, &meta).unwrap();
+
+        migrate_legacy_google_other_contacts_cache(&state, None).await;
+
+        assert!(
+            !saw_other_contacts.load(Ordering::SeqCst),
+            "migration must never request /v1/otherContacts"
+        );
+        // Neither account is disconnected or revoked.
+        assert!(state.db.get_account("acc-broad").unwrap().is_some());
+        assert!(state.db.get_account("acc-other-only").unwrap().is_some());
+        // Account A retains saved Google Contact and drops stale Other Contact.
+        assert_eq!(
+            state
+                .db
+                .count_optional_source_contacts(ContactSource::People, Some("acc-broad"))
+                .unwrap(),
+            1
+        );
+        let broad_saved = state
+            .db
+            .search_contacts(&ContactSearchRequest {
+                query: "saved.friend".to_string(),
+                from_account_id: "acc-broad".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(broad_saved.len(), 1);
+        let broad_stale = state
+            .db
+            .search_contacts(&ContactSearchRequest {
+                query: "stale.other".to_string(),
+                from_account_id: "acc-broad".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(broad_stale.is_empty());
+
+        // Account B (no contacts.readonly) purged legacy People entries & disabled Google People.
+        assert_eq!(
+            state
+                .db
+                .count_optional_source_contacts(ContactSource::People, Some("acc-other-only"))
+                .unwrap(),
+            0
+        );
+        // macOS Contacts preserved untouched!
+        assert_eq!(
+            state
+                .db
+                .count_optional_source_contacts(ContactSource::Contacts, None)
+                .unwrap(),
+            1
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = mock_server.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

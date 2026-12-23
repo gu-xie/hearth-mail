@@ -1950,4 +1950,127 @@ describe("CalendarWorkspace UI", () => {
     );
     expect(api.createEvent).toHaveBeenCalledTimes(1);
   });
+
+  it("lets users choose a writable shared destination calendar before saving and blocks edits on read-only calendars", async () => {
+    const primaryCal: Calendar = {
+      ...SAMPLE_CALENDARS[0],
+      id: "cal-owner-primary",
+      provider: "google",
+      provider_calendar_id: "alex@example.com",
+      name: "Alex Primary",
+      is_primary: true,
+      is_visible: true,
+      is_read_only: false,
+      is_local_only: false,
+    };
+    const sharedWritableCal: Calendar = {
+      ...SAMPLE_CALENDARS[1],
+      id: "cal-shared-writer",
+      provider: "google",
+      provider_calendar_id: "team-shared@group.calendar.google.com",
+      name: "Team Shared",
+      is_primary: false,
+      is_visible: true,
+      is_read_only: false,
+      is_local_only: false,
+    };
+    const readOnlyCal: Calendar = {
+      ...SAMPLE_CALENDARS[1],
+      id: "cal-holidays-ro",
+      provider: "google",
+      provider_calendar_id: "holidays@group.calendar.google.com",
+      name: "Holidays",
+      is_primary: false,
+      is_visible: true,
+      is_read_only: true,
+      is_local_only: false,
+    };
+    const nowDay = new Date();
+    const roStart = new Date(nowDay.getFullYear(), nowDay.getMonth(), nowDay.getDate(), 11, 0, 0);
+    const roEnd = new Date(nowDay.getFullYear(), nowDay.getMonth(), nowDay.getDate(), 12, 0, 0);
+    const readOnlyEvent: CalendarEvent = {
+      ...SAMPLE_EVENTS[0],
+      id: "evt-ro-1",
+      calendar_id: readOnlyCal.id,
+      title: "Public Holiday",
+      start_at: roStart.toISOString(),
+      end_at: roEnd.toISOString(),
+    };
+
+    const api: CalendarWorkspaceApi = {
+      ...createStubApi(),
+      createEvent: vi.fn(async (req) => ({
+        ...SAMPLE_EVENTS[0],
+        id: "evt-shared-created",
+        calendar_id: req.calendar_id,
+        title: req.title,
+        start_at: req.start_at,
+        end_at: req.end_at,
+      })),
+    };
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <CalendarWorkspace
+          calendars={[primaryCal, sharedWritableCal, readOnlyCal]}
+          events={[readOnlyEvent]}
+          theme="dark"
+          api={api}
+          onSwitchToMail={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onToggleTheme={vi.fn()}
+          showWindowControls={false}
+        />,
+      );
+    });
+
+    // 1. Slot click draft inspector offers destination selector with writable owned + shared calendars (excludes read-only)
+    const firstSlot = container!.querySelector(".cal-hour-slot") as HTMLElement;
+    await act(async () => {
+      firstSlot.click();
+    });
+    const destSelect = container!.querySelector<HTMLSelectElement>(
+      '[data-testid="cal-draft-calendar-select"]',
+    )!;
+    expect(destSelect).not.toBeNull();
+    const optionValues = [...destSelect.options].map((o) => o.value);
+    expect(optionValues).toEqual(["cal-owner-primary", "cal-shared-writer"]);
+    expect(optionValues).not.toContain("cal-holidays-ro");
+    expect(destSelect.value).toBe("cal-owner-primary");
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+      setter.call(destSelect, "cal-shared-writer");
+      destSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const saveBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="cal-draft-save-btn"]',
+    )!;
+    await act(async () => {
+      saveBtn.click();
+    });
+    expect(api.createEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ calendar_id: "cal-shared-writer" }),
+    );
+
+    // 2. Selecting a read-only calendar event disables title/location/description editing and hides delete/shift controls
+    const roEl = container!.querySelector<HTMLElement>('[data-testid="cal-event-evt-ro-1"]')!;
+    await act(async () => {
+      roEl.click();
+    });
+    const titleInput = container!.querySelector<HTMLInputElement>('input[aria-label="Event title"]')!;
+    const locInput = container!.querySelector<HTMLInputElement>(
+      '[data-testid="cal-event-location-input"]',
+    )!;
+    expect(titleInput.disabled).toBe(true);
+    expect(locInput.disabled).toBe(true);
+    expect(container!.querySelector('button[aria-label="Delete event"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="cal-inspector"]')?.textContent).toContain(
+      "Read-only",
+    );
+    expect(api.deleteEvent).not.toHaveBeenCalled();
+  });
 });

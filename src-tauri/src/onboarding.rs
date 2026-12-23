@@ -256,8 +256,7 @@ fn is_usable_contacts_token(tokens: &OAuthTokens) -> bool {
 }
 
 fn scopes_cover(new_scopes: GooglePeopleScopeStatus, old_scopes: GooglePeopleScopeStatus) -> bool {
-    (!old_scopes.saved_contacts || new_scopes.saved_contacts)
-        && (!old_scopes.other_contacts || new_scopes.other_contacts)
+    !old_scopes.saved_contacts || new_scopes.saved_contacts
 }
 
 /// Preserves valid *official* Google contacts authorization across a same-address Gmail reconnect
@@ -1125,11 +1124,7 @@ mod tests {
             access_token: "synthetic-people-access".to_string(),
             refresh_token: Some("synthetic-people-refresh".to_string()),
             token_type: "Bearer".to_string(),
-            scope: Some(format!(
-                "{} {}",
-                hearth_mail_gmail::GOOGLE_PEOPLE_CONTACTS_SCOPE,
-                hearth_mail_gmail::GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE
-            )),
+            scope: Some(hearth_mail_gmail::GOOGLE_PEOPLE_CONTACTS_SCOPE.to_string()),
             expires_at: Some(Utc::now() + chrono::Duration::minutes(30)),
             client_kind: LegacyOAuthClientKind::Hearth,
         };
@@ -1167,7 +1162,7 @@ mod tests {
         // 1. Initial sign-in grants contacts on main token; reconnect lacks contacts -> preserved.
         let base_full = spawn_scoped_google_mock(
             "preserve.main@example.com",
-            "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts.other.readonly",
+            "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/contacts.readonly",
             2,
         );
         let db = Database::open_in_memory().unwrap();

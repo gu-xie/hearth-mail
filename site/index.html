@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hearth Mail — Inbox zero at keyboard speed</title>
-  <meta name="description" content="Inbox zero at keyboard speed. Hearth Mail is a free, open-source, keyboard-first mail client for Mac and Windows. AI sorts and drafts on a model you run, every outbound request is logged, and Hearth runs no mail servers.">
+  <meta name="description" content="Inbox zero at keyboard speed. Hearth Mail is a free, open-source, local-first mail and calendar client for Mac and Windows with encrypted local storage, optional local or cloud AI, and a live outbound network log.">
   <meta name="color-scheme" content="dark light">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
   <link rel="apple-touch-icon" href="/assets/hearth-icon.png">
@@ -79,7 +79,7 @@
       <div class="container">
         <a class="eyebrow" href="https://github.com/gu-xie/hearth-mail">Free &amp; open source ↗</a>
         <h1 id="hero-title">Your inbox, <em>in motion.</em></h1>
-        <p class="hero-lead">Mail and calendar for Mac and Windows. Sort your inbox and draft replies with AI that runs on your computer. Hearth never sees your mail.</p>
+        <p class="hero-lead">Local-first mail and calendar for Mac and Windows. Encrypted storage on your device, optional local or cloud AI you control, and no Hearth mail servers.</p>
         <div class="cta-row">
           <a class="button button-primary button-lg" href="/download.html">Download Hearth Mail ↓</a>
           <a class="button button-lg" href="#keyboard">Try Archive</a>
@@ -149,9 +149,9 @@
     <section class="section section-tight" id="features" aria-labelledby="features-title">
       <div class="container">
         <div class="section-head center">
-          <p class="section-kicker">Local AI</p>
-          <h2 class="section-heading" id="features-title">Triage that runs on your hardware.</h2>
-          <p class="section-sub">New mail arrives already sorted, long threads summarize on demand, and drafts wait for your review.</p>
+          <p class="section-kicker">Optional AI</p>
+          <h2 class="section-heading" id="features-title">AI you turn on, where you want it.</h2>
+          <p class="section-sub">AI sorting and drafting are off by default. Enable a local model on your hardware, a LAN server, or an optional cloud provider with your own API key.</p>
         </div>
 
         <div class="bento">
@@ -319,7 +319,7 @@
           </article>
           <article class="card">
             <h3>Recipient suggestions</h3>
-            <p>Autocomplete from your synced mail and, optionally, your Google contacts.</p>
+            <p>Autocomplete from your local synced mail index and, optionally, your saved Google Contacts.</p>
           </article>
           <article class="card">
             <h3>Default mail app</h3>
@@ -341,25 +341,25 @@
       <div class="container">
         <div class="section-head">
           <p class="section-kicker">Privacy model</p>
-          <h2 class="section-heading" id="privacy-title">Hearth runs no mail servers.</h2>
-          <p class="section-sub">Mail, contacts, and calendars sync straight between your computer and your providers.</p>
+          <h2 class="section-heading" id="privacy-title">Local-first architecture, clear boundaries.</h2>
+          <p class="section-sub">Mail, saved contacts, and calendars sync directly between your computer and your providers. AI is off by default and only sends content to destinations you explicitly configure.</p>
         </div>
 
         <div class="dest-grid">
           <article class="card dest-card">
             <span class="pill pill-green"><span class="dot"></span>Stays on this Mac / PC</span>
-            <h3>A model on your computer</h3>
-            <p>The default. AI runs locally and never sends mail text off your computer.</p>
+            <h3>Off by default, or local on your device</h3>
+            <p>Fresh installs start with AI off. Point Hearth at Ollama, LM Studio, llama.cpp, or vLLM on your computer to keep AI processing local.</p>
           </article>
           <article class="card dest-card">
             <span class="pill pill-blue"><span class="dot"></span>Stays on your network</span>
             <h3>A machine on your LAN</h3>
-            <p>A server you run on your own network.</p>
+            <p>Connect an AI server you run on your own local network.</p>
           </article>
           <article class="card dest-card">
             <span class="pill pill-amber"><span class="dot"></span>Sends email text</span>
-            <h3>Cloud AI, only if you opt in</h3>
-            <p>Only with your own key, and only if you choose it.</p>
+            <h3>Optional third-party cloud AI</h3>
+            <p>Off by default. Only enabled if you explicitly choose a cloud provider and supply your own API key, in which case relevant content is sent directly to that provider.</p>
           </article>
         </div>
 
@@ -423,7 +423,7 @@
         <ol class="step-rail">
           <li class="card"><span class="step-num">01</span><h3>Download for Mac or Windows</h3><p>Get the latest release from GitHub.</p></li>
           <li class="card"><span class="step-num">02</span><h3>Install it</h3><p>On Mac, drag Hearth Mail to Applications. On Windows, run the installer. Both are signed.</p></li>
-          <li class="card"><span class="step-num">03</span><h3>Connect your mail</h3><p>Use Sign in with Google for Gmail, with optional Contacts and Calendar in one step (no Google Cloud project required), or connect via IMAP with an app password.</p></li>
+          <li class="card"><span class="step-num">03</span><h3>Connect your mail</h3><p>Use Sign in with Google for Gmail, with optional saved Contacts and Calendar in one step (no Google Cloud project required), or connect via IMAP with an app password.</p></li>
         </ol>
       </div>
     </section>
@@ -444,15 +444,15 @@
           </details>
           <details>
             <summary>What AI do I need?</summary>
-            <p>None. You can turn AI off, or point Hearth at a model on your computer or your network.</p>
+            <p>None. Both AI sorting and AI drafting are off by default. You can keep AI off, connect a model on your computer or local network, or explicitly opt into a cloud AI provider with your own API key.</p>
           </details>
           <details>
             <summary>Does Hearth see my mail?</summary>
-            <p>No. Hearth runs no servers that receive your mail. See the <a href="/privacy.html">Privacy Policy</a> for details.</p>
+            <p>No. Hearth runs no backend servers that receive, proxy, or store your mail, and does not sell your Google user data. Your account data syncs directly with your mail/calendar providers and is stored locally on your device; if you enable an optional cloud AI provider, relevant content is sent directly from your device to that provider. See the <a href="/privacy.html">Privacy Policy</a> for details.</p>
           </details>
           <details>
             <summary>How do I connect my email account?</summary>
-            <p>For Gmail, use Sign in with Google (no Google Cloud project required) or an app password. For iCloud, Fastmail, Yahoo and other IMAP providers, pick your provider and paste an app password. Google Contacts and Google Calendar are optional and included in the same one-step sign-in.</p>
+            <p>For Gmail, use Sign in with Google (no Google Cloud project required) or an app password. For iCloud, Fastmail, Yahoo and other IMAP providers, pick your provider and paste an app password. Saved Google Contacts and Google Calendar are optional and can be enabled or declined independently.</p>
           </details>
           <details>
             <summary>Which computers does it run on?</summary>
@@ -486,13 +486,16 @@
       <div class="container">
         <div class="card gmail-disclosure-card">
           <p>
-            <strong>Works with Gmail.</strong> Sign in with Google to read, organize and send Gmail
-            directly from Hearth Mail on your Mac or Windows PC&mdash;no Google Cloud project
-            required. Hearth Mail asks Google for Gmail access (read, organize, manage drafts and
-            send) and, optionally, read-only access to your contacts for recipient autocomplete and
-            Google Calendar access for two-way sync. You can uncheck optional permissions on
-            Google's consent screen. Your mail, contacts and calendars are stored encrypted on your device; Hearth runs no servers. Hearth Mail's use
-            of information received from Google APIs adheres to the
+            <strong>Works with Gmail.</strong> Sign in with Google to read, organize, compose, and
+            send Gmail directly from Hearth Mail on your Mac or Windows PC&mdash;no Google Cloud
+            project required. Hearth Mail requests Gmail access and lets you optionally allow saved
+            Google Contacts (for recipient autocomplete) and Google Calendar (to display your
+            calendars and create, update, or delete events). You can decline optional permissions on
+            Google's consent screen and still use Gmail. Your account data is stored locally on your
+            device. AI features are optional and off by default; if you enable a cloud AI provider,
+            relevant content may be sent to that provider to perform the features you enable. Hearth
+            Mail does not sell your Google user data. Hearth Mail's use and transfer of information
+            received from Google APIs adheres to the
             <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
             including the Limited Use requirements. Read the <a href="/privacy.html">Privacy Policy</a>.
           </p>

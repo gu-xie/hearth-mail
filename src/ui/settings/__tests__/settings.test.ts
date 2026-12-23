@@ -441,9 +441,11 @@ describe("Appearance theme & backward-compatible config.layout.palette", () => {
     expect(validateAppConfig(sanitizedOmitted)).toEqual([]);
   });
 
-  it("defaults classifier to local with no cloud fallback and auto_draft_on_reply to false while preserving existing saved settings", () => {
-    expect(DEFAULT_APP_CONFIG.classifier.active).toBe("local");
+  it("defaults classifier and drafting to off with no cloud fallback and auto_draft_on_reply to false while preserving existing saved settings", () => {
+    expect(DEFAULT_APP_CONFIG.classifier.active).toBe("off");
     expect(DEFAULT_APP_CONFIG.classifier.fallback).toEqual([]);
+    expect(DEFAULT_APP_CONFIG.drafting.active).toBe("off");
+    expect(DEFAULT_APP_CONFIG.drafting.fallback).toEqual([]);
     expect(DEFAULT_APP_CONFIG.drafting.auto_draft_on_reply).toBe(false);
     expect(DEFAULT_APP_CONFIG.privacy.load_remote_images_by_default).toBe(true);
 

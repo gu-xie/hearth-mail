@@ -32,7 +32,7 @@
     <div class="container-prose">
       <div class="prose-header">
         <h1>Privacy Policy</h1>
-        <p class="prose-meta">Effective date: December 17, 2026 &middot; Applies to Hearth Mail (macOS and Windows) and hearthmail.app</p>
+        <p class="prose-meta">Effective date: December 22, 2026 &middot; Applies to Hearth Mail (macOS and Windows) and hearthmail.app</p>
       </div>
 
       <p>
@@ -41,7 +41,8 @@
         or IMAP/SMTP and CalDAV servers you configure—so you can read, organize, search, and send
         locally. <strong>Hearth operates no backend servers that receive, proxy, store, or process
         your data, and hosts no AI service.</strong> We do not collect telemetry, run analytics,
-        show ads, or sell or rent user data.
+        show ads, or sell or rent user data. Optional third-party cloud AI features are disabled by
+        default and transmit data only if you explicitly enable them and supply your own API key.
       </p>
 
       <div class="callout callout-limited-use" id="google-limited-use">
@@ -73,55 +74,63 @@
         place directly on Google's consent screen.
       </p>
       <p>
-        When you sign in with Google, Hearth Mail requests the following five Google API scopes in a
-        single authorization flow (one required for Gmail, two optional for Google Contacts, and two
-        optional for Google Calendar):
+        When you sign in with Google, Hearth Mail requests the following four Google API data access
+        scopes in a single authorization flow (one required for Gmail, one optional for saved Google
+        Contacts, and two optional for Google Calendar):
       </p>
       <ul>
         <li>
           <code>https://www.googleapis.com/auth/gmail.modify</code> <strong>(required)</strong>:
-          Synchronizes and displays your messages and attachments, organizes conversations, manages
-          drafts, and sends messages you explicitly send or schedule. Hearth Mail does not
-          permanently delete received or sent Gmail messages; discarding a synchronized draft
-          deletes that draft from Gmail.
+          Hearth Mail reads and displays Gmail messages and attachments and enables users to
+          compose, send (including scheduled sends), organize, archive, label, mark messages as read
+          or unread, manage drafts, move messages to Trash, and restore them. These operations
+          require modification of existing Gmail messages. Read-only and send-only permissions are
+          insufficient for mailbox management. Hearth Mail does not permanently delete received or
+          sent Gmail messages; discarding a synchronized draft deletes that draft from Gmail.
         </li>
         <li>
           <code>https://www.googleapis.com/auth/contacts.readonly</code> <strong>(optional)</strong>:
-          Reads names and email addresses from your saved Google Contacts for compose autocomplete,
-          and may read your own account email addresses when reconnecting permissions to verify the
-          selected account. Hearth Mail never creates, modifies, or deletes your Google contacts.
-        </li>
-        <li>
-          <code>https://www.googleapis.com/auth/contacts.other.readonly</code> <strong>(optional)</strong>:
-          Reads names and email addresses from your previously contacted recipients ("Other
-          contacts") for compose autocomplete. Disabling Google Contacts removes imported contact
-          records from the local database.
+          Hearth Mail reads saved Google Contacts (names and email addresses only) to provide
+          recipient autocomplete while composing email, and may read your own account email
+          addresses when reconnecting permissions to verify the selected account. Hearth Mail does
+          not require permission to create, edit, or delete Google Contacts.
         </li>
         <li>
           <code>https://www.googleapis.com/auth/calendar.calendarlist.readonly</code> <strong>(optional)</strong>:
-          Discovers your subscribed calendars, names, colors, and access roles.
+          Hearth Mail reads the list of calendars available to the connected Google account (names,
+          colors, and access roles) so users can discover and select which calendars to display and
+          synchronize.
         </li>
         <li>
           <code>https://www.googleapis.com/auth/calendar.events</code> <strong>(optional)</strong>:
-          Synchronizes, creates, edits, responds to, and deletes events on calendars you own or have
-          permission to edit. Edits are sent with <code>sendUpdates=none</code> so Hearth Mail never
-          emails attendees automatically, and Private Event Notes are never uploaded.
+          Hearth Mail reads, creates, updates, responds to, and deletes calendar events on calendars
+          the user has permission to edit, including shared calendars owned by other users where
+          supported. Edits are sent with <code>sendUpdates=none</code> so Hearth Mail never emails
+          attendees automatically, and Private Event Notes are never uploaded.
         </li>
       </ul>
       <p>
-        You may uncheck any optional Google Contacts or Google Calendar permissions on Google's
-        consent screen and still use Gmail. If you decline Google Calendar during sign-in or turn it
-        off later, you can enable it anytime in <strong>Settings &rarr; Calendar</strong>.
+        You may decline optional Google Contacts or Google Calendar permissions on Google's consent
+        screen and still use Gmail. Local recipient autocomplete from your synchronized mail works
+        without Google Contacts permission, and Contacts and Calendar can be enabled or disabled
+        independently anytime in <strong>Settings &rarr; Accounts &amp; Connections</strong>.
       </p>
 
       <h2 id="how-used">2. How Hearth Mail uses your data</h2>
-      <p>Hearth Mail uses the data it accesses solely to provide email, contacts, and calendar features on your computer:</p>
+      <p>
+        Hearth Mail uses the data it accesses solely to provide email, contacts, and calendar
+        features on your device. Data flows fall into four distinct categories: (1)&nbsp;local
+        application processing on your device, (2)&nbsp;direct communication with Google APIs for
+        connected Google accounts, (3)&nbsp;optional user-enabled third-party AI processing
+        (disabled by default), and (4)&nbsp;other user-configured or verified external services
+        (Section&nbsp;6).
+      </p>
       <ul>
-        <li><strong>Mail &amp; search:</strong> Displaying threads, messages, labels, and attachments, and maintaining a local full-text search index for fast offline search.</li>
+        <li><strong>Mail &amp; search (local processing + Google APIs):</strong> Displaying threads, messages, labels, and attachments, and maintaining a local full-text search index and local mail-derived recipient index for fast offline search and autocomplete.</li>
         <li><strong>Categories &amp; triage:</strong> Reading Gmail's category labels (Primary, Social, Promotions, Updates, and Forums) to display split-inbox tabs, without writing category changes back to Gmail, and syncing actions you take (archive, trash, spam, star, read/unread) back to your provider.</li>
         <li><strong>Sending &amp; drafts:</strong> Delivering messages you explicitly send or schedule (Send Later). After a one-time disclosure, Gmail drafts (including attachments and inline images up to 25&nbsp;MiB total / 50 items) sync with Gmail Drafts by default; you can turn this off per account in <strong>Settings &rarr; Accounts &amp; Connections</strong>. Scheduled messages, pending AI replies, and IMAP drafts remain local.</li>
-        <li><strong>Optional contacts &amp; calendar:</strong> Suggesting recipients when Google Contacts is enabled, and displaying and syncing calendars and events when Google Calendar or CalDAV is connected.</li>
-        <li><strong>Optional AI features:</strong> Sorting Updates threads into sub-labels, detecting threads that need a reply, and—when you invoke them—assisting with thread summaries or review-only reply drafts using the AI configuration you control (see Section&nbsp;4).</li>
+        <li><strong>Optional saved contacts &amp; calendar:</strong> Suggesting recipients from saved Google Contacts when enabled (with zero per-keystroke Google API calls), and displaying and syncing calendars and events—including writable shared calendars—when Google Calendar or CalDAV is connected.</li>
+        <li><strong>Optional AI features (off by default):</strong> Sorting Updates threads into sub-labels, detecting threads that need a reply, running opt-in semantic search reranking, and—when you invoke them—assisting with thread summaries, review-only reply drafts, or calendar event descriptions using the AI provider you explicitly enable (see Section&nbsp;4).</li>
       </ul>
       <p>
         Hearth Mail does not use Google user data for advertising, marketing, profiling, or data
@@ -186,15 +195,19 @@
 
       <h2 id="ai-providers">4. AI features and providers</h2>
       <p>
-        <strong>Local by default:</strong> Hearth Mail's AI Sorter (inbox classifier) runs locally
-        on your computer or on a server on your own local network (LAN) by default, and can be
-        turned off for zero AI requests. AI Drafting is <strong>Off</strong> by default.
+        <strong>Off by default on fresh installs:</strong> Both AI Sorter (inbox classification) and
+        AI Drafting default to <strong>Off</strong> on fresh installations. Connecting a Google
+        account does not enable any AI provider or transmit Google user data to an AI service.
+        Existing users' deliberately saved AI preferences are preserved across updates.
       </p>
       <p>
-        <strong>Optional cloud AI:</strong> Cloud AI runs only if you explicitly select a third-party
-        provider, acknowledge a one-time opt-in disclosure explaining what is sent, and supply your
-        own API key (saved in your OS credential store). Requests go directly from your computer to
-        that provider under its own terms and privacy policy.
+        <strong>Local, LAN, or optional cloud AI:</strong> You may optionally enable a local model
+        server on your device, a server on your own local network (LAN), or a third-party cloud AI
+        provider. Cloud AI runs only if you explicitly select a third-party provider, acknowledge a
+        pre-activation disclosure explaining what is sent, and supply your own API key (saved in
+        your OS credential store). Requests go directly from your computer to that provider under
+        its own terms and privacy policy. Local or LAN profiles never automatically fall back to a
+        cloud provider without your explicit authorization.
       </p>
 
       <div class="table-wrap">
@@ -203,19 +216,19 @@
             <tr>
               <th scope="col">Destination</th>
               <th scope="col">Hosts</th>
-              <th scope="col">When mail text is sent</th>
+              <th scope="col">When content is sent</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>Off</strong></td>
+              <td><strong>Off</strong> (default on fresh installs)</td>
               <td>None (rules-only)</td>
               <td>Never.</td>
             </tr>
             <tr>
               <td><strong>Local AI server</strong> (e.g. Ollama, LM Studio, llama.cpp, vLLM)</td>
               <td>Loopback (<code>127.0.0.1</code>, <code>::1</code>, <code>localhost</code>)</td>
-              <td>Default Sorter option, or when enabled for drafting/summaries. Stays on your device.</td>
+              <td>Only when you enable a local profile for sorting, drafting, or summaries. Stays on your device.</td>
             </tr>
             <tr>
               <td><strong>Your LAN AI server</strong></td>
@@ -228,9 +241,9 @@
               <td>Only after explicit opt-in with your own API key.</td>
             </tr>
             <tr>
-              <td><strong>Custom cloud OpenAI-compatible API</strong> (optional)</td>
-              <td>External host you configure (e.g. <code>api.openai.com</code>)</td>
-              <td>Only after explicit opt-in with your own endpoint URL and API key.</td>
+              <td><strong>Optional cloud AI providers</strong> (OpenAI, Gemini, Anthropic, or custom OpenAI-compatible API)</td>
+              <td>External host you configure (e.g. <code>api.openai.com</code>, <code>generativelanguage.googleapis.com</code>, <code>api.anthropic.com</code>)</td>
+              <td>Only after explicit opt-in with your own API key.</td>
             </tr>
           </tbody>
         </table>
@@ -239,19 +252,29 @@
       <h3>What is sent when an AI feature runs</h3>
       <ul>
         <li>
-          <strong>AI Sorter:</strong> Sends the message subject plus up to 1,200 characters of
-          plain-text body (HTML tags stripped) alongside active category names and descriptions.
-          Attachments, full headers, and OAuth tokens are never sent. Connection health checks send
-          only a synthetic sample message.
+          <strong>AI Sorter (off by default):</strong> When enabled, sends the message subject plus
+          up to 1,200 characters of plain-text body (HTML tags stripped), sender domain, and bulk
+          flag alongside active category names and descriptions. Email attachments, full headers,
+          and OAuth tokens are never sent. Connection health checks send only a synthetic sample
+          message.
         </li>
         <li>
-          <strong>AI Drafting, rewrites &amp; summaries (off by default):</strong> Sent only when
-          you trigger a feature (e.g. compose assist, selection rewrites, or thread summary). Sends
+          <strong>Opt-in AI Search reranking (off by default):</strong> Runs only when you
+          explicitly trigger AI Search with a compatible classifier enabled. Sends your search query
+          plus candidate thread subjects, sender display names/addresses, short snippets, and dates
+          from your local index.
+        </li>
+        <li>
+          <strong>AI Drafting, rewrites, summaries &amp; calendar description assist (off by default):</strong>
+          Sent only when you explicitly invoke a feature (such as compose assist, selection
+          rewrites, thread summary, or calendar event description suggest). Email features send
           relevant headers (<code>From</code>, <code>To</code>, <code>Cc</code>,
           <code>Subject</code>), up to 2,800 characters of thread context, your selected excerpt or
-          current draft, and any prompt you enter. Inline ghost-text suggestions (up to 1,000
-          characters of your current draft) are restricted to local/LAN endpoints and never run on
-          cloud providers. AI drafting is strictly review-only and cannot send email.
+          current draft, and any prompt you enter. Calendar description suggest sends only the
+          selected event's title, date/time, location, attendee names/emails, and your typed
+          description (never Private Event Notes). Inline ghost-text autocomplete is off by default
+          and restricted to local/LAN endpoints (never runs on cloud providers). AI drafting is
+          strictly review-only and cannot send email.
         </li>
       </ul>
 
@@ -276,14 +299,16 @@
 
       <h2 id="sharing">6. External connections and data sharing</h2>
       <p>
-        We do not sell, rent, trade, or share your personal data or Google user data with third
-        parties. The external services your computer may contact directly when using Hearth Mail are:
+        We do not sell, rent, or trade your personal data or Google user data. Hearth Mail transmits
+        data only to the services required to sync your connected accounts or to external services
+        you explicitly enable. The external services your computer may contact directly when using
+        Hearth Mail are:
       </p>
       <ul>
         <li>
-          <strong>Google LLC:</strong> <code>accounts.google.com</code>,
+          <strong>Google LLC (Google APIs):</strong> <code>accounts.google.com</code>,
           <code>oauth2.googleapis.com</code>, <code>gmail.googleapis.com</code>,
-          <code>people.googleapis.com</code> (when Google Contacts is enabled), and
+          <code>people.googleapis.com</code> (when saved Google Contacts is enabled), and
           <code>www.googleapis.com</code> (Google Calendar API v3, when Google Calendar is enabled).
         </li>
         <li>
@@ -295,8 +320,10 @@
           Nextcloud, or a custom HTTPS server, to sync calendars and events.
         </li>
         <li>
-          <strong>Optional third-party AI providers:</strong> Only if you explicitly opt in and
-          provide your own API key (Section&nbsp;4).
+          <strong>Optional third-party AI providers:</strong> Only if you explicitly enable a cloud
+          AI provider and supply your own API key (Section&nbsp;4). Relevant email or calendar text
+          is then sent directly from your device to that provider to perform the AI feature you
+          enabled.
         </li>
         <li>
           <strong>GitHub (signed updates &amp; release notes):</strong> Unless disabled in Settings

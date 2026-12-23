@@ -1152,9 +1152,6 @@ export function AccountsConnectionsSettings({
                     const peopleNotice = peopleNoticeByAccount[a.id] ?? null;
                     const peopleBusy = peopleBusyByAccount[a.id] ?? null;
                     const isCalListOpen = Boolean(expandedCalendarListIds[a.id]);
-                    const isPartialScope =
-                      Boolean(gpeople?.authorized) &&
-                      gpeople?.saved_contacts_granted !== gpeople?.other_contacts_granted;
                     const isContactsNotGranted = Boolean(gpeople?.eligible && !gpeople?.authorized);
 
                     return (
@@ -1391,25 +1388,20 @@ export function AccountsConnectionsSettings({
                                           ? "On"
                                           : "Off"}
                                   </span>
-                                  {gpeople.eligible && isPartialScope && (
-                                    <span className="hearth-badge badge-cloud">
-                                      Partial access
-                                    </span>
-                                  )}
                                 </div>
                                 <span className="hearth-account-service-desc">
                                   {!gpeople.eligible
                                     ? gpeople.ineligible_reason ||
                                       "Reconnect this Google account to manage Google contacts."
                                     : isContactsNotGranted
-                                      ? "Read-only contacts access has not been granted yet."
+                                      ? "Read-only saved contacts access has not been granted yet."
                                       : gpeople.enabled
                                         ? `${gpeople.synced_count.toLocaleString()} address${gpeople.synced_count === 1 ? "" : "es"} imported for local autocomplete.`
-                                        : "Off. Turning this on imports saved & other contacts locally."}
+                                        : "Off. Turning this on imports saved Google Contacts locally."}
                                 </span>
                               </div>
                               <div className="hearth-row-actions">
-                                {gpeople.eligible && (isContactsNotGranted || isPartialScope) && (
+                                {gpeople.eligible && isContactsNotGranted && (
                                   <button
                                     type="button"
                                     className="hearth-btn small"
