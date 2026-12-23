@@ -1749,10 +1749,10 @@ async fn fresh_default_and_keyless_cloud_configs_never_send_mail_to_cloud_hosts(
     seed_test_account_and_threads(&state);
     let sink = RecordingEventSink::default();
 
-    // 1. Fresh default config: classifier is local (never Jev Cloud), drafting is off,
+    // 1. Fresh default config: classifier is off (never Jev Cloud), drafting is off,
     //    and zero cloud network_log entries are ever written.
     let default_cfg = state.read_config().unwrap();
-    assert_eq!(default_cfg.classifier.active, "local");
+    assert_eq!(default_cfg.classifier.active, "off");
     assert!(
         !default_cfg.classifier.fallback.iter().any(|p| p == "jev"),
         "fresh default config must not fall back to cloud 'jev'"

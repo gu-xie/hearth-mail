@@ -63,15 +63,6 @@ struct PeopleConnectionsResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OtherContactsResponse {
-    #[serde(default)]
-    other_contacts: Vec<PeoplePerson>,
-    #[serde(default)]
-    next_page_token: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct PeoplePerson {
     #[serde(default)]
     names: Vec<PeopleName>,
@@ -103,7 +94,7 @@ struct PeopleFieldMetadata {
 }
 
 /// Extracts name-and-email-only [`OptionalContactCard`] entries from a list of Google People
-/// resources (`connections` or `otherContacts`).
+/// saved contact resources (`connections`).
 pub(crate) fn people_to_contact_cards(people: Vec<PeoplePerson>) -> Vec<OptionalContactCard> {
     let mut cards = Vec::new();
     for person in people {
@@ -154,7 +145,7 @@ pub(crate) fn people_to_contact_cards(people: Vec<PeoplePerson>) -> Vec<Optional
 
 fn people_scope_count(tokens: &OAuthTokens) -> u8 {
     let status = GooglePeopleScopeStatus::from_tokens(tokens);
-    u8::from(status.saved_contacts) + u8::from(status.other_contacts)
+    u8::from(status.saved_contacts)
 }
 
 /// Resolves which `SecretStore` key holds official Google People-authorized tokens for
@@ -507,10 +498,11 @@ async fn authed_people_get(
     Ok(resp)
 }
 
-/// Fetches saved contacts (`people.connections.list`) and/or other contacts (`otherContacts.list`)
-/// for an official Google OAuth account, returning names and emails only.
+/// Fetches saved contacts (`people.connections.list`) for an official Google OAuth account,
+/// returning names and emails only.
 ///
-/// Fetches only the list(s) explicitly allowed by the resolved token's granted scopes.
+/// Only fetches saved Google Contacts when `contacts.readonly` is explicitly granted; never calls
+/// the Google Other Contacts API even if a legacy token carries broader grants.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn fetch_people_contacts(
     http: &reqwest::Client,
@@ -528,7 +520,7 @@ pub(crate) async fn fetch_people_contacts(
     })?;
 
     let scope_status = GooglePeopleScopeStatus::from_tokens(&tokens);
-    if !scope_status.any_granted() {
+    if !scope_status.saved_contacts {
         return Err(HearthError::Config(
             "Google contacts permissions were not granted".to_string(),
         ));
@@ -536,93 +528,44 @@ pub(crate) async fn fetch_people_contacts(
 
     let mut all_cards: Vec<OptionalContactCard> = Vec::new();
 
-    if scope_status.saved_contacts {
-        let mut page_token: Option<String> = None;
-        let mut seen_tokens: HashSet<String> = HashSet::new();
-        for _ in 0..MAX_PEOPLE_PAGES {
-            let mut url = people_endpoint_url(people_api_base_url, "/v1/people/me/connections")?;
-            {
-                let mut pairs = url.query_pairs_mut();
-                pairs.append_pair("personFields", "names,emailAddresses");
-                pairs.append_pair("pageSize", &PEOPLE_PAGE_SIZE.to_string());
-                if let Some(tok) = page_token.as_deref() {
-                    pairs.append_pair("pageToken", tok);
-                }
-            }
-            let resp = authed_people_get(
-                http,
-                sink,
-                secrets,
-                oauth_token_url,
-                oauth_client,
-                &token_key,
-                url.as_str(),
-            )
-            .await?;
-            if !(200..300).contains(&resp.status) {
-                return Err(people_api_error(resp.status));
-            }
-            let parsed: PeopleConnectionsResponse =
-                serde_json::from_slice(&resp.body).map_err(|_| {
-                    HearthError::Serialization(
-                        "invalid Google People connections response".to_string(),
-                    )
-                })?;
-            all_cards.extend(people_to_contact_cards(parsed.connections));
-
-            page_token = parsed
-                .next_page_token
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            match page_token.as_deref() {
-                Some(tok) if seen_tokens.insert(tok.to_string()) => continue,
-                _ => break,
+    let mut page_token: Option<String> = None;
+    let mut seen_tokens: HashSet<String> = HashSet::new();
+    for _ in 0..MAX_PEOPLE_PAGES {
+        let mut url = people_endpoint_url(people_api_base_url, "/v1/people/me/connections")?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("personFields", "names,emailAddresses");
+            pairs.append_pair("pageSize", &PEOPLE_PAGE_SIZE.to_string());
+            if let Some(tok) = page_token.as_deref() {
+                pairs.append_pair("pageToken", tok);
             }
         }
-    }
+        let resp = authed_people_get(
+            http,
+            sink,
+            secrets,
+            oauth_token_url,
+            oauth_client,
+            &token_key,
+            url.as_str(),
+        )
+        .await?;
+        if !(200..300).contains(&resp.status) {
+            return Err(people_api_error(resp.status));
+        }
+        let parsed: PeopleConnectionsResponse =
+            serde_json::from_slice(&resp.body).map_err(|_| {
+                HearthError::Serialization("invalid Google People connections response".to_string())
+            })?;
+        all_cards.extend(people_to_contact_cards(parsed.connections));
 
-    if scope_status.other_contacts {
-        let mut page_token: Option<String> = None;
-        let mut seen_tokens: HashSet<String> = HashSet::new();
-        for _ in 0..MAX_PEOPLE_PAGES {
-            let mut url = people_endpoint_url(people_api_base_url, "/v1/otherContacts")?;
-            {
-                let mut pairs = url.query_pairs_mut();
-                pairs.append_pair("readMask", "names,emailAddresses");
-                pairs.append_pair("pageSize", &PEOPLE_PAGE_SIZE.to_string());
-                if let Some(tok) = page_token.as_deref() {
-                    pairs.append_pair("pageToken", tok);
-                }
-            }
-            let resp = authed_people_get(
-                http,
-                sink,
-                secrets,
-                oauth_token_url,
-                oauth_client,
-                &token_key,
-                url.as_str(),
-            )
-            .await?;
-            if !(200..300).contains(&resp.status) {
-                return Err(people_api_error(resp.status));
-            }
-            let parsed: OtherContactsResponse =
-                serde_json::from_slice(&resp.body).map_err(|_| {
-                    HearthError::Serialization(
-                        "invalid Google People otherContacts response".to_string(),
-                    )
-                })?;
-            all_cards.extend(people_to_contact_cards(parsed.other_contacts));
-
-            page_token = parsed
-                .next_page_token
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            match page_token.as_deref() {
-                Some(tok) if seen_tokens.insert(tok.to_string()) => continue,
-                _ => break,
-            }
+        page_token = parsed
+            .next_page_token
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        match page_token.as_deref() {
+            Some(tok) if seen_tokens.insert(tok.to_string()) => continue,
+            _ => break,
         }
     }
 
@@ -634,7 +577,7 @@ mod tests {
     use super::*;
     use crate::client_config::LegacyOAuthClientKind;
     use crate::network::InMemoryNetworkLogSink;
-    use crate::oauth::{save_tokens_at_key, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE};
+    use crate::oauth::save_tokens_at_key;
     use hearth_core::InMemorySecretStore;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -676,12 +619,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetches_paginated_connections_and_other_contacts_and_logs_no_emails() {
+    async fn fetches_paginated_connections_only_and_logs_no_emails() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
 
         let server = std::thread::spawn(move || {
-            for _ in 0..3 {
+            for _ in 0..2 {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
@@ -689,10 +632,12 @@ mod tests {
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let first_line = req.lines().next().unwrap_or("");
+                assert!(
+                    first_line.contains("/v1/people/me/connections"),
+                    "must only request saved contacts connections endpoint, got: {first_line}"
+                );
 
-                let body = if first_line.contains("/v1/people/me/connections")
-                    && !first_line.contains("pageToken=p2")
-                {
+                let body = if !first_line.contains("pageToken=p2") {
                     serde_json::json!({
                         "connections": [{
                             "names": [{ "displayName": "Grace Hopper", "metadata": { "primary": true } }],
@@ -704,19 +649,11 @@ mod tests {
                         "nextPageToken": "p2"
                     })
                     .to_string()
-                } else if first_line.contains("/v1/people/me/connections") {
+                } else {
                     serde_json::json!({
                         "connections": [{
                             "names": [{ "displayName": "Linus Example" }],
                             "emailAddresses": [{ "value": "linus@example.com" }]
-                        }]
-                    })
-                    .to_string()
-                } else {
-                    serde_json::json!({
-                        "otherContacts": [{
-                            "names": [{ "displayName": "Nora Other" }],
-                            "emailAddresses": [{ "value": "nora.other@example.com" }]
                         }]
                     })
                     .to_string()
@@ -737,9 +674,7 @@ mod tests {
             access_token: "synthetic-people-token".to_string(),
             refresh_token: Some("synthetic-people-refresh".to_string()),
             token_type: "Bearer".to_string(),
-            scope: Some(format!(
-                "{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}"
-            )),
+            scope: Some(GOOGLE_PEOPLE_CONTACTS_SCOPE.to_string()),
             expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
             client_kind: LegacyOAuthClientKind::Hearth,
         };
@@ -769,18 +704,17 @@ mod tests {
         .unwrap();
 
         let _ = server.join();
-        assert_eq!(cards.len(), 3);
+        assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].display_name.as_deref(), Some("Grace Hopper"));
         assert_eq!(
             cards[0].emails,
             vec!["grace@example.com", "grace.alt@example.com"]
         );
         assert_eq!(cards[1].emails, vec!["linus@example.com"]);
-        assert_eq!(cards[2].emails, vec!["nora.other@example.com"]);
 
         // Privacy check: network_log records ONLY host, path, status, bytes — never emails or query params.
         let logs = sink.entries();
-        assert_eq!(logs.len(), 3);
+        assert_eq!(logs.len(), 2);
         for entry in &logs {
             assert_eq!(entry.purpose, NetworkLogPurpose::ExternalApproved);
             assert_eq!(entry.status_code, Some(200));
@@ -793,11 +727,9 @@ mod tests {
             let serialized = serde_json::to_string(entry).unwrap();
             assert!(!serialized.contains("example.com"));
             assert!(!serialized.contains("grace"));
-            assert!(!serialized.contains("nora"));
             assert!(!serialized.contains("synthetic-people-token"));
         }
-        assert!(logs.iter().any(|e| e.path == "/v1/people/me/connections"));
-        assert!(logs.iter().any(|e| e.path == "/v1/otherContacts"));
+        assert!(logs.iter().all(|e| e.path == "/v1/people/me/connections"));
     }
 
     #[tokio::test]
@@ -807,7 +739,7 @@ mod tests {
 
         const HEARTH_ID: &str = "111111111111-synthetichearth.apps.googleusercontent.com";
         let server = std::thread::spawn(move || {
-            for _ in 0..3 {
+            for _ in 0..2 {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
@@ -826,22 +758,13 @@ mod tests {
                         "token_type": "Bearer"
                     })
                     .to_string()
-                } else if first_line.contains("/v1/people/me/connections") {
+                } else {
+                    assert!(first_line.contains("/v1/people/me/connections"));
                     assert!(req.contains("Bearer synthetic-hearth-refreshed-access"));
                     serde_json::json!({
                         "connections": [{
                             "names": [{ "displayName": "Hearth Saved" }],
                             "emailAddresses": [{ "value": "saved@example.com" }]
-                        }]
-                    })
-                    .to_string()
-                } else {
-                    assert!(first_line.contains("/v1/otherContacts"));
-                    assert!(req.contains("Bearer synthetic-hearth-refreshed-access"));
-                    serde_json::json!({
-                        "otherContacts": [{
-                            "names": [{ "displayName": "Hearth Other" }],
-                            "emailAddresses": [{ "value": "other@example.com" }]
                         }]
                     })
                     .to_string()
@@ -863,7 +786,7 @@ mod tests {
             refresh_token: Some("synthetic-hearth-refresh".to_string()),
             token_type: "Bearer".to_string(),
             scope: Some(format!(
-                "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}"
+                "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}"
             )),
             expires_at: Some(Utc::now() - ChronoDuration::minutes(5)),
             client_kind: LegacyOAuthClientKind::Hearth,
@@ -894,9 +817,8 @@ mod tests {
         .unwrap();
 
         let _ = server.join();
-        assert_eq!(cards.len(), 2);
+        assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].emails, vec!["saved@example.com"]);
-        assert_eq!(cards[1].emails, vec!["other@example.com"]);
 
         // Refreshed token keeps client_kind == Hearth and scopes.
         let updated =
@@ -939,7 +861,6 @@ mod tests {
 
             let status = people_scope_status_for_account(secrets.as_ref(), account_id);
             assert!(!status.saved_contacts);
-            assert!(!status.other_contacts);
             assert!(!status.any_granted());
             assert!(resolve_people_token_key(secrets.as_ref(), account_id).is_none());
 
@@ -965,8 +886,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn partial_contacts_scope_fetches_only_allowed_list() {
-        // 1. Saved contacts only (contacts.readonly)
+    async fn legacy_other_contacts_grant_never_triggers_other_contacts_api_requests() {
+        // 1. Legacy token holding both contacts.readonly and legacy contacts.other.readonly:
+        //    fetches ONLY /v1/people/me/connections and NEVER calls /v1/otherContacts.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -975,7 +897,10 @@ mod tests {
             let n = stream.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]);
             let first_line = req.lines().next().unwrap_or("");
-            assert!(first_line.contains("/v1/people/me/connections"));
+            assert!(
+                first_line.contains("/v1/people/me/connections"),
+                "legacy token must only fetch saved contacts connections, got: {first_line}"
+            );
             let body = serde_json::json!({
                 "connections": [{
                     "names": [{ "displayName": "Saved Only" }],
@@ -993,27 +918,27 @@ mod tests {
 
         let secrets = Arc::new(InMemorySecretStore::new());
         let sink = Arc::new(InMemoryNetworkLogSink::new());
-        let saved_only = OAuthTokens {
-            access_token: "synthetic-saved-only".to_string(),
+        let legacy_broad_scope = format!(
+            "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} https://www.googleapis.com/auth/contacts.other.readonly"
+        );
+        let legacy_tokens = OAuthTokens {
+            access_token: "synthetic-legacy-broad".to_string(),
             refresh_token: Some("synthetic-refresh".to_string()),
             token_type: "Bearer".to_string(),
-            scope: Some(format!(
-                "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}"
-            )),
+            scope: Some(legacy_broad_scope),
             expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
             client_kind: LegacyOAuthClientKind::Hearth,
         };
         save_tokens_at_key(
             secrets.as_ref(),
-            &token_secret_key("acc-saved-only"),
-            &saved_only,
+            &token_secret_key("acc-legacy-broad"),
+            &legacy_tokens,
         )
         .unwrap();
 
-        let status = people_scope_status_for_account(secrets.as_ref(), "acc-saved-only");
+        let status = people_scope_status_for_account(secrets.as_ref(), "acc-legacy-broad");
         assert!(status.saved_contacts);
-        assert!(!status.other_contacts);
-        assert!(status.is_partial());
+        assert!(status.any_granted());
 
         let base = format!("http://{addr}");
         let oauth_client = GmailOAuthClient {
@@ -1027,7 +952,7 @@ mod tests {
             &base,
             &format!("{base}/token"),
             &oauth_client,
-            "acc-saved-only",
+            "acc-legacy-broad",
         )
         .await
         .unwrap();
@@ -1037,69 +962,40 @@ mod tests {
         assert_eq!(sink.entries().len(), 1);
         assert_eq!(sink.entries()[0].path, "/v1/people/me/connections");
 
-        // 2. Other contacts only (contacts.other.readonly)
-        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr2 = listener2.local_addr().unwrap();
-        let server2 = std::thread::spawn(move || {
-            let (mut stream, _) = listener2.accept().unwrap();
-            let mut buf = [0u8; 8192];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req.lines().next().unwrap_or("");
-            assert!(first_line.contains("/v1/otherContacts"));
-            let body = serde_json::json!({
-                "otherContacts": [{
-                    "names": [{ "displayName": "Other Only" }],
-                    "emailAddresses": [{ "value": "other.only@example.com" }]
-                }]
-            })
-            .to_string();
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = stream.write_all(resp.as_bytes());
-        });
-
+        // 2. Legacy token with ONLY contacts.other.readonly is treated as unauthorized (zero network calls).
         let sink2 = Arc::new(InMemoryNetworkLogSink::new());
-        let other_only = OAuthTokens {
-            access_token: "synthetic-other-only".to_string(),
+        let legacy_other_only = OAuthTokens {
+            access_token: "synthetic-legacy-other-only".to_string(),
             refresh_token: Some("synthetic-refresh".to_string()),
             token_type: "Bearer".to_string(),
-            scope: Some(GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE.to_string()),
+            scope: Some("https://www.googleapis.com/auth/contacts.other.readonly".to_string()),
             expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
             client_kind: LegacyOAuthClientKind::Hearth,
         };
         save_tokens_at_key(
             secrets.as_ref(),
-            &people_token_secret_key("acc-other-only"),
-            &other_only,
+            &people_token_secret_key("acc-legacy-other-only"),
+            &legacy_other_only,
         )
         .unwrap();
 
-        let status2 = people_scope_status_for_account(secrets.as_ref(), "acc-other-only");
+        let status2 = people_scope_status_for_account(secrets.as_ref(), "acc-legacy-other-only");
         assert!(!status2.saved_contacts);
-        assert!(status2.other_contacts);
-        assert!(status2.is_partial());
+        assert!(!status2.any_granted());
 
-        let base2 = format!("http://{addr2}");
-        let cards2 = fetch_people_contacts(
+        let err = fetch_people_contacts(
             &reqwest::Client::new(),
             sink2.as_ref(),
             secrets.as_ref(),
-            &base2,
-            &format!("{base2}/token"),
+            "http://127.0.0.1:1",
+            "http://127.0.0.1:1/token",
             &oauth_client,
-            "acc-other-only",
+            "acc-legacy-other-only",
         )
         .await
-        .unwrap();
-        let _ = server2.join();
-        assert_eq!(cards2.len(), 1);
-        assert_eq!(cards2[0].emails, vec!["other.only@example.com"]);
-        assert_eq!(sink2.entries().len(), 1);
-        assert_eq!(sink2.entries()[0].path, "/v1/otherContacts");
+        .unwrap_err();
+        assert!(err.to_string().contains("not authorized"), "{err}");
+        assert!(sink2.entries().is_empty());
     }
 
     #[test]

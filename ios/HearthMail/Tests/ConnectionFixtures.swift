@@ -118,8 +118,6 @@ actor FixtureTransport: HTTPTransport {
             data = try calendar.data(for: request)
         } else if url.host == "people.googleapis.com" && path.contains("/connections") {
             data = Data(#"{"connections":[{"names":[{"displayName":"Maya Lin"}],"emailAddresses":[{"value":"maya@example.com"}]}]}"#.utf8)
-        } else if url.host == "people.googleapis.com" && path.contains("/otherContacts") {
-            data = Data(#"{"otherContacts":[]}"#.utf8)
         } else if path.hasSuffix("/threads") {
             data = labels.contains("INBOX") || additional
                 ? Data("{\"threads\":[{\"id\":\"abc\",\"historyId\":\"\(version)\"}]}".utf8)

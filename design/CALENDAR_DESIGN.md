@@ -272,7 +272,7 @@ To keep Hearth's security and OAuth posture rock-solid:
 2. **Provider Strategy & Google OAuth Protection:**
    - **Local-Only Calendars + `.ics` Import/Export:** Ships with zero extra permissions or network calls.
    - **CalDAV (iCloud, Fastmail, Nextcloud, Radicale):** Direct provider sync using OS Keychain / Credential Manager app passwords, logged to `network_log` (`purpose: "calendar_sync"`).
-   - **Google Calendar (Optional Standalone OAuth):** Requests `https://www.googleapis.com/auth/calendar.events` + `calendar.calendarlist.readonly` **only when the user explicitly clicks "Connect Google Calendar"** in Settings → Calendar, without `include_granted_scopes`. Existing Hearth Mail sign-in stays strictly at its 3 mail/contacts scopes (`gmail.modify`, `contacts.readonly`, `contacts.other.readonly`) until Calendar sync is opted into.
+   - **Google Calendar (Optional Standalone OAuth):** Requests `https://www.googleapis.com/auth/calendar.events` + `calendar.calendarlist.readonly` as optional scopes (or standalone when connecting Google Calendar in Settings), without `include_granted_scopes`. Mail/Contacts scopes are `gmail.modify` (required) and `contacts.readonly` (optional).
 3. **"What Left My Mac / PC" Transparency:** Every CalDAV / Google Calendar API request logs method, host, path, bytes, duration, and `calendar_sync` / `calendar_mutation` purpose in `network_log`.
 
 ---

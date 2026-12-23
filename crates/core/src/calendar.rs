@@ -567,12 +567,14 @@ impl Database {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_google_calendar(
         &self,
         account_id: &str,
         provider_calendar_id: &str,
         name: &str,
         color_preset: SpaceColorPreset,
+        is_primary: bool,
         is_read_only: bool,
         space_id: Option<&str>,
     ) -> Result<Calendar> {
@@ -596,9 +598,16 @@ impl Database {
             let id = if let Some(eid) = existing_id {
                 conn.execute(
                     "UPDATE calendars
-                     SET name = ?1, is_read_only = ?2, space_id = COALESCE(space_id, ?3), updated_at = ?4
-                     WHERE id = ?5",
-                    params![safe_name, i64::from(is_read_only), space_id, now_str, eid],
+                     SET name = ?1, is_primary = ?2, is_read_only = ?3, space_id = COALESCE(space_id, ?4), updated_at = ?5
+                     WHERE id = ?6",
+                    params![
+                        safe_name,
+                        i64::from(is_primary),
+                        i64::from(is_read_only),
+                        space_id,
+                        now_str,
+                        eid
+                    ],
                 )?;
                 eid
             } else {
@@ -613,7 +622,7 @@ impl Database {
                         id, account_id, space_id, provider, provider_calendar_id, name, color_preset,
                         is_primary, is_visible, is_read_only, is_local_only, sync_token, sort_order,
                         created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, 'google', ?4, ?5, ?6, 0, 1, ?7, 0, NULL, ?8, ?9, ?10)",
+                    ) VALUES (?1, ?2, ?3, 'google', ?4, ?5, ?6, ?7, 1, ?8, 0, NULL, ?9, ?10, ?11)",
                     params![
                         new_id,
                         account_id,
@@ -621,6 +630,7 @@ impl Database {
                         provider_calendar_id,
                         safe_name,
                         color_preset.as_str(),
+                        i64::from(is_primary),
                         i64::from(is_read_only),
                         max_order + 1,
                         now_str,
@@ -836,6 +846,14 @@ impl Database {
                 "Event end time must be after start time.".to_string(),
             ));
         }
+        let target_cal = self.get_calendar(&req.calendar_id)?.ok_or_else(|| {
+            HearthError::Config(format!("Calendar not found: {}", req.calendar_id))
+        })?;
+        if target_cal.is_read_only {
+            return Err(HearthError::Config(
+                "This calendar is read-only and cannot be modified.".to_string(),
+            ));
+        }
 
         let id = format!("evt-{}", Uuid::new_v4());
         let uid = req
@@ -909,6 +927,25 @@ impl Database {
         let existing = self
             .get_calendar_event(&req.id)?
             .ok_or_else(|| HearthError::Config(format!("Calendar event not found: {}", req.id)))?;
+        if let Some(existing_cal) = self.get_calendar(&existing.calendar_id)? {
+            if existing_cal.is_read_only {
+                return Err(HearthError::Config(
+                    "This calendar is read-only and cannot be modified.".to_string(),
+                ));
+            }
+        }
+        if let Some(ref next_cal_id) = req.calendar_id {
+            if next_cal_id != &existing.calendar_id {
+                let target_cal = self.get_calendar(next_cal_id)?.ok_or_else(|| {
+                    HearthError::Config(format!("Calendar not found: {next_cal_id}"))
+                })?;
+                if target_cal.is_read_only {
+                    return Err(HearthError::Config(
+                        "Cannot move an event into a read-only calendar.".to_string(),
+                    ));
+                }
+            }
+        }
 
         let title = match &req.title {
             Some(t) => {
@@ -1005,6 +1042,16 @@ impl Database {
     }
 
     pub fn delete_calendar_event(&self, event_id: &str) -> Result<()> {
+        let existing = self
+            .get_calendar_event(event_id)?
+            .ok_or_else(|| HearthError::Config(format!("Calendar event not found: {event_id}")))?;
+        if let Some(cal) = self.get_calendar(&existing.calendar_id)? {
+            if cal.is_read_only {
+                return Err(HearthError::Config(
+                    "This calendar is read-only and cannot be modified.".to_string(),
+                ));
+            }
+        }
         self.with_connection(|conn| {
             let deleted = conn.execute(
                 "DELETE FROM calendar_events WHERE id = ?1",

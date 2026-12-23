@@ -21,9 +21,6 @@ pub const DEFAULT_GOOGLE_OAUTH_REVOKE_URL: &str = "https://oauth2.googleapis.com
 pub const GMAIL_MODIFY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 /// Read-only Google People scope for saved contacts.
 pub const GOOGLE_PEOPLE_CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/contacts.readonly";
-/// Read-only Google People scope for "Other contacts".
-pub const GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE: &str =
-    "https://www.googleapis.com/auth/contacts.other.readonly";
 /// Read-only Google Calendar scope for listing the user's calendars.
 pub const GOOGLE_CALENDAR_LIST_READONLY_SCOPE: &str =
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
@@ -35,27 +32,22 @@ pub const GOOGLE_CALENDAR_EVENTS_SCOPE: &str = "https://www.googleapis.com/auth/
 pub const APPROVED_GOOGLE_OAUTH_SCOPES: &[&str] = &[
     GMAIL_MODIFY_SCOPE,
     GOOGLE_PEOPLE_CONTACTS_SCOPE,
-    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
     GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
     GOOGLE_CALENDAR_EVENTS_SCOPE,
 ];
 
 /// Scopes requested by the official Hearth Google OAuth client in a single sign-in:
 /// Gmail access (`gmail.modify`, required; also covers sending and drafts) plus optional
-/// read-only contacts and optional Google Calendar scopes (users may decline optional scopes
+/// read-only saved contacts and optional Google Calendar scopes (users may decline optional scopes
 /// on Google's granular consent screen).
 pub const HEARTH_GMAIL_SCOPES: &[&str] = &[
     GMAIL_MODIFY_SCOPE,
     GOOGLE_PEOPLE_CONTACTS_SCOPE,
-    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
     GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
     GOOGLE_CALENDAR_EVENTS_SCOPE,
 ];
-/// Read-only Google People contacts scopes requested when connecting or reconnecting Contacts.
-pub const GOOGLE_PEOPLE_SCOPES: &[&str] = &[
-    GOOGLE_PEOPLE_CONTACTS_SCOPE,
-    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
-];
+/// Read-only Google People contacts scope requested when connecting or reconnecting Contacts.
+pub const GOOGLE_PEOPLE_SCOPES: &[&str] = &[GOOGLE_PEOPLE_CONTACTS_SCOPE];
 /// Google Calendar scopes requested exclusively when the user explicitly connects Google Calendar.
 pub const GOOGLE_CALENDAR_SCOPES: &[&str] = &[
     GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
@@ -99,36 +91,30 @@ pub fn calendar_token_secret_key(account_id: &str) -> String {
 /// Summary of which Google contacts OAuth scopes are explicitly granted on a token or account.
 ///
 /// Missing or empty `scope` values on legacy tokens are treated as unknown (not granted).
+/// Legacy `contacts.other.readonly` grants are ignored and never treated as contacts authorization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GooglePeopleScopeStatus {
     /// `https://www.googleapis.com/auth/contacts.readonly` (saved contacts).
+    #[serde(default)]
     pub saved_contacts: bool,
-    /// `https://www.googleapis.com/auth/contacts.other.readonly` (Other contacts).
-    pub other_contacts: bool,
 }
 
 impl GooglePeopleScopeStatus {
-    /// Inspects `tokens.scope` for granted Google contacts scopes.
+    /// Inspects `tokens.scope` for granted saved Google Contacts scope (`contacts.readonly`).
     pub fn from_tokens(tokens: &OAuthTokens) -> Self {
         Self {
             saved_contacts: token_has_scope(tokens, GOOGLE_PEOPLE_CONTACTS_SCOPE),
-            other_contacts: token_has_scope(tokens, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE),
         }
     }
 
-    /// Returns `true` when at least one contacts scope is granted.
+    /// Returns `true` when saved Google Contacts scope (`contacts.readonly`) is granted.
     pub fn any_granted(&self) -> bool {
-        self.saved_contacts || self.other_contacts
+        self.saved_contacts
     }
 
-    /// Returns `true` when both saved contacts and Other contacts scopes are granted.
+    /// Returns `true` when saved Google Contacts scope (`contacts.readonly`) is granted.
     pub fn all_granted(&self) -> bool {
-        self.saved_contacts && self.other_contacts
-    }
-
-    /// Returns `true` when exactly one of the two contacts scopes is granted.
-    pub fn is_partial(&self) -> bool {
-        self.saved_contacts != self.other_contacts
+        self.saved_contacts
     }
 }
 
@@ -951,19 +937,19 @@ mod tests {
     use hearth_core::InMemorySecretStore;
 
     #[test]
-    fn approved_scope_inventory_is_exact_five_scopes() {
+    fn approved_scope_inventory_is_exact_four_scopes() {
         assert_eq!(
             APPROVED_GOOGLE_OAUTH_SCOPES,
             &[
                 "https://www.googleapis.com/auth/gmail.modify",
                 "https://www.googleapis.com/auth/contacts.readonly",
-                "https://www.googleapis.com/auth/contacts.other.readonly",
                 "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
                 "https://www.googleapis.com/auth/calendar.events",
             ]
         );
-        // Official sign-in requests all 5 approved scopes in one flow (no gmail.send).
+        // Official sign-in requests all 4 approved scopes in one flow (no contacts.other.readonly, no gmail.send).
         assert_eq!(HEARTH_GMAIL_SCOPES, APPROVED_GOOGLE_OAUTH_SCOPES);
+        assert_eq!(GOOGLE_PEOPLE_SCOPES, &[GOOGLE_PEOPLE_CONTACTS_SCOPE]);
         for subset in [
             HEARTH_GMAIL_SCOPES,
             GOOGLE_PEOPLE_SCOPES,
@@ -974,6 +960,7 @@ mod tests {
         }
         assert!(validate_requested_scopes(&[]).is_err());
         for forbidden in [
+            "https://www.googleapis.com/auth/contacts.other.readonly",
             "https://www.googleapis.com/auth/gmail.send",
             "https://mail.google.com/",
             "https://www.googleapis.com/auth/contacts",

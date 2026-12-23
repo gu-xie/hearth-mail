@@ -640,7 +640,7 @@ describe("Settings UX Overhaul", () => {
     });
     expect(
       container.querySelector('[data-testid="ai-posture-strip"]')?.textContent,
-    ).toContain("clef-flash");
+    ).toContain("off");
 
     const slider = container.querySelector<HTMLInputElement>(
       '[data-testid="classifier-confidence-slider"]',

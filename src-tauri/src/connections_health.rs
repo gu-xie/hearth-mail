@@ -617,6 +617,12 @@ mod tests {
         let secrets = InMemorySecretStore::new();
         let mut config = AppConfig::default();
 
+        let default_clf = classifier_health(&config, &secrets).unwrap();
+        assert_eq!(default_clf.profile_id, "off");
+        assert!(default_clf.off);
+        assert!(!default_clf.needs_attention);
+
+        config.classifier.active = "local".to_string();
         let local = classifier_health(&config, &secrets).unwrap();
         assert_eq!(local.profile_id, "local");
         assert_eq!(local.kind, "jev_compatible");
@@ -685,7 +691,7 @@ mod tests {
         assert_eq!(health.accounts.len(), 1);
         assert_eq!(health.accounts[0].token, TokenHealth::Valid);
         assert!(!health.demo_mode);
-        assert_eq!(health.classifier.unwrap().profile_id, "local");
+        assert_eq!(health.classifier.unwrap().profile_id, "off");
         assert!(state.db.list_network_log(10).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

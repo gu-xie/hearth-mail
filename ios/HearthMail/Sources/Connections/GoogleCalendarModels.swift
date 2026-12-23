@@ -238,6 +238,7 @@ struct GoogleEvent: Decodable, Sendable {
         let hasGuests = attendeesOmitted == true || attendees?.contains(where: { $0.isSelf != true }) == true
         let ordinary = (eventType ?? "default") == "default" && locked != true && status != "cancelled"
         let mutable = source.writable && ordinary && etag?.isEmpty == false
+        let canModify = owner || !source.primary
         let attendee = owner ? nil : own
         let response: EventInvitationStatus = switch attendee?.responseStatus {
         case "accepted": .accepted
@@ -268,7 +269,7 @@ struct GoogleEvent: Decodable, Sendable {
             etag: etag,
             allDay: start.date != nil,
             free: transparency == "transparent",
-            editable: mutable && owner && !hasGuests,
+            editable: mutable && canModify && !hasGuests,
             responseEmail: mutable && response != .none && source.primary ? attendee?.email : nil,
             meeting: resolvedMeeting?.url,
             recurring: recurringEventId != nil,

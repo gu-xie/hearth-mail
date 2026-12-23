@@ -47,7 +47,6 @@ function makeStatusWithPrompt(
       enabled: false,
       authorized: false,
       saved_contacts_granted: false,
-      other_contacts_granted: false,
       synced_count: 0,
       last_synced_at: null,
       last_error: opts?.lastErrorById?.[acct.account_id] ?? null,

@@ -248,11 +248,11 @@ export function initialClassifierLocalInputs(config: AppConfig): {
 
 export function defaultClassifierChoice(config: AppConfig): ClassifierChoice {
   const active = config.classifier.profiles[config.classifier.active];
+  if (!active || active.kind === "off") return "off";
   if (config.privacy.local_only_mode) {
-    return active?.kind === "off" ? "off" : "local";
+    const badge = getClassifierProfilePrivacyBadge(active);
+    return active.kind === "jev" || badge?.is_cloud ? "off" : "local";
   }
-  if (!active) return "local";
-  if (active.kind === "off") return "off";
   if (active.kind === "jev") return "cloud";
   const badge = getClassifierProfilePrivacyBadge(active);
   if (badge?.is_cloud) return "cloud";
@@ -362,7 +362,7 @@ export function defaultDraftingChoice(config: AppConfig): DraftingChoice {
   if (!active || active.kind === "off") return "off";
   const badge = getDraftProfilePrivacyBadge(active);
   if (badge?.is_cloud) {
-    return config.privacy.local_only_mode ? "local" : "cloud";
+    return config.privacy.local_only_mode ? "off" : "cloud";
   }
   return "local";
 }

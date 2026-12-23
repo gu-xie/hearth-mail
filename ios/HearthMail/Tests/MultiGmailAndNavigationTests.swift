@@ -66,9 +66,6 @@ final class MultiGmailAndNavigationTests: XCTestCase {
                 }
                 return Data(#"{"connections":[{"names":[{"displayName":"Maya Lin"}],"emailAddresses":[{"value":"maya@personal.example.com"}]}]}"#.utf8)
             }
-            if url.host == "people.googleapis.com" && path.contains("/otherContacts") {
-                return Data(#"{"otherContacts":[]}"#.utf8)
-            }
             if path.hasSuffix("/threads") {
                 return isSecond
                     ? Data(#"{"threads":[{"id":"work1","historyId":"1"}]}"#.utf8)

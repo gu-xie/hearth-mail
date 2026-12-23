@@ -76,13 +76,13 @@ pub use crate::oauth::{
     GooglePeopleScopeStatus, OAuthCallback, OAuthFlowSession, OAuthTokens,
     APPROVED_GOOGLE_OAUTH_SCOPES, DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL,
     GMAIL_MODIFY_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE, GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
-    GOOGLE_CALENDAR_SCOPES, GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
-    GOOGLE_PEOPLE_SCOPES, HEARTH_GMAIL_SCOPES,
+    GOOGLE_CALENDAR_SCOPES, GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_SCOPES,
+    HEARTH_GMAIL_SCOPES,
 };
+pub use crate::people::{DEFAULT_GOOGLE_PEOPLE_API_BASE_URL, DIFFERENT_ACCOUNT_ERROR_MESSAGE};
 pub use crate::quota::{
     GmailQuotaManager, QuotaClock, QuotaConfig, QuotaPriority, VirtualQuotaClock,
 };
-pub use crate::people::{DEFAULT_GOOGLE_PEOPLE_API_BASE_URL, DIFFERENT_ACCOUNT_ERROR_MESSAGE};
 
 pub const DEFAULT_GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com";
 pub const DEFAULT_GOOGLE_CALENDAR_API_BASE_URL: &str = "https://www.googleapis.com";
@@ -546,8 +546,8 @@ impl GmailProvider {
         }
     }
 
-    /// Starts a standalone loopback PKCE S256 OAuth flow for Google contacts
-    /// (`contacts.readonly` + `contacts.other.readonly`) using the official Hearth client.
+    /// Starts a standalone loopback PKCE S256 OAuth flow for saved Google Contacts
+    /// (`contacts.readonly`) using the official Hearth client.
     /// Never uses `include_granted_scopes` and never alters existing Gmail mail tokens.
     pub async fn start_people_oauth(&self, login_hint: Option<&str>) -> Result<OAuthFlowSession> {
         let client = self.require_official_oauth_client()?;
@@ -824,8 +824,8 @@ impl GmailProvider {
         Ok(refreshed.access_token)
     }
 
-    /// Fetches saved contacts (`people.connections.list`) and/or other contacts (`otherContacts.list`)
-    /// for an official Google OAuth account, returning names and emails only.
+    /// Fetches saved Google Contacts (`people.connections.list`) for an official Google OAuth
+    /// account, returning names and emails only.
     pub async fn fetch_google_people_contacts(
         &self,
         account: &Account,

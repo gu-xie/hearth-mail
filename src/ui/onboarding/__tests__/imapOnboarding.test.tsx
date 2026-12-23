@@ -412,12 +412,16 @@ describe("AC 1, AC 3, AC 5, AC 13: No-setup onboarding wizard interactive flows"
       continueBtn.click();
     });
 
-    // Classifier step reached after clicking Continue with Local AI default intact (#107)
+    // Classifier step reached after clicking Continue with AI sorting off by default
     expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Sorter");
-    const localRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
-      el.textContent?.includes("On this Mac / Local Network"),
+    const offRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
+      el.textContent?.includes("No AI sorting"),
     )!;
-    expect(localRadio.getAttribute("aria-checked")).toBe("true");
+    expect(offRadio.getAttribute("aria-checked")).toBe("true");
+    const cloudRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
+      el.textContent?.includes("TypeSafe Jev Cloud"),
+    )!;
+    expect(cloudRadio.getAttribute("aria-checked")).toBe("false");
   });
 
   it("AC 5: wrong password shows inline error and saves nothing (connectAccount never called)", async () => {

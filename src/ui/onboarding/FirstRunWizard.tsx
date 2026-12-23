@@ -969,8 +969,9 @@ function ClassifierStep({
           Choose your AI Sorter
         </h1>
         <p className="hearth-page-sub">
-          Hearth hosts no classifier. Split Inbox sorting defaults to a local model on this {deviceNoun()} or
-          your own LAN server. Optional cloud AI activates only after you enter your own API key.
+          AI sorting is off by default. Keep Split Inbox manual with local rules, connect a local or
+          LAN model on your own hardware, or optionally enable a cloud AI provider with your own API
+          key.
         </p>
       </div>
 
@@ -1353,8 +1354,9 @@ function GeneralStep({
           Set up Drafting
         </h1>
         <p className="hearth-page-sub">
-          Choose the LLM used for reply drafting and thread assistance. Drafts are always
-          review-only—Hearth Mail never sends anything without your click.
+          AI drafting is off by default. Optionally choose a local/LAN server or a cloud provider
+          with your own API key for review-only reply assistance—Hearth Mail never sends anything
+          without your click.
         </p>
       </div>
 
@@ -1998,6 +2000,10 @@ function CheckStep({
               Sign-in expired for this account. Reconnect to resume syncing — your local mail is
               kept.
             </span>{" "}
+            <GoogleSignInDisclosure
+              onOpenExternalUrl={(url) => gmailApi.openUrl(url)}
+              testId="preflight-google-signin-disclosure"
+            />
             {primaryGmailAccount && (
               <button
                 type="button"

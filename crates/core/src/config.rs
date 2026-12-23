@@ -907,7 +907,7 @@ impl Default for ClassifierConfig {
         );
 
         Self {
-            active: "local".to_string(),
+            active: "off".to_string(),
             fallback: Vec::new(),
             timeout_ms: default_classifier_timeout_ms(),
             min_confidence: default_min_confidence(),
@@ -1793,15 +1793,15 @@ api_key = "should-not-be-here"
     }
 
     #[test]
-    fn fresh_install_defaults_local_classifier_no_cloud_fallback_and_auto_suggest_off() {
+    fn fresh_install_defaults_ai_off_no_cloud_fallback_and_auto_suggest_off() {
         let defaults = AppConfig::default();
-        assert_eq!(defaults.classifier.active, "local");
+        assert_eq!(defaults.classifier.active, "off");
         assert!(
             defaults.classifier.fallback.is_empty(),
             "fresh install must not configure any cloud fallback"
         );
         let active_badge =
-            classifier_profile_privacy_badge(&defaults.classifier.profiles["local"]).unwrap();
+            classifier_profile_privacy_badge(&defaults.classifier.profiles["off"]).unwrap();
         assert_eq!(active_badge.scope, PrivacyScope::OnThisMac);
         assert!(!active_badge.is_cloud);
 
@@ -1816,9 +1816,9 @@ api_key = "should-not-be-here"
         assert!(!defaults.drafting.auto_draft_on_reply);
         assert!(defaults.privacy.load_remote_images_by_default);
 
-        // Empty config.toml produces the same local-by-default settings.
+        // Empty config.toml produces the same AI-off-by-default settings.
         let empty_cfg = parse_config("").expect("empty config.toml parses");
-        assert_eq!(empty_cfg.classifier.active, "local");
+        assert_eq!(empty_cfg.classifier.active, "off");
         assert!(empty_cfg.classifier.fallback.is_empty());
         assert_eq!(empty_cfg.drafting.active, "off");
         assert!(!empty_cfg.drafting.auto_draft_on_reply);

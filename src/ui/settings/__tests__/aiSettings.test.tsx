@@ -494,10 +494,18 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
       last_error: null,
     });
 
+    const localClassifierConfig = {
+      ...DEFAULT_APP_CONFIG,
+      classifier: {
+        ...DEFAULT_APP_CONFIG.classifier,
+        active: "local",
+      },
+    };
+
     await act(async () => {
       root.render(
         <SettingsPanel
-          config={DEFAULT_APP_CONFIG}
+          config={localClassifierConfig}
           initialTab="ai"
           autoSave={false}
           unclassifiedInboxCount={4}
@@ -544,9 +552,17 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
         last_error: null,
       });
 
+    const localClassifierConfig = {
+      ...DEFAULT_APP_CONFIG,
+      classifier: {
+        ...DEFAULT_APP_CONFIG.classifier,
+        active: "local",
+      },
+    };
+
     await act(async () => {
       root.render(
-        <AiClassifierSettings config={DEFAULT_APP_CONFIG} onChange={vi.fn()} />,
+        <AiClassifierSettings config={localClassifierConfig} onChange={vi.fn()} />,
       );
     });
 

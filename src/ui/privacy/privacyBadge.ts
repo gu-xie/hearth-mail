@@ -16,6 +16,28 @@ export const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com";
 export const DEFAULT_OPENAI_API_V1_BASE_URL = "https://api.openai.com/v1";
 export const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 export const PRIVACY_POLICY_URL = "https://hearthmail.app/privacy.html";
+export const GOOGLE_LIMITED_USE_POLICY_URL =
+  "https://developers.google.com/terms/api-services-user-data-policy";
+
+/**
+ * Opens an allow-listed external policy URL in the user's default browser.
+ */
+export async function openExternalPolicyUrl(
+  url: string,
+  openExternalUrl?: (url: string) => Promise<void>,
+): Promise<void> {
+  if (openExternalUrl) {
+    await openExternalUrl(url);
+    return;
+  }
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    await hearthApi.openExternalUrl(url);
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
 
 /**
  * Opens the Hearth Mail privacy policy in the user's default browser.
@@ -23,17 +45,16 @@ export const PRIVACY_POLICY_URL = "https://hearthmail.app/privacy.html";
 export async function openPrivacyPolicy(
   openExternalUrl?: (url: string) => Promise<void>,
 ): Promise<void> {
-  if (openExternalUrl) {
-    await openExternalUrl(PRIVACY_POLICY_URL);
-    return;
-  }
-  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-    await hearthApi.openExternalUrl(PRIVACY_POLICY_URL);
-    return;
-  }
-  if (typeof window !== "undefined") {
-    window.open(PRIVACY_POLICY_URL, "_blank", "noopener,noreferrer");
-  }
+  await openExternalPolicyUrl(PRIVACY_POLICY_URL, openExternalUrl);
+}
+
+/**
+ * Opens the Google API Services User Data Policy (Limited Use) in the user's default browser.
+ */
+export async function openGoogleLimitedUsePolicy(
+  openExternalUrl?: (url: string) => Promise<void>,
+): Promise<void> {
+  await openExternalPolicyUrl(GOOGLE_LIMITED_USE_POLICY_URL, openExternalUrl);
 }
 const LEGACY_JEV_HOSTS = new Set(["api.jev.ai"]);
 const JEV_CLOUD_HOSTS = new Set(["api.typesafe.ai", "api.jev.ai"]);

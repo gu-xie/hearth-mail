@@ -96,7 +96,7 @@ describe("first-run wizard: AI mode & config helpers", () => {
     expect(profileForMode(DEFAULT_APP_CONFIG, "network")).toBe("strix");
     expect(profileForMode(DEFAULT_APP_CONFIG, "cloud")).toBe("jev");
     expect(profileForMode(DEFAULT_APP_CONFIG, "off")).toBe("off");
-    expect(currentAiMode(DEFAULT_APP_CONFIG)).toBe("this_mac");
+    expect(currentAiMode(DEFAULT_APP_CONFIG)).toBe("off");
   });
 
   it("finds a renamed profile and reports modes with no profile", () => {
@@ -145,14 +145,14 @@ describe("first-run wizard: AI mode & config helpers", () => {
     expect(applyAiMode(DEFAULT_APP_CONFIG, "cloud", false).classifier.active).toBe("jev");
   });
 
-  it("defaults to local on fresh installs and preserves existing saved cloud configs", () => {
-    expect(defaultClassifierChoice(DEFAULT_APP_CONFIG)).toBe("local");
+  it("defaults to off on fresh installs and preserves existing saved cloud configs", () => {
+    expect(defaultClassifierChoice(DEFAULT_APP_CONFIG)).toBe("off");
     expect(
       defaultClassifierChoice({
         ...DEFAULT_APP_CONFIG,
         privacy: { ...DEFAULT_APP_CONFIG.privacy, local_only_mode: true },
       }),
-    ).toBe("local");
+    ).toBe("off");
     // Existing saved install using Jev Cloud keeps its choice
     expect(
       defaultClassifierChoice({
@@ -161,6 +161,14 @@ describe("first-run wizard: AI mode & config helpers", () => {
         classifier: { ...DEFAULT_APP_CONFIG.classifier, active: "jev" },
       }),
     ).toBe("cloud");
+    // Existing saved install using local classifier keeps its choice
+    expect(
+      defaultClassifierChoice({
+        ...DEFAULT_APP_CONFIG,
+        onboarding: { completed: true },
+        classifier: { ...DEFAULT_APP_CONFIG.classifier, active: "local" },
+      }),
+    ).toBe("local");
   });
 
   it("applies Classifier choices cleanly without storing secrets in config", () => {
@@ -252,7 +260,11 @@ describe("first-run wizard: AI mode & config helpers", () => {
 describe("first-run wizard: pre-flight check", () => {
   it("passes with an account, a sync, a healthy classifier, and drafting status", async () => {
     const seen: PreflightCheck[][] = [];
-    const checks = await runPreflight(api(), DEFAULT_APP_CONFIG, (c) => seen.push(c));
+    const localConfig: AppConfig = {
+      ...DEFAULT_APP_CONFIG,
+      classifier: { ...DEFAULT_APP_CONFIG.classifier, active: "local" },
+    };
+    const checks = await runPreflight(api(), localConfig, (c) => seen.push(c));
     expect(checks.map((c) => c.status)).toEqual(["ok", "ok", "ok", "ok"]);
     expect(checks[0].detail).toBe("someone@example.test");
     expect(checks[1].detail).toBe("Mailbox reachable in 140 ms · syncing in the background.");
@@ -333,7 +345,10 @@ describe("first-run wizard: pre-flight check", () => {
           message: "connection refused",
         }),
       }),
-      DEFAULT_APP_CONFIG,
+      {
+        ...DEFAULT_APP_CONFIG,
+        classifier: { ...DEFAULT_APP_CONFIG.classifier, active: "local" },
+      },
       noop,
     );
     expect(aiDown[2]).toMatchObject({ status: "warn", detail: "connection refused" });
@@ -460,11 +475,11 @@ describe("first-run wizard: rendering", () => {
     expect(jevPos).toBeGreaterThan(localPos);
     expect(offPos).toBeGreaterThan(jevPos);
 
-    // On a fresh DEFAULT_APP_CONFIG, Local is preselected and Jev Cloud is NOT preselected
+    // On a fresh DEFAULT_APP_CONFIG, AI sorting is off by default and Jev Cloud is NOT preselected
     const freshHtml = render({ initialStep: "classifier", config: DEFAULT_APP_CONFIG });
     expect(freshHtml).not.toContain("Recommended");
     expect(freshHtml).toContain("Hearth hosts no classifier");
-    expect(freshHtml).toContain('aria-checked="true" class="hearth-wizard-option-trigger"><span class="hearth-first-run-option-head"><span class="hearth-first-run-option-title">On this Mac / Local Network</span>');
+    expect(freshHtml).toContain('aria-checked="true" class="hearth-wizard-option-trigger"><span class="hearth-first-run-option-head"><span class="hearth-first-run-option-title">No AI sorting</span>');
   });
 
   it("supports backwards-compatible initialStep='ai' by showing Classifier step", () => {
@@ -550,13 +565,17 @@ describe("first-run wizard: interactive 5-step flow", () => {
       toClassifier.click();
     });
 
-    // Step 2: Classifier defaults to Local on fresh install; user explicitly opts into TypeSafe Jev Cloud
+    // Step 2: Classifier defaults to Off on fresh install; user explicitly opts into TypeSafe Jev Cloud
     let stepEl = document.querySelector(".hearth-step-enter");
     expect(stepEl?.getAttribute("data-direction")).toBe("forward");
+    const offRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
+      el.textContent?.includes("No AI sorting"),
+    ) as HTMLButtonElement;
+    expect(offRadio.getAttribute("aria-checked")).toBe("true");
     const localRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
       el.textContent?.includes("On this Mac / Local Network"),
     ) as HTMLButtonElement;
-    expect(localRadio.getAttribute("aria-checked")).toBe("true");
+    expect(localRadio.getAttribute("aria-checked")).toBe("false");
 
     const jevRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
       el.textContent?.includes("TypeSafe Jev Cloud"),

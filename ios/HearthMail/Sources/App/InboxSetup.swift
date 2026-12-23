@@ -54,12 +54,12 @@ struct InboxSetup: View {
 
     private var welcome: some View {
         Group {
-            heading("Connect your inbox.", "Sign in once with Google to sync Gmail, Calendar, and Contacts together. Add more Gmail accounts anytime in Settings.")
-            VStack(alignment: .leading, spacing: 20) {
-                point("arrow.triangle.2.circlepath", "Mail, Calendar & Contacts in one tap", "Your inbox, primary calendar, and contacts connect simultaneously—no second setup screen.")
+            heading("Connect your inbox.", "Sign in with Google to read, organize, compose, and send Gmail. Add more Gmail accounts anytime in Settings.")
+            VStack(alignment: .leading, spacing: 16) {
                 point("paperplane", "You control Send", "Drafts stay on this device. Only tapping Send submits mail to Gmail, after five seconds to undo.")
-                point("lock", "You choose what AI sees", "Sorting starts on this device. External models are optional and off by default.")
+                point("lock", "You choose what AI sees", "AI drafting is off by default and sorting stays on-device unless you explicitly configure a cloud model.")
             }
+            GoogleSignInDisclosureCard()
             Spacer(minLength: 0)
             VStack(spacing: 12) {
                 if store.signingIn {
@@ -86,8 +86,6 @@ struct InboxSetup: View {
                 .frame(minHeight: 44)
                 .disabled(store.signingIn)
                 .accessibilityIdentifier("exploreInbox")
-                Link("Privacy & Google data use", destination: URL(string: "https://hearthmail.app/privacy.html")!)
-                    .font(.footnote).foregroundStyle(palette.muted)
             }
             .frame(maxWidth: .infinity)
         }
@@ -139,6 +137,49 @@ struct InboxSetup: View {
 
     private func notice(_ text: String) -> some View {
         Text(text).font(.footnote).foregroundStyle(palette.muted).multilineTextAlignment(.center)
+    }
+}
+
+struct GoogleSignInDisclosureCard: View {
+    @Environment(\.hearthPalette) private var palette
+
+    static let privacyPolicyURL = URL(string: "https://hearthmail.app/privacy.html")!
+    static let limitedUsePolicyURL = URL(string: "https://developers.google.com/terms/api-services-user-data-policy")!
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Connect your Google account")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.ink)
+
+            Text("Hearth Mail requests Gmail access to read, organize, compose, and send email.")
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("You can optionally allow:")
+                Text("• Google Contacts — Suggest recipients from your saved contacts.")
+                Text("• Google Calendar — Display your calendars and create, update, or delete events.")
+            }
+
+            Text("Your account data is stored locally on your device.")
+
+            Text("AI features are optional. If you enable a cloud AI provider, relevant content may be sent to that provider to perform the features you enable.")
+
+            Text("Hearth Mail does not sell your Google user data.")
+
+            Text("Hearth Mail's use and transfer of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.")
+
+            Link("Privacy Policy", destination: Self.privacyPolicyURL)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(palette.ink)
+                .underline()
+        }
+        .font(.footnote)
+        .foregroundStyle(palette.muted)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hearthCard(cornerRadius: 14)
+        .accessibilityIdentifier("googleSignInDisclosure")
     }
 }
 

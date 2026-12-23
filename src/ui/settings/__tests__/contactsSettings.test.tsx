@@ -98,7 +98,6 @@ function makeSourcesStatus(
         enabled: false,
         authorized: true,
         saved_contacts_granted: true,
-        other_contacts_granted: true,
         synced_count: 0,
         last_synced_at: null,
         last_error: null,
@@ -111,7 +110,6 @@ function makeSourcesStatus(
         enabled: false,
         authorized: false,
         saved_contacts_granted: false,
-        other_contacts_granted: false,
         synced_count: 0,
         last_synced_at: null,
         last_error: null,
@@ -503,7 +501,6 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
           enabled: true,
           authorized: true,
           saved_contacts_granted: true,
-          other_contacts_granted: true,
           synced_count: 27,
           last_synced_at: "2026-12-15T14:10:00Z",
         },
@@ -530,7 +527,6 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
           enabled: true,
           authorized: true,
           saved_contacts_granted: true,
-          other_contacts_granted: true,
           synced_count: 15,
           last_synced_at: "2026-12-15T14:20:00Z",
           last_error: null,
@@ -622,8 +618,8 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
     expect(notGrantedSwitch.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("renders partial scope grants clearly and surfaces last_error messages (#135)", async () => {
-    const partialAndErrorStatus = makeSourcesStatus({
+  it("renders saved contacts status and surfaces last_error messages (#135)", async () => {
+    const savedAndErrorStatus = makeSourcesStatus({
       google_people: [
         {
           account_id: "acc-saved-only",
@@ -633,21 +629,7 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
           enabled: true,
           authorized: true,
           saved_contacts_granted: true,
-          other_contacts_granted: false,
           synced_count: 12,
-          last_synced_at: "2026-12-15T14:00:00Z",
-          last_error: null,
-        },
-        {
-          account_id: "acc-other-only",
-          email: "other.only@example.com",
-          eligible: true,
-          ineligible_reason: null,
-          enabled: true,
-          authorized: true,
-          saved_contacts_granted: false,
-          other_contacts_granted: true,
-          synced_count: 8,
           last_synced_at: "2026-12-15T14:00:00Z",
           last_error: null,
         },
@@ -659,7 +641,6 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
           enabled: false,
           authorized: false,
           saved_contacts_granted: false,
-          other_contacts_granted: false,
           synced_count: 0,
           last_synced_at: null,
           last_error: "Signed in as a different account",
@@ -668,8 +649,8 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
     });
 
     const grantGooglePeopleContactsAccess = vi.fn(async () => ({
-      ...partialAndErrorStatus,
-      google_people: partialAndErrorStatus.google_people.map((acct) =>
+      ...savedAndErrorStatus,
+      google_people: savedAndErrorStatus.google_people.map((acct) =>
         acct.account_id === "acc-err"
           ? {
               ...acct,
@@ -681,11 +662,11 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
     }));
 
     const api = createMockContactsApi({
-      getContactSourcesStatus: vi.fn(async () => partialAndErrorStatus),
+      getContactSourcesStatus: vi.fn(async () => savedAndErrorStatus),
       grantGooglePeopleContactsAccess,
     });
 
-    const accounts = partialAndErrorStatus.google_people.map((gp) => ({
+    const accounts = savedAndErrorStatus.google_people.map((gp) => ({
       id: gp.account_id,
       provider: "gmail" as const,
       email: gp.email,
@@ -714,7 +695,7 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
       }
     });
 
-    expect(container.textContent).toContain("Partial access");
+    expect(container.textContent).toContain("12 addresses imported");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "Signed in as a different account",
     );
