@@ -256,6 +256,98 @@ test.describe("Hearth Mail Closed-Loop Real-Browser E2E (Production dist + Real 
     );
     expect(pageErrors).toEqual([]);
   });
+
+  test("executes 3-panel hover row actions (Star, Trash, Archive) via real pointer hit-testing in comfortable and compact densities", async ({
+    page,
+  }) => {
+    const getThreadState = async (threadId: string) => {
+      const response = await page.request.post(`${bridgeUrl}/__hearth_ipc`, {
+        data: { cmd: "get_thread", args: { threadId } },
+      });
+      return (await response.json()).ok.thread as {
+        id: string;
+        is_archived: boolean;
+        is_trashed: boolean;
+        is_starred: boolean;
+      };
+    };
+
+    for (const density of ["comfortable", "compact"] as const) {
+      const config = (
+        await (
+          await page.request.post(`${bridgeUrl}/__hearth_ipc`, {
+            data: { cmd: "get_config" },
+          })
+        ).json()
+      ).ok;
+      Object.assign(config.layout, {
+        pane_layout: "three_pane",
+        density,
+      });
+      const saved = await page.request.post(`${bridgeUrl}/__hearth_ipc`, {
+        data: { cmd: "save_config", args: { config } },
+      });
+      expect((await saved.json()).ok.layout.density).toBe(density);
+
+      await page.addInitScript(tauriBridgeInitScript);
+      await page.goto(bridgeUrl, { waitUntil: "networkidle" });
+      await page.getByTestId("sidebar-inbox-nav").click();
+
+      const firstRow = page.locator('[data-thread-id="thr-e2e-xss-dark"]');
+      const targetRow = page.locator('[data-thread-id="thr-e2e-fts"]');
+      await expect(firstRow).toHaveClass(/selected/);
+      await expect(targetRow).toBeVisible();
+
+      // Hover the unselected row and assert every hover button is the top hit-test target
+      // (not occluded by mask-image-faded .row-line-3 or .row-line-2).
+      await targetRow.hover();
+      await expect(targetRow.locator(".row-actions-hover .mini-act:visible")).toHaveCount(3);
+      const hitResults = await targetRow.locator(".row-actions-hover .mini-act").evaluateAll((buttons) =>
+        buttons.map((btn) => {
+          const rect = btn.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          return {
+            title: btn.getAttribute("title"),
+            hitIsButton: Boolean(hit && btn.contains(hit)),
+          };
+        }),
+      );
+      expect(hitResults.every((r) => r.hitIsButton)).toBe(true);
+
+      // 1. Click Star/Unstar -> toggles star state without changing selected row, then restore
+      const initialStarred = (await getThreadState("thr-e2e-fts")).is_starred;
+      const starBtn = targetRow.locator(
+        '.row-actions-hover button[title="Star (S)"], .row-actions-hover button[title="Unstar (S)"]',
+      );
+      await expect(starBtn).toHaveAttribute("aria-pressed", String(initialStarred));
+      await starBtn.click();
+      await expect(starBtn).toHaveAttribute("aria-pressed", String(!initialStarred));
+      await expect(firstRow).toHaveClass(/selected/);
+      await expect.poll(async () => (await getThreadState("thr-e2e-fts")).is_starred).toBe(!initialStarred);
+
+      await starBtn.click();
+      await expect(starBtn).toHaveAttribute("aria-pressed", String(initialStarred));
+      await expect.poll(async () => (await getThreadState("thr-e2e-fts")).is_starred).toBe(initialStarred);
+
+      // 2. Click Trash -> removes row & persists to SQLCipher, then Undo restores it
+      await targetRow.hover();
+      await targetRow.locator('.row-actions-hover button[title="Trash (Delete / D)"]').click();
+      await expect(targetRow).toHaveCount(0);
+      await expect.poll(async () => (await getThreadState("thr-e2e-fts")).is_trashed).toBe(true);
+      await page.locator(".toast .btn-undo").click();
+      await expect(targetRow).toBeVisible();
+      await expect.poll(async () => (await getThreadState("thr-e2e-fts")).is_trashed).toBe(false);
+
+      // 3. Click Archive -> removes row & persists to SQLCipher, then Undo restores it
+      await targetRow.hover();
+      await targetRow.locator('.row-actions-hover button[title="Archive (E)"]').click();
+      await expect(targetRow).toHaveCount(0);
+      await expect.poll(async () => (await getThreadState("thr-e2e-fts")).is_archived).toBe(true);
+      await page.locator(".toast .btn-undo").click();
+      await expect(targetRow).toBeVisible();
+      await expect.poll(async () => (await getThreadState("thr-e2e-fts")).is_archived).toBe(false);
+    }
+  });
 });
 
 test.describe("2-Panel Focus", () => {

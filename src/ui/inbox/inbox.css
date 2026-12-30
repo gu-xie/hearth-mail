@@ -593,6 +593,7 @@
 
 .thread-row {
   position: relative;
+  isolation: isolate;
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-3);
   border-bottom: var(--hairline) solid var(--border-hairline);
   cursor: pointer;
