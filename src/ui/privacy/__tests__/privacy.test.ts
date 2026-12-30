@@ -106,6 +106,7 @@ describe("URL privacy badge computation", () => {
 
   it("classifies RFC1918 and .local LAN endpoints as Stays on your network", () => {
     for (const url of [
+      "http://10.0.0.5:8081",
       "http://192.168.1.42:8081",
       "http://192.168.1.5:8080/v1",
       "http://172.16.5.10:11434",

@@ -492,9 +492,13 @@ async fn jev_compatible_hits_systemone_on_loopback_and_parses_wrappers() {
     assert_eq!(sink.entries().unwrap().len(), 2);
 
     // Privacy badge from LAN URL must compute leaves_device = true, is_cloud = false.
-    let lan_badge = privacy_badge_for_url("http://10.110.30.99:8081").unwrap();
+    let lan_badge = privacy_badge_for_url("http://studio.local:8081").unwrap();
     assert!(lan_badge.leaves_device);
     assert!(!lan_badge.is_cloud);
+    let rfc1918_url = format!("http://{}:8081", std::net::Ipv4Addr::new(10, 0, 0, 5));
+    let rfc1918_badge = privacy_badge_for_url(&rfc1918_url).unwrap();
+    assert!(rfc1918_badge.leaves_device);
+    assert!(!rfc1918_badge.is_cloud);
 }
 
 #[tokio::test]
@@ -2641,4 +2645,39 @@ async fn gemini_decision_2_multimodal_attachments_and_semantic_search_rerank() {
     assert_eq!(rerank.ranked[2].thread_id, "t-coffee");
     assert_eq!(rerank.input_tokens, Some(410));
     assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn fresh_default_config_classifier_makes_zero_network_requests() {
+    use hearth_classify::InMemoryNetworkLogSink;
+
+    let cfg = AppConfig::default();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let log = Arc::new(InMemoryNetworkLogSink::new());
+    let router = ClassifierRouter::new(cfg, secrets, log.clone()).unwrap();
+
+    let input = RuleInput {
+        from_address: "colleague@example.com".to_string(),
+        subject: "Quick question about the roadmap".to_string(),
+        body_excerpt: "Can you share your thoughts on Q3 priorities?".to_string(),
+        ..RuleInput::default()
+    };
+    let result = router
+        .classify_thread(
+            &input,
+            &[],
+            ClassifyThreadOptions {
+                mode: ClassificationMode::LocalFallback,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        log.entries().unwrap().is_empty(),
+        "fresh default config must make zero network requests (especially to private LAN addresses)"
+    );
+    assert!(!result.category.is_empty());
 }

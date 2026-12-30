@@ -217,7 +217,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
         profiles: {
           strix: {
             kind: "jev_compatible",
-            base_url: "http://10.110.30.99:8081",
+            base_url: "http://192.0.2.10:8081",
             model: "clef-flash",
           },
           jev: {

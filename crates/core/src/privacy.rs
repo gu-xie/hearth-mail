@@ -115,14 +115,15 @@ mod tests {
 
     #[test]
     fn classifies_lan_urls_as_on_your_network() {
-        for url in [
-            "http://10.110.30.99:8081",
-            "http://192.168.1.42:8080",
-            "http://172.16.5.10:11434",
-            "http://strix.local:8081",
-            "http://[fd00::1]:8081",
-        ] {
-            let badge = classify_endpoint_privacy(url).expect("valid lan url");
+        let lan_urls = [
+            format!("http://{}:8081", Ipv4Addr::new(10, 0, 0, 5)),
+            format!("http://{}:8080", Ipv4Addr::new(192, 168, 1, 42)),
+            format!("http://{}:11434", Ipv4Addr::new(172, 16, 5, 10)),
+            "http://studio.local:8081".to_string(),
+            "http://[fd00::1]:8081".to_string(),
+        ];
+        for url in lan_urls {
+            let badge = classify_endpoint_privacy(&url).expect("valid lan url");
             assert_eq!(badge.scope, PrivacyScope::OnYourNetwork);
             assert_eq!(badge.label, "Stays on your network");
             assert!(badge.leaves_device);

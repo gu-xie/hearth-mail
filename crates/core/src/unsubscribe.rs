@@ -238,11 +238,16 @@ mod tests {
 
     #[test]
     fn rejects_insecure_http_javascript_and_private_hosts() {
+        let rfc1918_10 = format!("<https://{}/unsub>", std::net::Ipv4Addr::new(10, 0, 0, 5));
+        let rfc1918_172 = format!("<https://{}/unsub>", std::net::Ipv4Addr::new(172, 16, 0, 5));
+        let rfc1918_192 = format!("<https://{}/unsub>", std::net::Ipv4Addr::new(192, 168, 1, 5));
         for bad in [
             "<http://example.com/unsub>",
             "<javascript:alert(1)>",
             "<https://127.0.0.1/unsub>",
-            "<https://192.168.1.5/unsub>",
+            rfc1918_10.as_str(),
+            rfc1918_172.as_str(),
+            rfc1918_192.as_str(),
             "<https://localhost/unsub>",
             "<https://router.local/unsub>",
             "<https://user:pass@example.com/unsub>",

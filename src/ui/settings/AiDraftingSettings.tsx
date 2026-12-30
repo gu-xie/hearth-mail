@@ -329,7 +329,7 @@ export function AiDraftingSettings({
       candidate.kind !== "off" &&
       !getDraftProfilePrivacyBadge(candidate)
     ) {
-      setEditorError("Enter a valid endpoint URL (e.g., http://10.110.30.99:8081/v1).");
+      setEditorError("Enter a valid endpoint URL (e.g., http://localhost:11434/v1).");
       return;
     }
 

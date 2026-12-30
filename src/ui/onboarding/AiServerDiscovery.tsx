@@ -105,7 +105,7 @@ export function AiServerDiscovery({
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
-            placeholder="LAN host, e.g. 10.110.30.99 or studio.local:8081"
+            placeholder="LAN host, e.g. studio.local:8081 or 192.0.2.10"
             aria-label="LAN host to scan"
             onChange={(e) => setHost(e.target.value)}
           />

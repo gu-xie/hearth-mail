@@ -1771,7 +1771,7 @@ mod tests {
     #[test]
     fn reasoning_effort_and_stop_sequences_gate_by_locality_and_kind() {
         let local = test_provider("http://127.0.0.1:11434/v1");
-        let lan = test_provider("http://192.168.1.50:8080/v1");
+        let lan = test_provider("http://studio.local:8080/v1");
         let cloud = test_provider("https://api.openai.com/v1");
 
         let initial_req = DraftRequest {

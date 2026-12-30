@@ -698,8 +698,8 @@ fn leaves_device_strictly_computed_from_endpoint_url() {
     assert_eq!(loopback.privacy_badge().label, "Stays on this Mac");
 
     let lan = OpenAiCompatibleDraftProvider::new(
-        "strix",
-        "http://10.110.30.99:8081/v1",
+        "studio",
+        "http://studio.local:8081/v1",
         "qwen2.5-14b-instruct",
         None,
         Duration::from_secs(1),
@@ -791,18 +791,18 @@ fn build_chat_messages_encodes_reply_reply_all_and_forward_with_recipients() {
         to: vec!["Alice Chen <alice@example.com>".to_string()],
         cc: vec![],
         subject: Some("Re: Q3 deck".to_string()),
-        self_address: Some("Gu Xie <gu@hearth.test>".to_string()),
+        self_address: Some("Alex Example <alex@example.com>".to_string()),
         category: None,
         ..DraftRequest::default()
     };
     let reply_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&reply_req);
     assert_eq!(reply_msgs.len(), 2);
     assert!(reply_msgs[0].content.contains("Action: Reply."));
-    assert!(reply_msgs[0].content.contains("Gu Xie <gu@hearth.test>"));
+    assert!(reply_msgs[0].content.contains("Alex Example <alex@example.com>"));
     assert!(reply_msgs[0].content.contains("Do not include a Subject: line"));
     assert!(reply_msgs[0].content.contains("markdown code fences"));
     assert!(reply_msgs[1].content.contains("Action: Reply"));
-    assert!(reply_msgs[1].content.contains("From: Gu Xie <gu@hearth.test>"));
+    assert!(reply_msgs[1].content.contains("From: Alex Example <alex@example.com>"));
     assert!(reply_msgs[1].content.contains("To: Alice Chen <alice@example.com>"));
     assert!(reply_msgs[1].content.contains("Subject: Re: Q3 deck"));
     assert!(reply_msgs[1].content.contains("Thread context:"));
@@ -823,7 +823,7 @@ fn build_chat_messages_encodes_reply_reply_all_and_forward_with_recipients() {
         ],
         cc: vec!["Ops Team <ops@example.com>".to_string()],
         subject: Some("Re: Launch date".to_string()),
-        self_address: Some("gu@hearth.test".to_string()),
+        self_address: Some("alex@example.com".to_string()),
         category: None,
         ..DraftRequest::default()
     };
@@ -849,7 +849,7 @@ fn build_chat_messages_encodes_reply_reply_all_and_forward_with_recipients() {
         to: vec!["Finance <finance@company.test>".to_string()],
         cc: vec!["Manager <mgr@company.test>".to_string()],
         subject: Some("Fwd: Invoice #42".to_string()),
-        self_address: Some("gu@hearth.test".to_string()),
+        self_address: Some("alex@example.com".to_string()),
         category: None,
         ..DraftRequest::default()
     };
@@ -946,7 +946,7 @@ async fn draft_applies_category_guidance_trims_long_context_and_sets_fast_max_to
             to: vec!["Alice <alice@example.com>".to_string()],
             cc: vec![],
             subject: Some("Re: Q4 release".to_string()),
-            self_address: Some("Gu <gu@hearth.test>".to_string()),
+            self_address: Some("Alex <alex@example.com>".to_string()),
             category: Some("Important".to_string()),
             ..DraftRequest::default()
         })
@@ -966,7 +966,7 @@ async fn draft_applies_category_guidance_trims_long_context_and_sets_fast_max_to
             to: vec!["Infra <infra@example.com>".to_string()],
             cc: vec![],
             subject: Some("Fwd: Weekly Digest".to_string()),
-            self_address: Some("Gu <gu@hearth.test>".to_string()),
+            self_address: Some("Alex <alex@example.com>".to_string()),
             category: Some("Newsletters".to_string()),
             ..DraftRequest::default()
         })

@@ -89,7 +89,7 @@ pub struct ScanTarget {
     pub badge: PrivacyBadge,
 }
 
-/// Parses what the user typed (`10.0.0.5`, `studio.local:8081`, `http://192.168.1.4:1234/v1`).
+/// Parses what the user typed (`127.0.0.1`, `studio.local:8081`, `http://studio.local:1234/v1`, or an RFC 1918 LAN IP).
 /// Empty input means this Mac. Hosts outside this Mac and the local network are refused.
 pub fn parse_scan_target(input: Option<&str>) -> Result<ScanTarget, String> {
     let raw = input
@@ -409,12 +409,15 @@ mod tests {
 
     #[test]
     fn accepts_lan_hosts_with_or_without_port_and_scheme() {
-        let t = parse_scan_target(Some("10.110.30.99")).unwrap();
+        let lan_10 = std::net::Ipv4Addr::new(10, 0, 0, 5).to_string();
+        let t = parse_scan_target(Some(&lan_10)).unwrap();
         assert_eq!(t.badge.scope, PrivacyScope::OnYourNetwork);
         assert_eq!(t.ports.len(), KNOWN_PORTS.len());
 
-        let t = parse_scan_target(Some("http://192.168.1.4:8081/v1")).unwrap();
-        assert_eq!(t.host, "192.168.1.4");
+        let lan_192 = std::net::Ipv4Addr::new(192, 168, 1, 4).to_string();
+        let lan_192_url = format!("http://{lan_192}:8081/v1");
+        let t = parse_scan_target(Some(&lan_192_url)).unwrap();
+        assert_eq!(t.host, lan_192);
         assert_eq!(t.ports, vec![(8081, AiServerKind::LlamaCpp)]);
 
         let t = parse_scan_target(Some("studio.local:9999")).unwrap();
@@ -428,8 +431,10 @@ mod tests {
             err.contains("not on this Mac or your local network"),
             "{err}"
         );
+        assert!(parse_scan_target(Some("192.0.2.10:11434")).is_err());
         assert!(parse_scan_target(Some("8.8.8.8:11434")).is_err());
-        assert!(parse_scan_target(Some("ftp://10.0.0.1")).is_err());
+        let ftp_lan = format!("ftp://{}", std::net::Ipv4Addr::new(10, 0, 0, 1));
+        assert!(parse_scan_target(Some(&ftp_lan)).is_err());
         assert!(parse_scan_target(Some("http://")).is_err());
     }
 

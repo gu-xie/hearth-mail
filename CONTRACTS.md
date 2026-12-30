@@ -167,43 +167,52 @@ pub trait SecretStore: Send + Sync {
 Config file path on macOS: `~/Library/Application Support/Hearth Mail/config.toml`. Settings UI mirrors this file 1:1.
 
 ```toml
+# Fresh installs default to `active = "off"` with only `jev`, `local`, and `off`
+# classifier profiles (and `local` + `off` drafting profiles) — no hardcoded LAN IP.
 [classifier]
-active = "strix"
-fallback = ["jev"]
+active = "off"
+fallback = []
 timeout_ms = 1500
 min_confidence = 0.6
 ask_before_cloud_fallback = true
 
 [classifier.compare]
 enabled = false
-primary = "strix"
-secondary = "local"
+primary = "local"
+secondary = "off"
 
 [classifier.profiles.jev]
 kind = "jev"
-model = "jev-1.14"
+model = "jev-latest"
 keychain_item = "hearth.jev"
-
-[classifier.profiles.strix]
-kind = "jev_compatible"
-base_url = "http://10.110.30.99:8081"
-model = "clef-flash"
 
 [classifier.profiles.local]
 kind = "jev_compatible"
 base_url = "http://127.0.0.1:11434"
 model = "clef-flash"
 
+[classifier.profiles.off]
+kind = "off"
+
+# Optional user-added custom LAN/remote profile example:
+# [classifier.profiles.studio]
+# kind = "jev_compatible"
+# base_url = "http://192.0.2.10:8081"
+# model = "clef-flash"
+
 [drafting]
-active = "strix"
+active = "off"
 fallback = []
 timeout_ms = 8000
 ask_before_cloud_fallback = true
 
-[drafting.profiles.strix]
+[drafting.profiles.local]
 kind = "openai_compatible"
-base_url = "http://10.110.30.99:8081/v1"
-model = "qwen2.5-14b-instruct"
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen2.5:7b"
+
+[drafting.profiles.off]
+kind = "off"
 
 [notifications]
 enabled = true

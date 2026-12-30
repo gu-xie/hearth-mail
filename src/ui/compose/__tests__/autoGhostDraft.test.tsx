@@ -33,7 +33,7 @@ const LOCAL_BADGE: PrivacyBadge = {
 
 const LAN_BADGE: PrivacyBadge = {
   scope: "on_your_network",
-  host: "10.110.30.99",
+  host: "192.0.2.10",
   label: "Stays on your network",
   leaves_device: true,
   is_cloud: false,

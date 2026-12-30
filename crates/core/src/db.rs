@@ -4761,9 +4761,9 @@ mod tests {
         let entry = NetworkLogEntry {
             id: "net-1".to_string(),
             purpose: NetworkLogPurpose::Classify,
-            provider_id: "strix".to_string(),
+            provider_id: "custom-ai".to_string(),
             method: "POST".to_string(),
-            host: "10.110.30.99".to_string(),
+            host: "192.0.2.10".to_string(),
             path: "/v1/systemone".to_string(),
             status_code: Some(200),
             bytes_sent: 256,
@@ -4801,7 +4801,7 @@ mod tests {
 
         let rows = db.list_network_log(10).unwrap();
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::Classify && r.provider_id == "strix" && !r.throttled));
+        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::Classify && r.provider_id == "custom-ai" && !r.throttled));
         assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::OAuth && r.provider_id == "gmail" && r.throttled && r.retry_attempt == Some(2) && r.repair_count == Some(7)));
     }
 

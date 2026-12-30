@@ -41,12 +41,6 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
         model: "jev-latest",
         keychain_item: "hearth.jev",
       },
-      strix: {
-        kind: "jev_compatible",
-        base_url: "http://10.110.30.99:8081",
-        model: "clef-flash",
-        keychain_item: null,
-      },
       local: {
         kind: "jev_compatible",
         base_url: "http://127.0.0.1:11434",

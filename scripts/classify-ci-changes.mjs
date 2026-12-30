@@ -43,6 +43,7 @@ export const AUXILIARY_SCRIPT_OR_WORKFLOW_EXACT_PATHS = new Set([
   "scripts/bump-version.mjs",
   "scripts/check-oauth-release-wiring.mjs",
   "scripts/check-pr-issue.mjs",
+  "scripts/check-private-ips.mjs",
   "scripts/make-updater-manifest.mjs",
   ".github/workflows/pages.yml",
   ".github/workflows/pr-issue-check.yml",

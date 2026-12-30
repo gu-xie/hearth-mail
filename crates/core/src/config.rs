@@ -881,15 +881,6 @@ impl Default for ClassifierConfig {
             },
         );
         profiles.insert(
-            "strix".to_string(),
-            ClassifierProfile {
-                kind: ClassifierProfileKind::JevCompatible,
-                base_url: Some("http://10.110.30.99:8081".to_string()),
-                model: Some("clef-flash".to_string()),
-                keychain_item: None,
-            },
-        );
-        profiles.insert(
             "local".to_string(),
             ClassifierProfile {
                 kind: ClassifierProfileKind::JevCompatible,
@@ -1644,7 +1635,7 @@ keychain_item = "hearth.jev"
 
 [classifier.profiles.strix]
 kind = "jev_compatible"
-base_url = "http://10.110.30.99:8081"
+base_url = "http://studio.local:8081"
 model = "clef-flash"
 
 [classifier.profiles.local]
@@ -1659,7 +1650,7 @@ timeout_ms = 8000
 
 [drafting.profiles.strix]
 kind = "openai_compatible"
-base_url = "http://10.110.30.99:8081/v1"
+base_url = "http://studio.local:8081/v1"
 model = "qwen2.5-14b-instruct"
 
 [notifications]
@@ -1914,6 +1905,121 @@ load_remote_images_by_default = false
         save_config(&path, &cfg).expect("save config");
         let loaded = load_config(&path).expect("load config");
         assert_eq!(cfg, loaded);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fresh_default_config_has_no_private_lan_ip_or_lan_profile() {
+        let missing_path = std::env::temp_dir()
+            .join(format!("hearth-fresh-cfg-{}", uuid::Uuid::new_v4()))
+            .join("config.toml");
+        let configs = [
+            AppConfig::default(),
+            parse_config("").expect("empty config.toml parses"),
+            load_or_default_config(&missing_path).expect("missing config.toml falls back to default"),
+        ];
+
+        for cfg in &configs {
+            validate_config(cfg).expect("default config validates");
+            assert_eq!(cfg.classifier.active, "off");
+            assert!(cfg.classifier.fallback.is_empty());
+            assert_eq!(cfg.drafting.active, "off");
+            assert!(cfg.drafting.fallback.is_empty());
+            assert!(
+                !cfg.classifier.profiles.contains_key("strix"),
+                "default config must not ship a hardcoded LAN profile"
+            );
+
+            for (id, profile) in &cfg.classifier.profiles {
+                let badge = classifier_profile_privacy_badge(profile).expect("privacy badge");
+                assert_ne!(
+                    badge.scope,
+                    PrivacyScope::OnYourNetwork,
+                    "default classifier profile '{id}' must not target a private LAN host"
+                );
+                if let Some(url) = &profile.base_url {
+                    let parsed = url::Url::parse(url).expect("valid url");
+                    if let Some(host) = parsed.host_str() {
+                        if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+                            assert!(
+                                !ip.is_private(),
+                                "default classifier profile '{id}' must not contain RFC 1918 IP {ip}"
+                            );
+                        }
+                    }
+                }
+            }
+
+            for (id, profile) in &cfg.drafting.profiles {
+                let badge = draft_profile_privacy_badge(profile).expect("privacy badge");
+                assert_ne!(
+                    badge.scope,
+                    PrivacyScope::OnYourNetwork,
+                    "default drafting profile '{id}' must not target a private LAN host"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn existing_saved_custom_classifier_endpoint_survives_load_and_round_trip() {
+        let saved_toml = r#"
+[classifier]
+active = "custom-lan"
+fallback = ["strix", "local"]
+timeout_ms = 2000
+min_confidence = 0.7
+
+[classifier.profiles.custom-lan]
+kind = "jev_compatible"
+base_url = "http://192.0.2.10:8081"
+model = "clef-flash"
+
+[classifier.profiles.strix]
+kind = "jev_compatible"
+base_url = "http://192.0.2.20:8081"
+model = "clef-flash"
+
+[classifier.profiles.local]
+kind = "jev_compatible"
+base_url = "http://127.0.0.1:11434"
+model = "clef-flash"
+
+[drafting]
+active = "custom-lan"
+fallback = []
+timeout_ms = 8000
+
+[drafting.profiles.custom-lan]
+kind = "openai_compatible"
+base_url = "http://192.0.2.10:8081/v1"
+model = "qwen2.5:7b"
+"#;
+        let dir =
+            std::env::temp_dir().join(format!("hearth-custom-cfg-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        fs::write(&path, saved_toml).expect("write saved config.toml");
+
+        let loaded = load_or_default_config(&path).expect("load existing saved config");
+        assert_eq!(loaded.classifier.active, "custom-lan");
+        assert_eq!(loaded.classifier.fallback, vec!["strix", "local"]);
+        assert_eq!(
+            loaded.classifier.profiles["custom-lan"].base_url.as_deref(),
+            Some("http://192.0.2.10:8081")
+        );
+        assert_eq!(
+            loaded.classifier.profiles["strix"].base_url.as_deref(),
+            Some("http://192.0.2.20:8081")
+        );
+        assert_eq!(
+            loaded.drafting.profiles["custom-lan"].base_url.as_deref(),
+            Some("http://192.0.2.10:8081/v1")
+        );
+
+        save_config(&path, &loaded).expect("re-save loaded config");
+        let reloaded = load_config(&path).expect("reload re-saved config");
+        assert_eq!(reloaded, loaded);
         let _ = fs::remove_dir_all(&dir);
     }
 
