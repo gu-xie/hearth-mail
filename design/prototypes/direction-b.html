@@ -750,17 +750,17 @@ const THREADS = [
   {
     id: 't4', accountId: 'work', category: 'important', unread: false, starred: true, archived: false,
     sender: 'Kieran Brooks', senderEmail: 'kieran@pinecone.studio', time: 'Yesterday',
-    subject: 'Hardware lab: Strix Halo inference box static IP moved to .99',
-    snippet: 'Updated Clef-flash endpoint is now http://10.110.30.99:8081 — 18ms p50.',
+    subject: 'Hardware lab: Strix Halo inference box static IP moved to .10',
+    snippet: 'Updated Clef-flash endpoint is now http://192.0.2.10:8081 — 18ms p50.',
     confidence: 0.91,
     messages: [
-      { from: 'Kieran Brooks', email: 'kieran@pinecone.studio', time: 'Yesterday, 6:12 PM', body: `Team,\n\nThe studio Strix Halo box now sits at 10.110.30.99:8081 serving clef-flash and qwen2.5-14b-instruct. Latency from the MacBooks on the VLAN is ~18ms p50.\n\n— Kieran` }
+      { from: 'Kieran Brooks', email: 'kieran@pinecone.studio', time: 'Yesterday, 6:12 PM', body: `Team,\n\nThe studio Strix Halo box now sits at 192.0.2.10:8081 serving clef-flash and qwen2.5-14b-instruct. Latency from the MacBooks on the VLAN is ~18ms p50.\n\n— Kieran` }
     ],
     drafts: {
-      concise: `Thanks Kieran — updated my strix profile to 10.110.30.99:8081.`,
+      concise: `Thanks Kieran — updated my strix profile to 192.0.2.10:8081.`,
       warm: `Awesome, thanks Kieran! Switched over and getting crisp 18ms responses over LAN.`,
       formal: `Thank you for the update, Kieran.`,
-      direct: `Updated to 10.110.30.99:8081.`
+      direct: `Updated to 192.0.2.10:8081.`
     }
   },
   {
@@ -799,19 +799,19 @@ const THREADS = [
 ];
 
 const PROFILES = [
-  { id: 'strix', name: 'strix', model: 'clef-flash', url: 'http://10.110.30.99:8081', scope: 'on_your_network', badge: 'Stays on your network', latency: 18 },
+  { id: 'strix', name: 'strix', model: 'clef-flash', url: 'http://192.0.2.10:8081', scope: 'on_your_network', badge: 'Stays on your network', latency: 18 },
   { id: 'local', name: 'local', model: 'ollama / clef-flash', url: 'http://127.0.0.1:11434', scope: 'on_this_mac', badge: 'Stays on this Mac', latency: 42 },
   { id: 'jev', name: 'jev', model: 'jev-1.14', url: 'https://api.jev.ai', scope: 'external_host', badge: 'Sends email text to api.jev.ai', latency: 164 }
 ];
 
 const NET_LOG = [
-  { ts: '10:42:09', dest: '10.110.30.99:8081/v1/decide', provider: 'strix', purpose: 'classify', bytes: '1.4 KB / 310 B', ms: 18, scope: 'on_your_network' },
+  { ts: '10:42:09', dest: '192.0.2.10:8081/v1/decide', provider: 'strix', purpose: 'classify', bytes: '1.4 KB / 310 B', ms: 18, scope: 'on_your_network' },
   { ts: '10:42:04', dest: 'gmail.googleapis.com/history', provider: 'work', purpose: 'mail_sync', bytes: '420 B / 8.2 KB', ms: 112, scope: 'external_host' },
   { ts: '09:58:12', dest: '127.0.0.1:11434/api/decide', provider: 'local', purpose: 'classify', bytes: '980 B / 264 B', ms: 41, scope: 'on_this_mac' },
   { ts: '09:14:22', dest: 'graph.microsoft.com/delta', provider: 'outlook', purpose: 'mail_sync', bytes: '390 B / 5.9 KB', ms: 138, scope: 'external_host' },
   { ts: 'Yesterday', dest: 'api.jev.ai/v1/decide', provider: 'jev', purpose: 'classify', bytes: '1.2 KB / 340 B', ms: 164, scope: 'external_host' },
   { ts: 'Yesterday', dest: 'oauth2.googleapis.com/token', provider: 'personal', purpose: 'oauth', bytes: '510 B / 1.3 KB', ms: 94, scope: 'external_host' },
-  { ts: 'Yesterday', dest: '10.110.30.99:8081/v1/draft', provider: 'strix', purpose: 'draft', bytes: '1.7 KB / 410 B', ms: 29, scope: 'on_your_network' }
+  { ts: 'Yesterday', dest: '192.0.2.10:8081/v1/draft', provider: 'strix', purpose: 'draft', bytes: '1.7 KB / 410 B', ms: 29, scope: 'on_your_network' }
 ];
 
 const state = {

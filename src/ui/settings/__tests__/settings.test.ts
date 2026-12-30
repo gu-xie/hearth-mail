@@ -96,7 +96,7 @@ describe("Settings profile CRUD & secret stripping", () => {
   it("adds, renames, duplicates, and deletes classifier profiles cleanly", () => {
     const added = upsertClassifierProfile(DEFAULT_APP_CONFIG, "lan-backup", {
       kind: "jev_compatible",
-      base_url: "http://192.168.1.5:8081",
+      base_url: "http://192.0.2.5:8081",
       model: "clef-flash",
       keychain_item: null,
     });
@@ -104,12 +104,12 @@ describe("Settings profile CRUD & secret stripping", () => {
 
     const renamed = upsertClassifierProfile(
       added,
-      "strix-main",
-      added.classifier.profiles.strix,
-      "strix",
+      "lan-main",
+      added.classifier.profiles["lan-backup"],
+      "lan-backup",
     );
-    expect(renamed.classifier.profiles.strix).toBeUndefined();
-    expect(renamed.classifier.profiles["strix-main"]).toBeDefined();
+    expect(renamed.classifier.profiles["lan-backup"]).toBeUndefined();
+    expect(renamed.classifier.profiles["lan-main"]).toBeDefined();
 
     const dup = duplicateClassifierProfile(renamed, "jev");
     expect(dup.newId).toBe("jev-copy");
@@ -126,7 +126,7 @@ describe("Settings profile CRUD & secret stripping", () => {
   it("duplicates and deletes drafting profiles cleanly", () => {
     const added = upsertDraftProfile(DEFAULT_APP_CONFIG, "strix", {
       kind: "openai_compatible",
-      base_url: "http://10.110.30.99:8081/v1",
+      base_url: "http://192.0.2.10:8081/v1",
       model: "qwen2.5-14b-instruct",
       keychain_item: "hearth.draft.strix",
     });
@@ -191,7 +191,12 @@ describe("Fallback chain reordering & validation", () => {
     expect(
       isClassifierProfileBlockedByLocalOnly(
         localOnlyConfig,
-        localOnlyConfig.classifier.profiles.strix,
+        {
+          kind: "jev_compatible",
+          base_url: "http://studio.local:8081",
+          model: "clef-flash",
+          keychain_item: null,
+        },
       ),
     ).toBe(false);
     expect(
@@ -227,12 +232,35 @@ describe("SettingsPanel SSR smoke tests", () => {
     expect(html).toContain("Updates");
     expect(html.slice(0, html.indexOf("</header>"))).not.toContain("config.toml");
     expect(html).toContain("Stays on this Mac");
-    expect(html).toContain("Stays on your network");
+    expect(html).not.toContain("Stays on your network");
     expect(html).toContain("Sends email text");
     expect(html).not.toContain("Sends email text to ");
     expect(html).toContain("api.openai.com");
     expect(html).toContain("Save to Keychain");
     expect(html).toContain("Test connection");
+
+    const lanHtml = renderToStaticMarkup(
+      createElement(SettingsPanel, {
+        config: {
+          ...DEFAULT_APP_CONFIG,
+          classifier: {
+            ...DEFAULT_APP_CONFIG.classifier,
+            profiles: {
+              ...DEFAULT_APP_CONFIG.classifier.profiles,
+              homelab: {
+                kind: "jev_compatible",
+                base_url: "http://studio.local:8081",
+                model: "clef-flash",
+                keychain_item: null,
+              },
+            },
+          },
+        },
+        initialTab: "ai",
+        autoSave: false,
+      }),
+    );
+    expect(lanHtml).toContain("Stays on your network");
   });
 
   it("maps legacy initialTab='classification' and 'drafting' to the unified AI section", () => {

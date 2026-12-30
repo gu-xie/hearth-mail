@@ -1407,20 +1407,20 @@ const INITIAL_THREADS = [
   {
     id: 't4', accountId: 'work', category: 'important', unread: false, starred: true, archived: false,
     sender: 'Kieran Brooks', senderEmail: 'kieran@pinecone.studio', time: 'Yesterday',
-    subject: 'Hardware lab: Strix Halo inference box static IP moved to .99',
-    snippet: 'Updated Clef-flash endpoint is now http://10.110.30.99:8081 — 18ms p50.',
+    subject: 'Hardware lab: Strix Halo inference box static IP moved to .10',
+    snippet: 'Updated Clef-flash endpoint is now http://192.0.2.10:8081 — 18ms p50.',
     confidence: 0.91, provider: 'strix',
     messages: [
       {
         from: 'Kieran Brooks', email: 'kieran@pinecone.studio', time: 'Yesterday, 6:12 PM',
-        body: `Team,\n\nThe studio Strix Halo box now sits at 10.110.30.99:8081 serving clef-flash and qwen2.5-14b-instruct. Latency from the MacBooks on the VLAN is ~18ms p50.\n\nUpdate your config.toml profile URL if you hadn't already.\n\n— Kieran`
+        body: `Team,\n\nThe studio Strix Halo box now sits at 192.0.2.10:8081 serving clef-flash and qwen2.5-14b-instruct. Latency from the MacBooks on the VLAN is ~18ms p50.\n\nUpdate your config.toml profile URL if you hadn't already.\n\n— Kieran`
       }
     ],
     drafts: {
-      concise: `Thanks Kieran — updated my strix profile to 10.110.30.99:8081 and seeing 18ms on health check.`,
+      concise: `Thanks Kieran — updated my strix profile to 192.0.2.10:8081 and seeing 18ms on health check.`,
       warm: `Awesome, thanks Kieran! Switched my strix profile over and getting crisp 18ms responses over LAN.`,
       formal: `Thank you for the update, Kieran. My local configuration has been updated to the new endpoint.`,
-      direct: `Updated to 10.110.30.99:8081, health check passed at 18ms.`
+      direct: `Updated to 192.0.2.10:8081, health check passed at 18ms.`
     }
   },
   {
@@ -1504,7 +1504,7 @@ const INITIAL_THREADS = [
 const INITIAL_PROFILES = [
   {
     id: 'strix', name: 'strix', model: 'clef-flash', kind: 'jev_compatible',
-    url: 'http://10.110.30.99:8081', scope: 'on_your_network', badge: 'Stays on your network', latency: 18
+    url: 'http://192.0.2.10:8081', scope: 'on_your_network', badge: 'Stays on your network', latency: 18
   },
   {
     id: 'local', name: 'local', model: 'ollama / clef-flash', kind: 'jev_compatible',
@@ -1517,9 +1517,9 @@ const INITIAL_PROFILES = [
 ];
 
 const INITIAL_NETWORK_LOG = [
-  { ts: '10:42:09', dest: '10.110.30.99:8081', path: '/v1/decide', provider: 'strix', purpose: 'classify', bytes: '1.4 KB / 310 B', ms: 18, status: 200, scope: 'on_your_network' },
+  { ts: '10:42:09', dest: '192.0.2.10:8081', path: '/v1/decide', provider: 'strix', purpose: 'classify', bytes: '1.4 KB / 310 B', ms: 18, status: 200, scope: 'on_your_network' },
   { ts: '10:42:04', dest: 'gmail.googleapis.com', path: '/gmail/v1/users/me/history', provider: 'work (gmail)', purpose: 'mail_sync', bytes: '420 B / 8.2 KB', ms: 112, status: 200, scope: 'external_host' },
-  { ts: '10:15:33', dest: '10.110.30.99:8081', path: '/v1/decide', provider: 'strix', purpose: 'classify', bytes: '1.1 KB / 298 B', ms: 19, status: 200, scope: 'on_your_network' },
+  { ts: '10:15:33', dest: '192.0.2.10:8081', path: '/v1/decide', provider: 'strix', purpose: 'classify', bytes: '1.1 KB / 298 B', ms: 19, status: 200, scope: 'on_your_network' },
   { ts: '09:58:12', dest: '127.0.0.1:11434', path: '/api/decide', provider: 'local', purpose: 'classify', bytes: '980 B / 264 B', ms: 41, status: 200, scope: 'on_this_mac' },
   { ts: '09:14:22', dest: 'graph.microsoft.com', path: '/v1.0/me/messages/delta', provider: 'outlook', purpose: 'mail_sync', bytes: '390 B / 5.9 KB', ms: 138, status: 200, scope: 'external_host' },
   { ts: 'Yesterday', dest: 'api.jev.ai', path: '/v1/decide', provider: 'jev', purpose: 'classify', bytes: '1.2 KB / 340 B', ms: 164, status: 200, scope: 'external_host' },

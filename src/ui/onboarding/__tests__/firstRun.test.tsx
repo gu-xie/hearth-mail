@@ -93,30 +93,33 @@ describe("first-run wizard: when to show it", () => {
 describe("first-run wizard: AI mode & config helpers", () => {
   it("maps each mode to the stock profile by its privacy scope", () => {
     expect(profileForMode(DEFAULT_APP_CONFIG, "this_mac")).toBe("local");
-    expect(profileForMode(DEFAULT_APP_CONFIG, "network")).toBe("strix");
+    expect(profileForMode(DEFAULT_APP_CONFIG, "network")).toBeNull();
     expect(profileForMode(DEFAULT_APP_CONFIG, "cloud")).toBe("jev");
     expect(profileForMode(DEFAULT_APP_CONFIG, "off")).toBe("off");
     expect(currentAiMode(DEFAULT_APP_CONFIG)).toBe("off");
   });
 
-  it("finds a renamed profile and reports modes with no profile", () => {
-    const { strix, ...rest } = DEFAULT_APP_CONFIG.classifier.profiles;
+  it("finds a user-configured LAN profile and reports modes with no profile", () => {
     const cfg: AppConfig = {
       ...DEFAULT_APP_CONFIG,
       classifier: {
         ...DEFAULT_APP_CONFIG.classifier,
-        profiles: { ...rest, homelab: { ...strix, base_url: "http://192.168.1.20:8081" } },
+        profiles: {
+          ...DEFAULT_APP_CONFIG.classifier.profiles,
+          homelab: {
+            kind: "jev_compatible",
+            base_url: "http://homelab.local:8081",
+            model: "clef-flash",
+            keychain_item: null,
+          },
+        },
       },
     };
     expect(profileForMode(cfg, "network")).toBe("homelab");
 
-    const noLan: AppConfig = {
-      ...DEFAULT_APP_CONFIG,
-      classifier: { ...DEFAULT_APP_CONFIG.classifier, profiles: rest },
-    };
-    const network = aiModeOptions(noLan).find((o) => o.mode === "network");
+    const network = aiModeOptions(DEFAULT_APP_CONFIG).find((o) => o.mode === "network");
     expect(network?.profileId).toBeNull();
-    expect(() => applyAiMode(noLan, "network", false)).toThrow(/No AI profile/);
+    expect(() => applyAiMode(DEFAULT_APP_CONFIG, "network", false)).toThrow(/No AI profile/);
   });
 
   it("switches the active classifier, falls back only to off and stores local-only", () => {
@@ -127,6 +130,15 @@ describe("first-run wizard: AI mode & config helpers", () => {
           ...DEFAULT_APP_CONFIG.classifier,
           fallback: ["jev", "off"],
           compare: { enabled: true, primary: "local", secondary: "jev" },
+          profiles: {
+            ...DEFAULT_APP_CONFIG.classifier.profiles,
+            strix: {
+              kind: "jev_compatible",
+              base_url: "http://studio.local:8081",
+              model: "clef-flash",
+              keychain_item: null,
+            },
+          },
         },
       },
       "network",
@@ -184,13 +196,13 @@ describe("first-run wizard: AI mode & config helpers", () => {
     const local = applyClassifierChoice(DEFAULT_APP_CONFIG, {
       choice: "local",
       localOnly: true,
-      localBaseUrl: "http://192.168.1.50:8081",
+      localBaseUrl: "http://homelab.local:8081",
       localModel: "qwen2.5:7b",
     });
     expect(local.classifier.active).toBe("local");
     expect(local.classifier.profiles.local).toEqual({
       kind: "jev_compatible",
-      base_url: "http://192.168.1.50:8081",
+      base_url: "http://homelab.local:8081",
       model: "qwen2.5:7b",
       keychain_item: null,
     });

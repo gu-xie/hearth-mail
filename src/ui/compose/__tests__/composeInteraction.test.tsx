@@ -798,7 +798,7 @@ async function flushAsync() {
     const send = vi.fn(async () => undefined);
     const lanBadge: PrivacyBadge = {
       scope: "on_your_network",
-      host: "10.110.30.99",
+      host: "192.0.2.10",
       label: "Stays on your network",
       leaves_device: true,
       is_cloud: false,
@@ -821,7 +821,7 @@ async function flushAsync() {
     const footerPill = container.querySelector('.ai-draft-footer [data-privacy-scope="on_your_network"]');
     expect(footerPill).not.toBeNull();
     expect(footerPill?.textContent).toContain("Stays on your network");
-    expect(footerPill?.textContent).not.toContain("10.110.30.99");
+    expect(footerPill?.textContent).not.toContain("192.0.2.10");
     expect(container.querySelector(".ai-draft-banner")).toBeNull();
     expect(container.querySelector(".ai-draft-confirm")).toBeNull();
 

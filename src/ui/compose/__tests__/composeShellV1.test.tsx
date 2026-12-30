@@ -51,7 +51,7 @@ const LOCAL_MAC_BADGE: PrivacyBadge = {
 
 const LAN_BADGE: PrivacyBadge = {
   scope: "on_your_network",
-  host: "10.0.0.42",
+  host: "192.0.2.10",
   label: "Stays on your network",
   leaves_device: true,
   is_cloud: false,

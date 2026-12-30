@@ -21,7 +21,7 @@ import {
 
 const LAN_BADGE: PrivacyBadge = {
   scope: "on_your_network",
-  host: "192.168.10.20",
+  host: "studio.local",
   label: "Stays on your network",
   leaves_device: true,
   is_cloud: false,
@@ -64,7 +64,7 @@ function makeLanDraftingConfig(overrides: Partial<AppConfig["drafting"]> = {}): 
         ...DEFAULT_APP_CONFIG.drafting.profiles,
         lan: {
           kind: "openai_compatible",
-          base_url: "http://192.168.10.20:11434/v1",
+          base_url: "http://studio.local:11434/v1",
           model: "qwen2.5:7b",
           keychain_item: null,
         },

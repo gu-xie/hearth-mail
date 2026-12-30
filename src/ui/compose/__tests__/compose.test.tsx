@@ -167,7 +167,7 @@ describe("Workstream F: Compose & AI Draft UI", () => {
 
       const lan = resolvePrivacyBadge({
         scope: "on_your_network",
-        host: "10.110.30.99",
+        host: "192.0.2.10",
         label: "Stays on your network",
         leaves_device: true,
         is_cloud: false,
@@ -240,7 +240,7 @@ describe("Workstream F: Compose & AI Draft UI", () => {
     it("renders ReplyDraftCard with v1 shell, collapsed Cc/Bcc, always-visible footer privacy pill, and explicit Send", () => {
       const lanBadge: PrivacyBadge = {
         scope: "on_your_network",
-        host: "10.110.30.99",
+        host: "192.0.2.10",
         label: "Stays on your network",
         leaves_device: true,
         is_cloud: false,
@@ -291,7 +291,7 @@ describe("Workstream F: Compose & AI Draft UI", () => {
           initialBody="Draft body"
           privacyBadge={{
             scope: "on_your_network",
-            host: "10.110.30.99",
+            host: "192.0.2.10",
             label: "Stays on your network",
             leaves_device: true,
             is_cloud: false,
@@ -347,7 +347,7 @@ describe("Workstream F: Compose & AI Draft UI", () => {
         <PrivacyBadgePill
           badge={{
             scope: "on_your_network",
-            host: "10.110.30.99",
+            host: "192.0.2.10",
             label: "Stays on your network",
             leaves_device: true,
             is_cloud: false,
@@ -356,7 +356,7 @@ describe("Workstream F: Compose & AI Draft UI", () => {
       );
       expect(lanHtml).toContain('data-privacy-scope="on_your_network"');
       expect(lanHtml).toContain("badge-lan");
-      expect(lanHtml).toContain("10.110.30.99");
+      expect(lanHtml).toContain("192.0.2.10");
 
       const cloudHtml = renderToStaticMarkup(
         <PrivacyBadgePill

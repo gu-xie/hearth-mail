@@ -212,6 +212,7 @@ describe("classify-ci-changes", () => {
         "scripts/make-updater-manifest.mjs",
         "scripts/bump-version.mjs",
         "scripts/check-pr-issue.mjs",
+        "scripts/check-private-ips.mjs",
         "scripts/check-oauth-release-wiring.mjs",
         "scripts/__tests__/contrast.test.ts",
         ".github/workflows/pages.yml",

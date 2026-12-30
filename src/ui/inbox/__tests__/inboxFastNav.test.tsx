@@ -1049,7 +1049,7 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
       {
         id: "acc-personal",
         provider: "gmail",
-        email: "guxie04@gmail.com",
+        email: "alex.personal@example.com",
         display_name: null,
         created_at: "2026-12-14T09:00:00Z",
         updated_at: "2026-12-14T09:00:00Z",
@@ -1057,7 +1057,7 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
       {
         id: "acc-work",
         provider: "gmail",
-        email: "znender@gmail.com",
+        email: "alex.work@example.com",
         display_name: null,
         created_at: "2026-12-14T09:00:00Z",
         updated_at: "2026-12-14T09:00:00Z",
@@ -1161,7 +1161,7 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     const inboxBarEmails = Array.from(
       container.querySelectorAll<HTMLElement>(".row-account-bar"),
     ).map((el) => el.getAttribute("title"));
-    expect(inboxBarEmails).toEqual(["guxie04@gmail.com", "znender@gmail.com"]);
+    expect(inboxBarEmails).toEqual(["alex.personal@example.com", "alex.work@example.com"]);
 
     const spamNav = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-spam-nav"]')!;
     expect(spamNav.querySelector(".count-pill")).toBeNull();
@@ -1179,9 +1179,9 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
       container.querySelectorAll<HTMLElement>(".row-account-bar"),
     ).map((el) => el.getAttribute("title"));
     expect(spamBarEmails).toEqual([
-      "guxie04@gmail.com",
-      "guxie04@gmail.com",
-      "znender@gmail.com",
+      "alex.personal@example.com",
+      "alex.personal@example.com",
+      "alex.work@example.com",
     ]);
   });
 });

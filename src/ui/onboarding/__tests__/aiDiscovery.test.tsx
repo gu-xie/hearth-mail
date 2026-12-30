@@ -30,7 +30,7 @@ const macBadge = {
 };
 const lanBadge = {
   scope: "on_your_network" as const,
-  host: "10.110.30.99",
+  host: "192.0.2.10",
   label: "Stays on your network",
   leaves_device: true,
   is_cloud: false,
@@ -48,14 +48,14 @@ const ollama: DiscoveredAiServer = {
 };
 
 const lanLlama: DiscoveredAiServer = {
-  base_url: "http://10.110.30.99:8081",
+  base_url: "http://192.0.2.10:8081",
   kind: "llama_cpp",
   label: "llama.cpp",
   models: ["clef-flash"],
   latency_ms: 9,
   badge: lanBadge,
-  classifier_url: "http://10.110.30.99:8081/v1/chat/completions",
-  drafting_url: "http://10.110.30.99:8081/v1",
+  classifier_url: "http://192.0.2.10:8081/v1/chat/completions",
+  drafting_url: "http://192.0.2.10:8081/v1",
 };
 
 const emptyServer: DiscoveredAiServer = {
@@ -111,7 +111,7 @@ describe("AI server discovery: applying a model", () => {
   it("picks a fresh id when the name is taken by another URL", () => {
     const first = applyDiscoveredServer(DEFAULT_APP_CONFIG, lanLlama, "clef-flash", "classification");
     expect(first.profileId).toBe("llamacpp-lan");
-    const other = { ...lanLlama, classifier_url: "http://10.0.0.7:8081/v1/chat/completions" };
+    const other = { ...lanLlama, classifier_url: "http://192.0.2.11:8081/v1/chat/completions" };
     const second = applyDiscoveredServer(first.config, other, "clef-flash", "classification");
     expect(second.profileId).toBe("llamacpp-lan-2");
   });
@@ -128,7 +128,7 @@ describe("AI server discovery: applying a model", () => {
     expect(config.drafting.active).toBe("llamacpp-lan");
     expect(config.drafting.profiles["llamacpp-lan"]).toEqual({
       kind: "openai_compatible",
-      base_url: "http://10.110.30.99:8081/v1",
+      base_url: "http://192.0.2.10:8081/v1",
       model: "clef-flash",
       keychain_item: null,
     });
@@ -154,7 +154,15 @@ describe("AI server discovery: applying a model", () => {
     const { config } = applyDiscoveredServer(DEFAULT_APP_CONFIG, ollama, "qwen2.5:7b", "classification");
     expect(profileForMode(config, "this_mac")).toBe("ollama-mac");
     expect(applyAiMode(config, "this_mac", true).classifier.active).toBe("ollama-mac");
-    expect(profileForMode(config, "network")).toBe("strix");
+    expect(profileForMode(config, "network")).toBeNull();
+    const mdnsLan: DiscoveredAiServer = {
+      ...lanLlama,
+      base_url: "http://studio.local:8081",
+      classifier_url: "http://studio.local:8081/v1/chat/completions",
+      drafting_url: "http://studio.local:8081/v1",
+    };
+    const { config: withLan } = applyDiscoveredServer(config, mdnsLan, "clef-flash", "classification");
+    expect(profileForMode(withLan, "network")).toBe("llamacpp-lan");
   });
 
   afterEach(() => {
@@ -167,8 +175,8 @@ describe("AI server discovery: applying a model", () => {
       describeDiscovery({ host: "127.0.0.1", badge: macBadge, probed: ["127.0.0.1:11434"], servers: [] }),
     ).toContain("No AI servers found on this Mac (tried 1 port)");
     expect(
-      describeDiscovery({ host: "10.110.30.99", badge: lanBadge, probed: ["10.110.30.99:8081"], servers: [] }),
-    ).toContain("No AI servers found on 10.110.30.99 (tried 1 port)");
+      describeDiscovery({ host: "192.0.2.10", badge: lanBadge, probed: ["192.0.2.10:8081"], servers: [] }),
+    ).toContain("No AI servers found on 192.0.2.10 (tried 1 port)");
 
     setPlatformOverrideForTest("windows");
     expect(describeDiscovery(result)).toBe("Found 2 AI servers on this PC.");
