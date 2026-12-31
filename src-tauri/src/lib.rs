@@ -22,6 +22,7 @@ pub mod macos_install;
 pub mod mailto;
 pub mod notifications;
 pub mod onboarding;
+pub mod platform_events;
 pub mod popout;
 pub mod profile_portability;
 pub mod repair;
@@ -31,6 +32,7 @@ pub mod send_lock;
 pub mod smoke;
 pub mod state;
 pub mod storage;
+pub mod sync_retry;
 pub mod sync_scheduler;
 pub mod thread_summary;
 pub mod tray;
@@ -90,6 +92,8 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "switch_account_to_app_password",
     "list_imap_account_configs",
     "trigger_sync",
+    "get_sync_status",
+    "notify_sync_trigger",
     "check_account_connection",
     "list_categories",
     "list_threads",
@@ -672,6 +676,7 @@ struct QuitCleanupGuard;
 
 impl Drop for QuitCleanupGuard {
     fn drop(&mut self) {
+        platform_events::cleanup_platform_observers();
         lifecycle::cleanup_on_quit();
     }
 }
@@ -691,7 +696,10 @@ pub(crate) fn start_unlocked_runtime(app_handle: &tauri::AppHandle, state: AppSt
     );
     // #121: any queued mutation left in `in_flight` after a prior crash or force-quit
     // must return to `pending` so the scheduler drains it on startup.
-    let _ = hearth_ops::OpEngine::new(state.db.clone()).recover_in_flight_ops();
+    let op_engine = hearth_ops::OpEngine::new(state.db.clone());
+    let _ = op_engine.recover_in_flight_ops();
+    // Recover any legacy transient `failed` ops back to `pending` so local changes are never lost.
+    let _ = op_engine.recover_transient_failed_ops(chrono::Utc::now());
     // Phase 2 (AC 49): prune stale send_queue_attachments pins, released unpinned rows, and 0-ref blobs.
     let _ = hearth_core::sweep_startup_orphans(&state.db);
     state.sync_account_recovery_manifest();
@@ -736,7 +744,18 @@ pub(crate) fn start_unlocked_runtime(app_handle: &tauri::AppHandle, state: AppSt
         });
     }
     let scheduler = sync_scheduler::SyncScheduler::spawn(state.clone(), Arc::clone(&sink));
-    state.set_sync_scheduler_sender(scheduler.sender());
+    let scheduler_tx = scheduler.sender();
+    state.set_sync_scheduler_sender(scheduler_tx.clone());
+    {
+        let wake_tx = scheduler_tx.clone();
+        platform_events::register_wake_listener(Arc::new(move || {
+            let _ = wake_tx.try_send(sync_scheduler::SyncTrigger::SystemWake);
+        }));
+        let net_tx = scheduler_tx;
+        platform_events::register_network_listener(Arc::new(move |reachable| {
+            let _ = net_tx.try_send(sync_scheduler::SyncTrigger::NetworkChanged { reachable });
+        }));
+    }
     app_handle.manage(scheduler);
     send_dispatcher::install_system_wake_observer(Arc::clone(&state.send_dispatcher_notify));
     let dispatcher = send_dispatcher::SendDispatcher::spawn(state.clone(), Arc::clone(&sink));
@@ -1120,6 +1139,8 @@ pub fn run() {
             commands::switch_account_to_app_password,
             commands::list_imap_account_configs,
             commands::trigger_sync,
+            commands::get_sync_status,
+            commands::notify_sync_trigger,
             commands::check_account_connection,
             commands::list_categories,
             commands::list_threads,
@@ -1425,6 +1446,7 @@ mod tests {
 
         let events = [
             events::EVENT_SYNC_PROGRESS,
+            events::EVENT_SYNC_HEALTH_CHANGED,
             events::EVENT_THREAD_UPDATED,
             events::EVENT_OP_STATUS,
             events::EVENT_NETWORK_LOGGED,

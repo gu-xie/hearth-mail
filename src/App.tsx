@@ -143,6 +143,7 @@ import type { MeetingPrepBrief } from "./ui/calendar/CalendarWorkspace";
 import { useLiveAppEvents } from "./app/useLiveAppEvents";
 import { useScheduledAndOutbox } from "./app/useScheduledAndOutbox";
 import { useSenderRulesAndClassify } from "./app/useSenderRulesAndClassify";
+import { useSyncWakeTriggers } from "./app/useSyncWakeTriggers";
 import { useWindowMenusAndZoom } from "./app/useWindowMenusAndZoom";
 
 const ComposeModal = lazy(() =>
@@ -1081,6 +1082,11 @@ function MainApp() {
                   retryAtMs: computeRetryAtMs(null, classified.retryAfterSecs, nowMs),
                   message: classified.message || null,
                   reconnectRequired: classified.kind === "auth_dead_token",
+                  needsUserAction: classified.kind === "auth_dead_token",
+                  actionReason:
+                    classified.kind === "auth_dead_token"
+                      ? "auth_reconnect_required"
+                      : null,
                 },
                 nowMs,
               );
@@ -1149,6 +1155,10 @@ function MainApp() {
     openInstalledReleaseNotes,
     handleSyncNow,
     onOpenMainCompose: handleOpenMainComposeFromMailto,
+  });
+
+  useSyncWakeTriggers({
+    enabled: tauri && !showDemoData && storageStatus.status === "ready",
   });
 
   useLiveAppEvents({

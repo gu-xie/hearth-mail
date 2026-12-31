@@ -87,6 +87,8 @@ pub struct OpStatusEvent {
     pub retry_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reverted: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retrying_silently: bool,
 }
 
 fn is_false(v: &bool) -> bool {

@@ -527,6 +527,11 @@ pub async fn classify_backlog_with_sink(
         retry_at: None,
         error: None,
         repair_count: None,
+        retrying_silently: false,
+        needs_user_action: false,
+        action_reason: None,
+        first_failed_at: None,
+        consecutive_failures: None,
     });
 
     let mut classified = 0usize;
@@ -675,6 +680,11 @@ pub async fn classify_backlog_with_sink(
                 retry_at: None,
                 error: None,
                 repair_count: None,
+                retrying_silently: false,
+                needs_user_action: false,
+                action_reason: None,
+                first_failed_at: None,
+                consecutive_failures: None,
             });
 
             if consecutive_model_failures >= 2 && model_classified == 0 {
@@ -793,6 +803,11 @@ pub async fn classify_backlog_with_sink(
             retry_at: None,
             error: None,
             repair_count: None,
+            retrying_silently: false,
+            needs_user_action: false,
+            action_reason: None,
+            first_failed_at: None,
+            consecutive_failures: None,
         });
 
         if consecutive_model_failures >= 2 && model_classified == 0 {
@@ -842,6 +857,11 @@ pub async fn classify_backlog_with_sink(
         retry_at: None,
         error: None,
         repair_count: None,
+        retrying_silently: false,
+        needs_user_action: false,
+        action_reason: None,
+        first_failed_at: None,
+        consecutive_failures: None,
     });
 
     Ok(ClassifyBacklogResult {

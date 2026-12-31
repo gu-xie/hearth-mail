@@ -17,6 +17,14 @@ use crate::state::AppState;
 pub const FOCUSED_SYNC_INTERVAL: Duration = Duration::from_secs(10);
 pub const BACKGROUND_SYNC_INTERVAL: Duration = Duration::from_secs(45);
 pub const MULTI_ACCOUNT_STAGGER: Duration = Duration::from_millis(400);
+/// Brief post-wake grace period so Wi-Fi/DNS/DHCP settles before firing sync across accounts.
+pub const WAKE_SETTLE_DELAY: Duration = Duration::from_millis(1_500);
+/// Debounce window coalescing rapid OS network interface/path updates into one reset + retry.
+pub const NETWORK_CHANGE_DEBOUNCE: Duration = Duration::from_millis(750);
+/// Minimum interval between immediate focus/visibility retries so rapid Alt-Tab/Cmd-Tab never spams.
+pub const FOCUS_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
+/// Cross-platform wall-clock jump threshold used as a belt-and-suspenders wake detector.
+const WALL_CLOCK_WAKE_GAP_SECS: i64 = 5;
 
 /// Events pushed into the background `SyncScheduler` channel.
 ///
@@ -28,6 +36,10 @@ pub enum SyncTrigger {
     DrainOps(String),
     All,
     WindowFocused(bool),
+    SystemWake,
+    NetworkChanged { reachable: bool },
+    TokenRefreshed(String),
+    ExpediteRetry { reason: String },
     RefreshImapWatchers,
     StopImapWatcher(String),
 }
@@ -45,6 +57,10 @@ impl SyncScheduler {
         tauri::async_runtime::spawn(async move {
             let mut focused = true;
             let mut next_tick = Instant::now() + FOCUSED_SYNC_INTERVAL;
+            let mut last_wall = Utc::now();
+            let mut last_focus_retry: Option<Instant> = None;
+            let mut pending_wake_settle: Option<Instant> = None;
+            let mut pending_network_debounce: Option<Instant> = None;
             let mut idle_watchers: HashMap<String, watch::Sender<bool>> = HashMap::new();
             let (idle_notify_tx, mut idle_notify_rx) = mpsc::channel::<String>(32);
 
@@ -68,10 +84,73 @@ impl SyncScheduler {
             }
 
             loop {
+                let effective_deadline = [Some(next_tick), pending_wake_settle, pending_network_debounce]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(next_tick);
+
                 tokio::select! {
-                    _ = tokio::time::sleep_until(next_tick) => {
+                    _ = tokio::time::sleep_until(effective_deadline) => {
+                        let now_mono = Instant::now();
+                        let now_wall = Utc::now();
+                        let wall_gap = now_wall.signed_duration_since(last_wall).num_seconds();
+                        last_wall = now_wall;
+
+                        // Cross-platform belt-and-suspenders wake detection when an OS wake event
+                        // was missed (e.g. VM/suspend/unusual driver): reset HTTP pool + settle briefly.
+                        if !state.demo_mode
+                            && wall_gap >= WALL_CLOCK_WAKE_GAP_SECS
+                            && pending_wake_settle.is_none()
+                        {
+                            tracing::info!(
+                                gap_secs = wall_gap,
+                                "sync scheduler detected wake-from-sleep wall-clock jump"
+                            );
+                            state.gmail_provider.reset_http_clients();
+                            pending_wake_settle = Some(now_mono + WAKE_SETTLE_DELAY);
+                            continue;
+                        }
+
+                        if pending_wake_settle.is_some_and(|at| now_mono >= at) {
+                            pending_wake_settle = None;
+                            pending_network_debounce = None;
+                            expedite_and_retry_all(&state, Arc::clone(&sink), true).await;
+                            if !state.demo_mode {
+                                reconcile_imap_watchers(
+                                    &state,
+                                    &sink,
+                                    &mut idle_watchers,
+                                    &idle_notify_tx,
+                                    &scheduler_tx,
+                                );
+                            }
+                            let delay = compute_next_scheduler_delay(&state, focused, Utc::now());
+                            next_tick = Instant::now() + delay;
+                            continue;
+                        }
+
+                        if pending_network_debounce.is_some_and(|at| now_mono >= at) {
+                            pending_network_debounce = None;
+                            state.gmail_provider.reset_http_clients();
+                            expedite_and_retry_all(&state, Arc::clone(&sink), false).await;
+                            if !state.demo_mode {
+                                reconcile_imap_watchers(
+                                    &state,
+                                    &sink,
+                                    &mut idle_watchers,
+                                    &idle_notify_tx,
+                                    &scheduler_tx,
+                                );
+                            }
+                            let delay = compute_next_scheduler_delay(&state, focused, Utc::now());
+                            next_tick = Instant::now() + delay;
+                            continue;
+                        }
+
                         wake_due_snoozed_threads(&state, Arc::clone(&sink)).await;
                         run_sync_for_all(&state, Arc::clone(&sink)).await;
+                        drain_due_ops_for_backed_off_accounts(&state, Arc::clone(&sink)).await;
                         if !state.demo_mode {
                             reconcile_imap_watchers(
                                 &state,
@@ -91,23 +170,74 @@ impl SyncScheduler {
                         let Some(trigger) = msg else {
                             break;
                         };
+                        last_wall = Utc::now();
                         match trigger {
                             SyncTrigger::Account(account_id) => {
                                 let _ = trigger_sync_with_sink(&state, Arc::clone(&sink), account_id).await;
+                                let delay = compute_next_scheduler_delay(&state, focused, Utc::now());
+                                next_tick = Instant::now() + delay;
                             }
                             SyncTrigger::DrainOps(account_id) => {
                                 let _ = drain_account_ops_with_sink(&state, Arc::clone(&sink), &account_id).await;
                             }
                             SyncTrigger::All => {
                                 run_sync_for_all(&state, Arc::clone(&sink)).await;
+                                let delay = compute_next_scheduler_delay(&state, focused, Utc::now());
+                                next_tick = Instant::now() + delay;
                             }
                             SyncTrigger::WindowFocused(is_focused) => {
+                                let became_focused = !focused && is_focused;
                                 focused = is_focused;
+                                if became_focused
+                                    && last_focus_retry
+                                        .is_none_or(|t| t.elapsed() >= FOCUS_RETRY_COOLDOWN)
+                                    && expedite_and_retry_failing(&state, Arc::clone(&sink)).await
+                                {
+                                    last_focus_retry = Some(Instant::now());
+                                }
                                 let delay = compute_next_scheduler_delay(&state, focused, Utc::now());
                                 let candidate = Instant::now() + delay;
                                 if focused && next_tick > candidate {
                                     next_tick = candidate;
                                 }
+                            }
+                            SyncTrigger::SystemWake => {
+                                state.gmail_provider.reset_http_clients();
+                                pending_wake_settle = Some(Instant::now() + WAKE_SETTLE_DELAY);
+                            }
+                            SyncTrigger::NetworkChanged { reachable } => {
+                                if reachable {
+                                    pending_network_debounce =
+                                        Some(Instant::now() + NETWORK_CHANGE_DEBOUNCE);
+                                }
+                            }
+                            SyncTrigger::TokenRefreshed(account_id) => {
+                                expedite_account_and_retry(&state, Arc::clone(&sink), &account_id)
+                                    .await;
+                                let delay = compute_next_scheduler_delay(&state, focused, Utc::now());
+                                next_tick = Instant::now() + delay;
+                            }
+                            SyncTrigger::ExpediteRetry { reason } => {
+                                match reason.as_str() {
+                                    "online" => {
+                                        pending_network_debounce =
+                                            Some(Instant::now() + NETWORK_CHANGE_DEBOUNCE);
+                                    }
+                                    "token_refreshed" => {
+                                        expedite_and_retry_failing(&state, Arc::clone(&sink)).await;
+                                    }
+                                    _ => {
+                                        if last_focus_retry
+                                            .is_none_or(|t| t.elapsed() >= FOCUS_RETRY_COOLDOWN)
+                                            && expedite_and_retry_failing(&state, Arc::clone(&sink))
+                                                .await
+                                        {
+                                            last_focus_retry = Some(Instant::now());
+                                        }
+                                    }
+                                }
+                                let delay = compute_next_scheduler_delay(&state, focused, Utc::now());
+                                next_tick = Instant::now() + delay;
                             }
                             SyncTrigger::RefreshImapWatchers => {
                                 if !state.demo_mode {
@@ -243,19 +373,11 @@ fn reconcile_imap_watchers(
     }
 }
 
-/// Returns `true` when an account should be skipped during background polling because it
-/// requires user reconnection (dead Gmail token or revoked IMAP app password) or is currently
-/// within an active rate-limit cooldown window.
-pub fn should_skip_background_sync(state: &AppState, account: &Account) -> bool {
+/// Returns `true` when an account is blocked on user authentication / reconnection and must
+/// not be polled or drained until the user reconnects.
+pub fn is_account_auth_paused(state: &AppState, account: &Account) -> bool {
     if state.demo_mode {
         return false;
-    }
-    let now = Utc::now();
-    if state
-        .effective_rate_limited_until(&account.id, now)
-        .is_some_and(|until| until > now)
-    {
-        return true;
     }
     match account.provider {
         MailProviderKind::Imap => should_skip_imap_background_sync(state, &account.id),
@@ -269,9 +391,29 @@ pub fn should_skip_background_sync(state: &AppState, account: &Account) -> bool 
     }
 }
 
+/// Returns `true` when an account should be skipped during background polling because it
+/// requires user reconnection (dead Gmail token or revoked IMAP app password), is within an
+/// active rate-limit cooldown window, or is waiting on exponential transient retry backoff.
+pub fn should_skip_background_sync(state: &AppState, account: &Account) -> bool {
+    if state.demo_mode {
+        return false;
+    }
+    let now = Utc::now();
+    if is_account_auth_paused(state, account) {
+        return true;
+    }
+    if state
+        .effective_rate_limited_until(&account.id, now)
+        .is_some_and(|until| until > now)
+    {
+        return true;
+    }
+    state.is_account_sync_backed_off(&account.id, now)
+}
+
 /// Computes the delay until the next scheduler wake-up: normally `interval_for_focus(focused)`,
-/// shortened (clamped to >= 1 s) when an active account has a due/backed-off queued op or a
-/// rate-limit cooldown expiring sooner.
+/// shortened (clamped to >= 1 s) when an active account has a due/backed-off queued op, a
+/// transient sync backoff deadline, or a rate-limit cooldown expiring sooner.
 pub fn compute_next_scheduler_delay(
     state: &AppState,
     focused: bool,
@@ -287,34 +429,32 @@ pub fn compute_next_scheduler_delay(
     let engine = state.op_engine(None);
     let mut best = base;
     for account in accounts {
-        let paused_for_auth = match account.provider {
-            MailProviderKind::Imap => should_skip_imap_background_sync(state, &account.id),
-            MailProviderKind::Gmail => state
-                .db
-                .get_account_reconnect_state(&account.id)
-                .ok()
-                .flatten()
-                .is_some_and(|(required, _)| required),
-            MailProviderKind::Outlook => false,
-        };
-        if paused_for_auth {
+        if is_account_auth_paused(state, &account) {
             continue;
         }
         let rl_until = state
             .effective_rate_limited_until(&account.id, now)
             .filter(|until| *until > now);
+        let retry_until = state.next_sync_retry_at(&account.id, now);
         let op_due = engine
             .next_pending_available_at(Some(&account.id))
             .ok()
             .flatten();
-        let target = match (op_due, rl_until) {
+
+        let op_target = match (op_due, rl_until) {
             (Some(due), Some(rl)) => Some(due.max(rl)),
             (Some(due), None) => Some(due),
             (None, Some(rl)) => Some(rl),
             (None, None) => None,
         };
-        if let Some(when) = target {
-            let secs = (when - now).num_seconds().max(1) as u64;
+        let sync_target = match (retry_until, rl_until) {
+            (Some(r), Some(rl)) => Some(r.max(rl)),
+            (Some(r), None) => Some(r),
+            (None, Some(rl)) => Some(rl),
+            (None, None) => None,
+        };
+        for target in [op_target, sync_target].into_iter().flatten() {
+            let secs = (target - now).num_seconds().max(1) as u64;
             let candidate = Duration::from_secs(secs);
             if candidate < best {
                 best = candidate;
@@ -327,11 +467,156 @@ pub fn compute_next_scheduler_delay(
 async fn drain_ops_for_all(state: &AppState, sink: Arc<dyn HearthEventSink>) {
     if let Ok(accounts) = state.db.list_accounts() {
         for account in accounts {
-            if should_skip_background_sync(state, &account) {
+            if is_account_auth_paused(state, &account) {
                 continue;
             }
             let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
         }
+    }
+}
+
+/// Drains due `op_queue` items for accounts whose mail sync was skipped due to transient backoff
+/// (while still respecting auth pause and rate-limit cooldowns inside `drain_account_ops_with_sink`).
+async fn drain_due_ops_for_backed_off_accounts(state: &AppState, sink: Arc<dyn HearthEventSink>) {
+    if state.demo_mode {
+        return;
+    }
+    let now = Utc::now();
+    let Ok(accounts) = state.db.list_accounts() else {
+        return;
+    };
+    let engine = state.op_engine(None);
+    for account in accounts {
+        if is_account_auth_paused(state, &account) {
+            continue;
+        }
+        if !state.is_account_sync_backed_off(&account.id, now) {
+            continue;
+        }
+        let has_due = engine
+            .next_pending_available_at(Some(&account.id))
+            .ok()
+            .flatten()
+            .is_some_and(|due| due <= now);
+        if has_due {
+            let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
+        }
+    }
+}
+
+/// Expedites transient backoff for all non-auth accounts (clearing `next_retry_at` without
+/// resetting `first_failed_at`) and pulls forward backed-off `pending` ops, then syncs + drains.
+async fn expedite_and_retry_all(
+    state: &AppState,
+    sink: Arc<dyn HearthEventSink>,
+    wake_snoozed: bool,
+) {
+    let now = Utc::now();
+    if let Ok(mut guard) = state.sync_retry.lock() {
+        let _ = guard.expedite_retry(None);
+    }
+    let _ = state.op_engine(None).expedite_transient_pending_ops(None, now);
+    if wake_snoozed {
+        wake_due_snoozed_threads(state, Arc::clone(&sink)).await;
+    }
+    run_sync_for_all(state, Arc::clone(&sink)).await;
+    drain_ops_for_all(state, sink).await;
+}
+
+/// Expedites and immediately retries only accounts currently in a transient failure streak or
+/// holding pending local ops (used on window focus / visibility regain). Returns `true` if any
+/// account was retried or drained.
+async fn expedite_and_retry_failing(state: &AppState, sink: Arc<dyn HearthEventSink>) -> bool {
+    if state.demo_mode {
+        return false;
+    }
+    let now = Utc::now();
+    let failing_ids: HashSet<String> = state
+        .sync_retry
+        .lock()
+        .map(|mut g| g.expedite_retry(None).into_iter().collect())
+        .unwrap_or_default();
+    let expedited_ops = state
+        .op_engine(None)
+        .expedite_transient_pending_ops(None, now)
+        .unwrap_or(0);
+    let pending_accounts: HashSet<String> = state
+        .op_engine(None)
+        .count_unresolved_ops_by_account()
+        .unwrap_or_default()
+        .into_keys()
+        .collect();
+
+    if failing_ids.is_empty() && expedited_ops == 0 && pending_accounts.is_empty() {
+        return false;
+    }
+
+    let Ok(accounts) = state.db.list_accounts() else {
+        return false;
+    };
+    let mut touched = false;
+    for account in accounts {
+        if is_account_auth_paused(state, &account) {
+            continue;
+        }
+        let in_failing = failing_ids.contains(&account.id);
+        let has_pending = pending_accounts.contains(&account.id);
+        if !in_failing && !has_pending {
+            continue;
+        }
+        if touched {
+            tokio::time::sleep(MULTI_ACCOUNT_STAGGER).await;
+        }
+        touched = true;
+        if in_failing {
+            let outcome =
+                trigger_sync_with_sink(state, Arc::clone(&sink), account.id.clone()).await;
+            if outcome.is_err() && !is_account_auth_paused(state, &account) {
+                let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
+            }
+        } else if has_pending {
+            let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
+        }
+    }
+    touched
+}
+
+/// Expedites transient backoff & pending ops for a single account (e.g. after OAuth token
+/// refresh succeeds) and immediately runs sync + op drain.
+async fn expedite_account_and_retry(
+    state: &AppState,
+    sink: Arc<dyn HearthEventSink>,
+    account_id: &str,
+) {
+    if state.demo_mode {
+        return;
+    }
+    let now = Utc::now();
+    let had_failure = state
+        .sync_retry
+        .lock()
+        .map(|mut g| !g.expedite_retry(Some(account_id)).is_empty())
+        .unwrap_or(false);
+    let expedited_ops = state
+        .op_engine(None)
+        .expedite_transient_pending_ops(Some(account_id), now)
+        .unwrap_or(0);
+    if !had_failure && expedited_ops == 0 {
+        return;
+    }
+    let Ok(account) = crate::storage::get_account(&state.db, account_id) else {
+        return;
+    };
+    if is_account_auth_paused(state, &account) {
+        return;
+    }
+    if had_failure {
+        let outcome = trigger_sync_with_sink(state, Arc::clone(&sink), account.id.clone()).await;
+        if outcome.is_err() && !is_account_auth_paused(state, &account) {
+            let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
+        }
+    } else {
+        let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
     }
 }
 
@@ -403,7 +688,7 @@ async fn run_sync_for_all(state: &AppState, sink: Arc<dyn HearthEventSink>) {
             }
             // If mail sync failed transiently (non-rate-limit, non-auth), still attempt to drain
             // due local mutations independently so archive/read/star write-backs are not starved.
-            if sync_outcome.is_err() && !should_skip_background_sync(state, &account) {
+            if sync_outcome.is_err() && !is_account_auth_paused(state, &account) {
                 let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
             }
         }
@@ -877,6 +1162,53 @@ mod tests {
             .unwrap();
         assert_eq!(snoozed.len(), 1);
         assert_eq!(snoozed[0].id, "t-future");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scheduler_respects_transient_backoff_and_wakes_at_retry_deadline() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-scheduler-backoff-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(hearth_core::InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets, dir.join("config.toml"));
+        let now = Utc::now();
+        let acc = Account {
+            id: "acc-backoff".to_string(),
+            provider: MailProviderKind::Gmail,
+            email: "backoff@synthetic.example".to_string(),
+            display_name: None,
+            avatar_url: None,
+            sync_cursor: None,
+            last_sync_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        crate::storage::upsert_account(&state.db, &acc).unwrap();
+
+        // Record a transient network failure -> 5s backoff (jitter_unit = 1.0 -> exact 5s).
+        let decision = state.sync_retry.lock().unwrap().record_failure(
+            &acc.id,
+            hearth_core::ProviderErrorKind::Network,
+            "connection reset".into(),
+            None,
+            now,
+            1.0,
+        );
+        assert!(decision.retrying_silently);
+        assert!(!decision.needs_user_action);
+        assert!(should_skip_background_sync(&state, &acc));
+        assert_eq!(
+            compute_next_scheduler_delay(&state, true, now),
+            Duration::from_secs(5)
+        );
+
+        // Expediting (wake / network-change / focus) clears backoff immediately so scheduler runs it.
+        let expedited = state.sync_retry.lock().unwrap().expedite_retry(None);
+        assert_eq!(expedited, vec!["acc-backoff".to_string()]);
+        assert!(!should_skip_background_sync(&state, &acc));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

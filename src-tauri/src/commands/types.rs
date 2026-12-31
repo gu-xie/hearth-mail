@@ -14,13 +14,13 @@ use hearth_ops::{
 
 use crate::draft_attachments::DraftAttachmentItem;
 use crate::events::{
-    AccountAuthChangedEvent, ConfigUpdatedEvent, DraftSyncRequestedEvent, NetworkLoggedEvent,
-    OpStatusEvent, ProviderHealthEvent, QuitRequestedWithQueuedEvent, SendQueueChangedEvent,
-    SyncProgressEvent, ThreadUpdatedEvent, EVENT_ACCOUNT_AUTH_CHANGED, EVENT_CONFIG_UPDATED,
-    EVENT_CONTACT_SOURCES_UPDATED, EVENT_DRAFT_SYNC_REQUESTED, EVENT_DRAFT_SYNC_STATE_CHANGED,
-    EVENT_NETWORK_LOGGED, EVENT_OP_STATUS, EVENT_PROVIDER_HEALTH,
-    EVENT_QUIT_REQUESTED_WITH_QUEUED, EVENT_SEND_QUEUE_CHANGED, EVENT_SYNC_PROGRESS,
-    EVENT_THREAD_UPDATED,
+    AccountAuthChangedEvent, AccountSyncHealth, ConfigUpdatedEvent, DraftSyncRequestedEvent,
+    NetworkLoggedEvent, OpStatusEvent, ProviderHealthEvent, QuitRequestedWithQueuedEvent,
+    SendQueueChangedEvent, SyncProgressEvent, ThreadUpdatedEvent, EVENT_ACCOUNT_AUTH_CHANGED,
+    EVENT_CONFIG_UPDATED, EVENT_CONTACT_SOURCES_UPDATED, EVENT_DRAFT_SYNC_REQUESTED,
+    EVENT_DRAFT_SYNC_STATE_CHANGED, EVENT_NETWORK_LOGGED, EVENT_OP_STATUS, EVENT_PROVIDER_HEALTH,
+    EVENT_QUIT_REQUESTED_WITH_QUEUED, EVENT_SEND_QUEUE_CHANGED, EVENT_SYNC_HEALTH_CHANGED,
+    EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,6 +342,7 @@ pub struct SwitchAccountToAppPasswordResult {
 
 pub trait HearthEventSink: OpEventSink + Send + Sync {
     fn emit_sync_progress(&self, event: SyncProgressEvent);
+    fn emit_sync_health_changed(&self, _event: AccountSyncHealth) {}
     fn emit_network_logged(&self, event: NetworkLoggedEvent);
     fn emit_provider_health(&self, event: ProviderHealthEvent);
     fn emit_config_updated(&self, event: ConfigUpdatedEvent);
@@ -412,6 +413,7 @@ impl OpEventSink for TauriEventSink {
                 retry_after_secs: event.retry_after_secs,
                 retry_at: event.retry_at,
                 reverted: event.reverted,
+                retrying_silently: event.retrying_silently,
             },
         );
     }
@@ -420,6 +422,10 @@ impl OpEventSink for TauriEventSink {
 impl HearthEventSink for TauriEventSink {
     fn emit_sync_progress(&self, event: SyncProgressEvent) {
         let _ = self.app.emit(EVENT_SYNC_PROGRESS, event);
+    }
+
+    fn emit_sync_health_changed(&self, event: AccountSyncHealth) {
+        let _ = self.app.emit(EVENT_SYNC_HEALTH_CHANGED, event);
     }
 
     fn emit_network_logged(&self, event: NetworkLoggedEvent) {

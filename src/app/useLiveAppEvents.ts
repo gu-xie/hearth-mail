@@ -24,7 +24,10 @@ import {
   classifySyncError,
   computeRetryAtMs,
   isSyncErrorKind,
+  isTransientSyncErrorKind,
   mergeSyncIssue,
+  parseIsoTimestampMs,
+  syncHealthToIssue,
   type AccountSyncIssue,
   type QuitWithQueuedMode,
 } from "../ui/inbox";
@@ -188,6 +191,7 @@ export function useLiveAppEvents({
 
     let initialQueriesStarted = false;
     let receivedStorageEvent = false;
+    const trackedSyncFailureIds = new Set<string>();
 
     const startInitialLiveQueries = () => {
       if (!active || initialQueriesStarted) return;
@@ -231,10 +235,13 @@ export function useLiveAppEvents({
                 message: account.reconnect_reason ?? null,
                 provider: account.provider,
                 reconnectRequired: true,
+                needsUserAction: true,
+                actionReason: "auth_reconnect_required",
               };
             }
           }
           if (Object.keys(deadTokens).length > 0) {
+            for (const id of Object.keys(deadTokens)) trackedSyncFailureIds.add(id);
             setSyncFailures((prev) => ({ ...prev, ...deadTokens }));
           }
         }
@@ -278,32 +285,78 @@ export function useLiveAppEvents({
           }
         })
         .catch(() => {});
+      void Promise.resolve(hearthApi.getSyncStatus?.())
+        .then((statuses) => {
+          if (!active || !Array.isArray(statuses)) return;
+          const nowMs = Date.now();
+          const hydrated: Array<[string, AccountSyncIssue | null]> = statuses.map((status) => [
+            status.account_id,
+            syncHealthToIssue(status, nowMs),
+          ]);
+          for (const [id, issue] of hydrated) {
+            if (issue) trackedSyncFailureIds.add(id);
+            else trackedSyncFailureIds.delete(id);
+          }
+          setSyncFailures((prev) => {
+            const next = { ...prev };
+            for (const [id, issue] of hydrated) {
+              if (issue) {
+                next[id] = mergeSyncIssue(prev[id], issue, nowMs);
+              } else {
+                delete next[id];
+              }
+            }
+            return next;
+          });
+        })
+        .catch(() => {});
       void Promise.resolve(hearthApi.getConnectionsHealth?.())
         .then((health) => {
           if (!active || !health) return;
           if (typeof health.gmail_client?.hearth_oauth_available === "boolean") {
             setHearthOAuthAvailable(health.gmail_client.hearth_oauth_available);
           }
-          const deadTokens: Record<string, AccountSyncIssue> = {};
+          const nowMs = Date.now();
+          const hydrated: Record<string, AccountSyncIssue> = {};
           for (const acctHealth of health.accounts ?? []) {
             const isDeadToken =
               Boolean(acctHealth.reconnect_required) ||
               acctHealth.token === "reconnect_required" ||
+              acctHealth.action_reason === "auth_reconnect_required" ||
               (acctHealth.provider === "gmail" &&
                 (acctHealth.token === "expired" ||
                   acctHealth.token === "missing")) ||
               (acctHealth.provider === "imap" && acctHealth.token === "missing");
             if (isDeadToken) {
-              deadTokens[acctHealth.account_id] = {
+              hydrated[acctHealth.account_id] = {
                 kind: "auth_dead_token",
                 message: acctHealth.reconnect_reason ?? acctHealth.detail ?? null,
                 provider: acctHealth.provider,
                 reconnectRequired: true,
+                needsUserAction: true,
+                actionReason: "auth_reconnect_required",
+                firstFailedAtMs: parseIsoTimestampMs(acctHealth.first_failed_at) ?? nowMs,
+                pendingOpsCount: acctHealth.pending_ops_count,
+              };
+            } else if (
+              acctHealth.needs_user_action ||
+              acctHealth.action_reason === "retry_exhausted"
+            ) {
+              hydrated[acctHealth.account_id] = {
+                kind: "network",
+                message: acctHealth.detail ?? null,
+                provider: acctHealth.provider,
+                reconnectRequired: false,
+                needsUserAction: true,
+                actionReason: acctHealth.action_reason ?? "retry_exhausted",
+                firstFailedAtMs: parseIsoTimestampMs(acctHealth.first_failed_at) ?? nowMs,
+                pendingOpsCount: acctHealth.pending_ops_count,
               };
             }
           }
-          if (Object.keys(deadTokens).length > 0) {
-            setSyncFailures((prev) => ({ ...prev, ...deadTokens }));
+          if (Object.keys(hydrated).length > 0) {
+            for (const id of Object.keys(hydrated)) trackedSyncFailureIds.add(id);
+            setSyncFailures((prev) => ({ ...prev, ...hydrated }));
           }
         })
         .catch(() => {});
@@ -465,6 +518,7 @@ export function useLiveAppEvents({
             payload.retry_after_secs,
             nowMs,
           );
+          trackedSyncFailureIds.add(payload.account_id);
           setSyncFailures((prev) => ({
             ...prev,
             [payload.account_id]: mergeSyncIssue(
@@ -473,15 +527,22 @@ export function useLiveAppEvents({
                 kind: "rate_limited",
                 retryAfterSecs: payload.retry_after_secs ?? null,
                 retryAtMs,
+                firstFailedAtMs: parseIsoTimestampMs(payload.first_failed_at),
                 message: payload.error ?? null,
+                needsUserAction: Boolean(payload.needs_user_action),
+                actionReason: payload.action_reason ?? null,
+                consecutiveFailures: payload.consecutive_failures ?? undefined,
               },
               nowMs,
             ),
           }));
         } else if (!payload.done && payload.phase === "syncing" && payload.processed > 0) {
-          // Forward progress clears any prior rate-limit stall timer for this account.
+          // Forward progress clears any prior transient failure streak for this account.
           setSyncFailures((prev) => {
-            if (prev[payload.account_id]?.kind !== "rate_limited") return prev;
+            const curr = prev[payload.account_id];
+            if (!curr || curr.kind === "auth_dead_token" || curr.actionReason === "auth_reconnect_required") {
+              return prev;
+            }
             const copy = { ...prev };
             delete copy[payload.account_id];
             return copy;
@@ -509,6 +570,10 @@ export function useLiveAppEvents({
               payload.retry_after_secs ?? classified.retryAfterSecs,
               nowMs,
             );
+            const isDeadToken =
+              classified.kind === "auth_dead_token" ||
+              payload.action_reason === "auth_reconnect_required";
+            trackedSyncFailureIds.add(payload.account_id);
             setSyncFailures((prev) => ({
               ...prev,
               [payload.account_id]: mergeSyncIssue(
@@ -517,13 +582,20 @@ export function useLiveAppEvents({
                   kind: classified.kind,
                   retryAfterSecs: payload.retry_after_secs ?? classified.retryAfterSecs,
                   retryAtMs,
+                  firstFailedAtMs: parseIsoTimestampMs(payload.first_failed_at),
                   message: classified.message || null,
-                  reconnectRequired: classified.kind === "auth_dead_token",
+                  reconnectRequired: isDeadToken,
+                  needsUserAction: Boolean(payload.needs_user_action) || isDeadToken,
+                  actionReason:
+                    payload.action_reason ??
+                    (isDeadToken ? "auth_reconnect_required" : null),
+                  consecutiveFailures: payload.consecutive_failures ?? undefined,
                 },
                 nowMs,
               ),
             }));
           } else {
+            trackedSyncFailureIds.delete(payload.account_id);
             setSyncFailures((prev) => {
               if (!(payload.account_id in prev)) return prev;
               const copy = { ...prev };
@@ -543,6 +615,36 @@ export function useLiveAppEvents({
             }
           }
         }
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.SYNC_HEALTH_CHANGED, (payload) => {
+        if (!active || !payload?.account_id) return;
+        const nowMs = Date.now();
+        const issue = syncHealthToIssue(payload, nowMs);
+        if (!issue) {
+          const wasTracked = trackedSyncFailureIds.delete(payload.account_id);
+          setSyncFailures((prev) => {
+            if (!(payload.account_id in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[payload.account_id];
+            return copy;
+          });
+          if (wasTracked && payload.state === "idle" && !manualSync.current) {
+            void refreshInboxData();
+          }
+          return;
+        }
+        trackedSyncFailureIds.add(payload.account_id);
+        setSyncFailures((prev) => ({
+          ...prev,
+          [payload.account_id]: mergeSyncIssue(
+            prev[payload.account_id],
+            issue,
+            nowMs,
+          ),
+        }));
       }),
     );
 
@@ -568,11 +670,23 @@ export function useLiveAppEvents({
       listenHearthEvent(HEARTH_EVENTS.OP_STATUS, (payload) => {
         if (!active) return;
         const nowIso = new Date().toISOString();
+        const resolvedErrorKind =
+          payload.error_kind && isSyncErrorKind(payload.error_kind)
+            ? payload.error_kind
+            : payload.error
+              ? classifySyncError(payload.error).kind
+              : null;
+
         if (payload.status === "succeeded" || payload.status === "undone") {
           setUnresolvedOps((prev) =>
             prev.filter((item) => item.op_id !== payload.op_id),
           );
-          if (payload.reverted && Boolean(payload.error || payload.error_kind)) {
+          if (
+            !payload.retrying_silently &&
+            payload.reverted &&
+            Boolean(payload.error || payload.error_kind) &&
+            !isTransientSyncErrorKind(resolvedErrorKind)
+          ) {
             setSentNotice({
               message: "Couldn't sync action — reverted to previous state",
             });
@@ -580,13 +694,6 @@ export function useLiveAppEvents({
           }
           return;
         }
-
-        const resolvedErrorKind =
-          payload.error_kind && isSyncErrorKind(payload.error_kind)
-            ? payload.error_kind
-            : payload.error
-              ? classifySyncError(payload.error).kind
-              : null;
 
         if (payload.status === "failed" || resolvedErrorKind) {
           const computedAvailableAt =
@@ -604,7 +711,7 @@ export function useLiveAppEvents({
               account_id: payload.account_id,
               thread_id: payload.thread_id,
               kind: payload.kind ?? existing?.kind ?? "archive",
-              status: payload.status,
+              status: payload.retrying_silently ? "pending" : payload.status,
               attempts: (existing?.attempts ?? 0) + 1,
               error: payload.error ?? existing?.error ?? null,
               error_kind: resolvedErrorKind ?? existing?.error_kind ?? null,
@@ -622,6 +729,8 @@ export function useLiveAppEvents({
                 kind: "auth_dead_token",
                 message: payload.error ?? null,
                 reconnectRequired: true,
+                needsUserAction: true,
+                actionReason: "auth_reconnect_required",
               },
             }));
           }
@@ -663,6 +772,11 @@ export function useLiveAppEvents({
     register(
       listenHearthEvent(HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED, (payload) => {
         if (!active) return;
+        if (payload.reconnect_required) {
+          trackedSyncFailureIds.add(payload.account_id);
+        } else {
+          trackedSyncFailureIds.delete(payload.account_id);
+        }
         setSyncFailures((prev) => {
           const next = { ...prev };
           if (payload.reconnect_required) {
@@ -671,6 +785,8 @@ export function useLiveAppEvents({
               message: payload.reason ?? null,
               provider: payload.provider,
               reconnectRequired: true,
+              needsUserAction: true,
+              actionReason: "auth_reconnect_required",
             };
           } else {
             delete next[payload.account_id];
@@ -761,12 +877,18 @@ export function useLiveAppEvents({
         }
         const accountId = payload.account.id;
         setDemoInbox(false);
+        trackedSyncFailureIds.delete(accountId);
         setSyncFailures((prev) => {
           if (!(accountId in prev)) return prev;
           const next = { ...prev };
           delete next[accountId];
           return next;
         });
+        if (typeof hearthApi.notifySyncTrigger === "function") {
+          void Promise.resolve(hearthApi.notifySyncTrigger("token_refreshed")).catch(
+            () => {},
+          );
+        }
         void refreshInboxData()
           .then(() => hearthApi.triggerSync(accountId))
           .then(() => {

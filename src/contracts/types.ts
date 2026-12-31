@@ -123,7 +123,39 @@ export type SyncErrorKind =
   | "auth_dead_token"
   | "timeout"
   | "network"
+  | "service_unavailable"
   | "other";
+
+export type ProviderErrorKind = SyncErrorKind;
+
+export type SyncActionReason = "auth_reconnect_required" | "retry_exhausted";
+
+export type AccountSyncHealthState =
+  | "idle"
+  | "syncing"
+  | "retrying"
+  | "needs_action";
+
+export type SyncTriggerReason =
+  | "online"
+  | "focus"
+  | "visible"
+  | "token_refreshed";
+
+export interface AccountSyncHealth {
+  account_id: string;
+  provider: MailProviderKind;
+  state: AccountSyncHealthState;
+  needs_user_action: boolean;
+  action_reason?: SyncActionReason | null;
+  error_kind?: ProviderErrorKind | null;
+  error?: string | null;
+  first_failed_at?: string | null;
+  next_retry_at?: string | null;
+  consecutive_failures: number;
+  pending_ops_count: number;
+  updated_at: string;
+}
 
 export interface Account {
   id: string;
@@ -976,6 +1008,10 @@ export interface AccountHealth {
   reconnect_required: boolean;
   reconnect_reason?: string | null;
   tab_source?: AccountTabSource;
+  needs_user_action?: boolean;
+  action_reason?: SyncActionReason | null;
+  first_failed_at?: string | null;
+  pending_ops_count?: number;
 }
 
 export interface AiEndpointHealth {

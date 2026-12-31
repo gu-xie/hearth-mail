@@ -298,4 +298,31 @@ describe("connections health: Accounts & Connections tab", () => {
     expect(html).toContain("hearth-account-row attention");
     expect(html).toContain('class="hearth-btn small primary">Disconnect');
   });
+
+  it("marks retry_exhausted (>1 hour) accounts as needing attention and offers Reconnect", () => {
+    const h = health({
+      accounts: [
+        accountHealth({
+          account_id: "acc-retry",
+          email: "retry@synthetic.example",
+          token: "refreshable",
+          sync: "stale",
+          needs_attention: false,
+          needs_user_action: true,
+          action_reason: "retry_exhausted",
+          first_failed_at: "2026-12-14T18:30:00Z",
+          pending_ops_count: 2,
+          detail: "",
+        }),
+      ],
+    });
+    expect(summarizeHealth(h)[0]).toMatchObject({
+      value: "1 of 1 account needs attention",
+      tone: "error",
+    });
+    const html = render(h, [account("acc-retry", "retry@synthetic.example")]);
+    expect(html).toContain("hearth-account-row attention");
+    expect(html).toContain("Sync paused for over an hour. Local mail and pending changes are preserved.");
+    expect(html).toContain('data-testid="settings-reconnect-gmail-btn-acc-retry"');
+  });
 });

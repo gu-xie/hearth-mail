@@ -416,6 +416,55 @@ pub(crate) async fn verify_token_email(
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn refresh_people_token_serialized(
+    http: &reqwest::Client,
+    sink: &dyn NetworkLogSink,
+    secrets: &dyn SecretStore,
+    oauth_token_url: &str,
+    oauth_client: &GmailOAuthClient,
+    token_key: &str,
+    refresh_lock: Option<&tokio::sync::Mutex<()>>,
+    failed_token: Option<&str>,
+) -> Result<OAuthTokens> {
+    let _guard = match refresh_lock {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
+    };
+
+    let latest = load_tokens_at_key(secrets, token_key)?;
+    if latest.is_legacy_byo() {
+        return Err(HearthError::AuthDeadToken {
+            provider: PEOPLE_PROVIDER_ID.to_string(),
+            reason: LEGACY_BYO_RECONNECT_MESSAGE.to_string(),
+        });
+    }
+    if let Some(old) = failed_token {
+        if latest.access_token != old {
+            return Ok(latest);
+        }
+    } else {
+        let still_valid = latest
+            .expires_at
+            .is_none_or(|exp| exp > Utc::now() + ChronoDuration::seconds(60));
+        if still_valid && !latest.access_token.trim().is_empty() {
+            return Ok(latest);
+        }
+    }
+
+    refresh_access_token_at_key(
+        http,
+        sink,
+        secrets,
+        PEOPLE_PROVIDER_ID,
+        oauth_token_url,
+        &oauth_client.client_id,
+        oauth_client.client_secret.as_deref(),
+        token_key,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn authed_people_get(
     http: &reqwest::Client,
     sink: &dyn NetworkLogSink,
@@ -424,6 +473,7 @@ async fn authed_people_get(
     oauth_client: &GmailOAuthClient,
     token_key: &str,
     url: &str,
+    refresh_lock: Option<&tokio::sync::Mutex<()>>,
 ) -> Result<HttpResponse> {
     let mut tokens = load_tokens_at_key(secrets, token_key)?;
     if tokens.is_legacy_byo() {
@@ -437,15 +487,15 @@ async fn authed_people_get(
         .expires_at
         .is_some_and(|exp| exp <= Utc::now() + ChronoDuration::seconds(60));
     if needs_refresh && tokens.refresh_token.is_some() {
-        tokens = refresh_access_token_at_key(
+        tokens = refresh_people_token_serialized(
             http,
             sink,
             secrets,
-            PEOPLE_PROVIDER_ID,
             oauth_token_url,
-            &oauth_client.client_id,
-            oauth_client.client_secret.as_deref(),
+            oauth_client,
             token_key,
+            refresh_lock,
+            None,
         )
         .await?;
     }
@@ -467,15 +517,16 @@ async fn authed_people_get(
     .await?;
 
     if resp.status == 401 && tokens.refresh_token.is_some() {
-        tokens = refresh_access_token_at_key(
+        let failed = tokens.access_token.clone();
+        tokens = refresh_people_token_serialized(
             http,
             sink,
             secrets,
-            PEOPLE_PROVIDER_ID,
             oauth_token_url,
-            &oauth_client.client_id,
-            oauth_client.client_secret.as_deref(),
+            oauth_client,
             token_key,
+            refresh_lock,
+            Some(&failed),
         )
         .await?;
         resp = execute_logged_request(
@@ -503,6 +554,7 @@ async fn authed_people_get(
 ///
 /// Only fetches saved Google Contacts when `contacts.readonly` is explicitly granted; never calls
 /// the Google Other Contacts API even if a legacy token carries broader grants.
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn fetch_people_contacts(
     http: &reqwest::Client,
@@ -512,6 +564,32 @@ pub(crate) async fn fetch_people_contacts(
     oauth_token_url: &str,
     oauth_client: &GmailOAuthClient,
     account_id: &str,
+) -> Result<Vec<OptionalContactCard>> {
+    fetch_people_contacts_with_lock(
+        http,
+        sink,
+        secrets,
+        people_api_base_url,
+        oauth_token_url,
+        oauth_client,
+        account_id,
+        None,
+    )
+    .await
+}
+
+/// Same as [`fetch_people_contacts`], serializing OAuth token refreshes through `refresh_lock`
+/// so concurrent mail/calendar/contacts requests on the main Gmail token key never race.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn fetch_people_contacts_with_lock(
+    http: &reqwest::Client,
+    sink: &dyn NetworkLogSink,
+    secrets: &dyn SecretStore,
+    people_api_base_url: &str,
+    oauth_token_url: &str,
+    oauth_client: &GmailOAuthClient,
+    account_id: &str,
+    refresh_lock: Option<&tokio::sync::Mutex<()>>,
 ) -> Result<Vec<OptionalContactCard>> {
     let (token_key, tokens) = resolve_people_token_key(secrets, account_id).ok_or_else(|| {
         HearthError::Config(
@@ -548,6 +626,7 @@ pub(crate) async fn fetch_people_contacts(
             oauth_client,
             &token_key,
             url.as_str(),
+            refresh_lock,
         )
         .await?;
         if !(200..300).contains(&resp.status) {

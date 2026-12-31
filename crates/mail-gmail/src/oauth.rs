@@ -913,6 +913,14 @@ fn parse_oauth_error(
         };
     }
 
+    if status == 408 || (500..600).contains(&status) {
+        return HearthError::ServiceUnavailable {
+            provider: provider_id.to_string(),
+            status,
+            message: detail,
+        };
+    }
+
     if status == 401
         || error_code
             .as_deref()

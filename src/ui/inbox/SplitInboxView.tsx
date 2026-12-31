@@ -29,11 +29,12 @@ import {
 } from "../settings/configUtils";
 import type { SettingsTabId } from "../settings/SettingsPanel";
 import {
-  RATE_LIMIT_VISIBLE_STALL_MS,
-  formatAccountSyncStatus,
-  formatFailedOpsSummary,
-  formatRetryingOpsSummary,
-  isSyncIssueVisibleInBanner,
+  SYNC_RETRY_EXHAUSTED_MS,
+  formatNeedsActionDescription,
+  formatNeedsActionTitle,
+  formatNeedsActionTooltip,
+  getIssueFirstFailedAtMs,
+  getSyncActionReason,
   normalizeSyncIssue,
   type AccountSyncIssue,
   type SyncFailureValue,
@@ -81,6 +82,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   listenHearthEvent,
   type Account,
@@ -414,10 +416,8 @@ function buildSyncButtonTooltip(options: {
   lastSyncedAt: string | null;
   accounts: Account[];
   activeAccountId: string;
-  syncFailures: Record<string, SyncFailureValue>;
-  nowMs: number;
 }): string {
-  const { isSyncing, lastSyncedAt, accounts, activeAccountId, syncFailures, nowMs } = options;
+  const { isSyncing, lastSyncedAt, accounts, activeAccountId } = options;
   const syncKey = isWindows()
     ? `${formatShortcut({ mod: true, key: "R" })} / F5`
     : formatShortcut({ mod: true, key: "R" });
@@ -425,24 +425,6 @@ function buildSyncButtonTooltip(options: {
   const scopedAccounts = accounts.filter(
     (account) => activeAccountId === ALL_ACCOUNT_ID || account.id === activeAccountId,
   );
-  const failed = scopedAccounts
-    .map((account) => ({ account, issue: normalizeSyncIssue(syncFailures[account.id]) }))
-    .filter(
-      (item): item is { account: Account; issue: AccountSyncIssue } =>
-        item.issue !== null && isSyncIssueVisibleInBanner(item.issue, nowMs),
-    );
-  if (failed.length > 0) {
-    const summary = failed
-      .map(({ account, issue }) =>
-        formatAccountSyncStatus(
-          account.display_name ?? account.email,
-          { ...issue, provider: issue.provider ?? account.provider },
-          nowMs,
-        ),
-      )
-      .join(" · ");
-    return `${summary} · Retry sync (${syncKey})`;
-  }
   const latestAccountSync = scopedAccounts
     .map((account) => account.last_sync_at)
     .filter((ts): ts is string => Boolean(ts))
@@ -513,11 +495,11 @@ export function SplitInboxView({
   syncIncomplete = false,
   syncFailures = {},
   syncProgress = {},
-  unresolvedOps = [],
+  unresolvedOps: _unresolvedOps = [],
   reconnectingAccountId = null,
   onReconnectAccount,
-  onRetryFailedOps,
-  onUndoFailedOp,
+  onRetryFailedOps: _onRetryFailedOps,
+  onUndoFailedOp: _onUndoFailedOp,
   shortcutsEnabled = true,
   enableTauriEvents = false,
   enableWindowTriage = enableTauriEvents,
@@ -3857,111 +3839,152 @@ export function SplitInboxView({
   );
 
   const resolvedTheme = onThemeChange ? initialTheme : state.theme;
-  const scopedAccounts = useMemo(
-    () =>
-      accounts.filter((account) =>
-        matchesAccountScope(account.id, state.accountId, scopedAccountIds),
-      ),
-    [accounts, state.accountId, scopedAccountIds],
+  const [actionThresholdNowMs, setActionThresholdNowMs] = useState<number>(() => Date.now());
+  const [openActionAccountId, setOpenActionAccountId] = useState<string | null>(null);
+  const [actionPopoverPos, setActionPopoverPos] = useState<{ top: number; left: number } | null>(
+    null,
   );
-  const scopedAccountIssues = useMemo(
-    () =>
-      scopedAccounts
-        .map((account) => ({
-          account,
-          issue: normalizeSyncIssue(syncFailures[account.id]),
-        }))
-        .filter(
-          (item): item is { account: Account; issue: AccountSyncIssue } =>
-            item.issue !== null,
-        ),
-    [scopedAccounts, syncFailures],
-  );
-  const scopedUnresolvedOps = useMemo(
-    () =>
-      unresolvedOps.filter((op) =>
-        matchesAccountScope(op.account_id, state.accountId, scopedAccountIds),
-      ),
-    [unresolvedOps, state.accountId, scopedAccountIds],
-  );
-  const scopedFailedOps = useMemo(
-    () => scopedUnresolvedOps.filter((op) => op.status === "failed"),
-    [scopedUnresolvedOps],
-  );
-  const scopedRetryingOps = useMemo(
-    () =>
-      scopedUnresolvedOps.filter(
-        (op) =>
-          (op.status === "pending" || op.status === "in_flight") &&
-          Boolean(op.error_kind),
-      ),
-    [scopedUnresolvedOps],
-  );
-  const hasRateLimitedOpCountdown = useMemo(
-    () => scopedRetryingOps.some((op) => op.error_kind === "rate_limited"),
-    [scopedRetryingOps],
-  );
-  const [countdownNowMs, setCountdownNowMs] = useState<number>(() => Date.now());
+  const openActionPopoverRef = useRef<HTMLDivElement | null>(null);
+  const actionTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
   useEffect(() => {
-    if (!hasRateLimitedOpCountdown) return;
-    setCountdownNowMs(Date.now());
-    const timer = window.setInterval(() => setCountdownNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [hasRateLimitedOpCountdown]);
-  useEffect(() => {
-    if (hasRateLimitedOpCountdown) return;
     const now = Date.now();
     let soonest: number | null = null;
-    let needsImmediateReveal = false;
-    for (const { issue } of scopedAccountIssues) {
-      if (
-        issue.kind === "rate_limited" &&
-        typeof issue.firstSeenAtMs === "number" &&
-        Number.isFinite(issue.firstSeenAtMs)
-      ) {
-        const remaining = issue.firstSeenAtMs + RATE_LIMIT_VISIBLE_STALL_MS - now;
-        if (remaining <= 0) {
-          if (!isSyncIssueVisibleInBanner(issue, countdownNowMs)) {
-            needsImmediateReveal = true;
-          }
-        } else if (soonest === null || remaining < soonest) {
-          soonest = remaining;
-        }
+    let needsImmediateCheck = false;
+    for (const account of accounts) {
+      const issue = normalizeSyncIssue(syncFailures[account.id]);
+      if (!issue) continue;
+      if (getSyncActionReason(issue, actionThresholdNowMs) !== null) continue;
+      const firstFailedAtMs = getIssueFirstFailedAtMs(issue);
+      if (firstFailedAtMs === null) continue;
+      const remaining = firstFailedAtMs + SYNC_RETRY_EXHAUSTED_MS - now;
+      if (remaining <= 0) {
+        needsImmediateCheck = true;
+      } else if (soonest === null || remaining < soonest) {
+        soonest = remaining;
       }
     }
-    if (needsImmediateReveal) {
-      setCountdownNowMs(now);
+    if (needsImmediateCheck) {
+      setActionThresholdNowMs(now);
       return;
     }
     if (soonest === null) return;
     const timer = window.setTimeout(
-      () => setCountdownNowMs(Date.now()),
+      () => setActionThresholdNowMs(Date.now()),
       Math.max(100, soonest + 50),
     );
     return () => window.clearTimeout(timer);
-  }, [scopedAccountIssues, countdownNowMs, hasRateLimitedOpCountdown]);
-  const visibleAccountIssues = useMemo(
-    () =>
-      scopedAccountIssues.filter(({ issue }) =>
-        isSyncIssueVisibleInBanner(issue, countdownNowMs),
-      ),
-    [scopedAccountIssues, countdownNowMs],
-  );
-  const hasScopedSyncFailure = visibleAccountIssues.length > 0;
-  const hasAnySyncFailure = useMemo(
-    () => Object.values(syncFailures).some((value) => normalizeSyncIssue(value) !== null),
-    [syncFailures],
-  );
+  }, [accounts, syncFailures, actionThresholdNowMs]);
+
+  const accountActionMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { account: Account; issue: AccountSyncIssue; reason: NonNullable<ReturnType<typeof getSyncActionReason>> }
+    >();
+    for (const account of accounts) {
+      const issue = normalizeSyncIssue(syncFailures[account.id]);
+      const reason = getSyncActionReason(issue, actionThresholdNowMs);
+      if (issue && reason) {
+        map.set(account.id, { account, issue, reason });
+      }
+    }
+    return map;
+  }, [accounts, syncFailures, actionThresholdNowMs]);
+
+  useEffect(() => {
+    if (openActionAccountId && !accountActionMap.has(openActionAccountId)) {
+      setOpenActionAccountId(null);
+    }
+  }, [openActionAccountId, accountActionMap]);
+
+  useLayoutEffect(() => {
+    if (!openActionAccountId || typeof window === "undefined") {
+      setActionPopoverPos(null);
+      return;
+    }
+    const updatePosition = () => {
+      const trigger = actionTriggerRefs.current[openActionAccountId];
+      if (!trigger) {
+        setActionPopoverPos(null);
+        return;
+      }
+      const rect = trigger.getBoundingClientRect();
+      const popoverRect = openActionPopoverRef.current?.getBoundingClientRect();
+      const popoverWidth = popoverRect?.width && popoverRect.width > 0 ? popoverRect.width : 240;
+      const popoverHeight = popoverRect?.height && popoverRect.height > 0 ? popoverRect.height : 124;
+      const margin = 8;
+      const preferredLeft = rect.right + margin;
+      const maxLeft = Math.max(margin, window.innerWidth - popoverWidth - margin);
+      const left = Math.max(margin, Math.min(preferredLeft, maxLeft));
+      const preferredTop = rect.top - 6;
+      const maxTop = Math.max(margin, window.innerHeight - popoverHeight - margin);
+      const top = Math.max(margin, Math.min(preferredTop, maxTop));
+      setActionPopoverPos((prev) =>
+        prev && prev.top === top && prev.left === left ? prev : { top, left },
+      );
+    };
+    updatePosition();
+    const rafId =
+      typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(updatePosition)
+        : 0;
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      if (rafId && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [openActionAccountId]);
+
+  useEffect(() => {
+    if (!openActionAccountId) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node)) return;
+      const popover = openActionPopoverRef.current;
+      const trigger = actionTriggerRefs.current[openActionAccountId];
+      if (
+        (popover && popover.contains(event.target)) ||
+        (trigger && trigger.contains(event.target))
+      ) {
+        return;
+      }
+      setOpenActionAccountId(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        const trigger = actionTriggerRefs.current[openActionAccountId];
+        setOpenActionAccountId(null);
+        trigger?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [openActionAccountId]);
+
+  const hasHiddenSpaceAccountNeedingAction = useMemo(() => {
+    if (accountActionMap.size === 0) return false;
+    const visibleIds = new Set(spaceAccounts.map((a) => a.id));
+    for (const id of accountActionMap.keys()) {
+      if (!visibleIds.has(id)) return true;
+    }
+    return false;
+  }, [accountActionMap, spaceAccounts]);
+
   const activeSyncProgressCount = Object.values(syncProgress).filter(
     (progress) => progress.phase !== "classifying" && progress.phase !== "rate_limited",
   ).length;
   const activeSyncCount =
     activeSyncProgressCount > 0 ? activeSyncProgressCount : isSyncing ? 1 : 0;
-  const showSyncFeedback =
-    (!isLoadingList && dataIncomplete) ||
-    hasScopedSyncFailure ||
-    scopedFailedOps.length > 0 ||
-    scopedRetryingOps.length > 0;
+  const showSyncFeedback = !isLoadingList && dataIncomplete;
   const syncClassifying = Object.values(syncProgress).some(
     (progress) => progress.phase === "classifying",
   );
@@ -4036,10 +4059,8 @@ export function SplitInboxView({
         lastSyncedAt,
         accounts,
         activeAccountId: state.accountId,
-        syncFailures,
-        nowMs: countdownNowMs,
       }),
-    [isSyncing, lastSyncedAt, accounts, state.accountId, syncFailures, countdownNowMs],
+    [isSyncing, lastSyncedAt, accounts, state.accountId],
   );
 
   const scopedOutboxItems = useMemo(() => {
@@ -4647,49 +4668,134 @@ export function SplitInboxView({
               const shortcut = globalIdx < 9 ? formatAccountShortcut(globalIdx + 1) : null;
               const compactShortcut =
                 globalIdx < 9 ? formatCompactAccountShortcut(globalIdx + 1) : null;
+              const actionState = accountActionMap.get(account.id) ?? null;
+              const isActionOpen = openActionAccountId === account.id;
+              const isReconnecting = reconnectingAccountId === account.id;
 
               return (
-                <button
-                  key={account.id}
-                  type="button"
-                  className={`nav-item nav-account-item ${active ? "active" : ""}`}
-                  aria-pressed={active}
-                  data-testid={`sidebar-account-${account.id}`}
-                  onClick={() => handleSwitchAccount(account.id)}
-                  title={`${label} (${account.email})${shortcut ? ` · ${shortcut}` : ""}`}
-                >
-                  <span className="nav-item-left">
-                    <span
-                      className="acct-monogram"
-                      style={{
-                        color,
-                        borderColor: `${color}55`,
-                        background: `${color}1f`,
-                        boxShadow: `0 0 8px ${color}26`,
-                      }}
-                      aria-hidden="true"
-                    >
-                      {getAccountMonogram(account)}
-                    </span>
-                    <span className="truncate">{label}</span>
-                  </span>
-                  <span className="nav-item-right">
-                    {normalizeSyncIssue(syncFailures[account.id])?.kind === "auth_dead_token" && (
+                <div key={account.id} className="nav-account-row">
+                  <button
+                    type="button"
+                    className={`nav-item nav-account-item ${active ? "active" : ""}`}
+                    aria-pressed={active}
+                    data-testid={`sidebar-account-${account.id}`}
+                    onClick={() => handleSwitchAccount(account.id)}
+                    title={`${label} (${account.email})${shortcut ? ` · ${shortcut}` : ""}`}
+                  >
+                    <span className="nav-item-left">
                       <span
-                        className="acct-auth-dot"
-                        title="Reconnect required"
-                        aria-label="Reconnect required"
-                      />
-                    )}
-                    {ctrlHeld && compactShortcut ? (
-                      <KeyboardHint subtle className="kbd-compact">
-                        {compactShortcut}
-                      </KeyboardHint>
-                    ) : (
-                      <span className="count-pill tabular">{unread || ""}</span>
-                    )}
-                  </span>
-                </button>
+                        className="acct-monogram"
+                        style={{
+                          color,
+                          borderColor: `${color}55`,
+                          background: `${color}1f`,
+                          boxShadow: `0 0 8px ${color}26`,
+                        }}
+                        aria-hidden="true"
+                      >
+                        {getAccountMonogram(account)}
+                      </span>
+                      <span className="truncate">{label}</span>
+                    </span>
+                    <span className="nav-item-right">
+                      {ctrlHeld && compactShortcut ? (
+                        <KeyboardHint subtle className="kbd-compact">
+                          {compactShortcut}
+                        </KeyboardHint>
+                      ) : (
+                        <span className="count-pill tabular">{unread || ""}</span>
+                      )}
+                    </span>
+                  </button>
+                  {actionState && (
+                    <div className="acct-action-wrap">
+                      <button
+                        ref={(el) => {
+                          actionTriggerRefs.current[account.id] = el;
+                        }}
+                        type="button"
+                        className="acct-action-indicator-btn"
+                        data-testid={`sidebar-account-action-${account.id}`}
+                        data-action-reason={actionState.reason}
+                        aria-label={formatNeedsActionTooltip(label, actionState.reason)}
+                        aria-expanded={isActionOpen}
+                        aria-haspopup="dialog"
+                        title={formatNeedsActionTooltip(label, actionState.reason)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenActionAccountId((curr) =>
+                            curr === account.id ? null : account.id,
+                          );
+                        }}
+                      >
+                        <span className="acct-auth-dot" aria-hidden="true" />
+                      </button>
+                      {isActionOpen &&
+                        (() => {
+                          const popoverNode = (
+                            <div
+                              ref={openActionPopoverRef}
+                              className="acct-action-popover surface-glass"
+                              data-theme={resolvedTheme}
+                              role="dialog"
+                              aria-label={formatNeedsActionTitle(actionState.reason)}
+                              data-testid={`sidebar-account-action-popover-${account.id}`}
+                              style={
+                                actionPopoverPos
+                                  ? {
+                                      top: `${actionPopoverPos.top}px`,
+                                      left: `${actionPopoverPos.left}px`,
+                                    }
+                                  : undefined
+                              }
+                            >
+                              <div className="acct-action-popover-title">
+                                {formatNeedsActionTitle(actionState.reason)}
+                              </div>
+                              <div className="acct-action-popover-desc">
+                                {formatNeedsActionDescription(
+                                  actionState.reason,
+                                  actionState.issue.pendingOpsCount ?? 0,
+                                )}
+                              </div>
+                              <div className="acct-action-popover-actions">
+                                {onReconnectAccount && (
+                                  <button
+                                    type="button"
+                                    className="acct-action-popover-btn primary"
+                                    data-testid={`sidebar-reconnect-btn-${account.id}`}
+                                    disabled={isReconnecting}
+                                    onClick={() => {
+                                      setOpenActionAccountId(null);
+                                      onReconnectAccount(account);
+                                    }}
+                                  >
+                                    {isReconnecting ? "Reconnecting…" : "Reconnect"}
+                                  </button>
+                                )}
+                                {actionState.reason === "retry_exhausted" && onSyncNow && (
+                                  <button
+                                    type="button"
+                                    className="acct-action-popover-btn"
+                                    data-testid={`sidebar-retry-btn-${account.id}`}
+                                    onClick={() => {
+                                      setOpenActionAccountId(null);
+                                      onSyncNow(account.id);
+                                    }}
+                                  >
+                                    Retry now
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                          return typeof document !== "undefined"
+                            ? createPortal(popoverNode, document.body)
+                            : popoverNode;
+                        })()}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </nav>
@@ -4707,11 +4813,22 @@ export function SplitInboxView({
             type="button"
             className="settings-launch-btn"
             onClick={handleOpenSettings}
-            title={`Open Settings (${formatShortcut({ mod: true, key: "," })})`}
+            title={
+              hasHiddenSpaceAccountNeedingAction
+                ? `Open Settings (${formatShortcut({ mod: true, key: "," })}) · An account in another Space needs attention`
+                : `Open Settings (${formatShortcut({ mod: true, key: "," })})`
+            }
           >
             <span className="nav-item-left">
               <Icon name="settings" />
               <span>Settings</span>
+              {hasHiddenSpaceAccountNeedingAction && (
+                <span
+                  className="acct-auth-dot settings-action-dot"
+                  data-testid="sidebar-settings-action-dot"
+                  aria-label="An account needs attention"
+                />
+              )}
             </span>
             <KeyboardHint>{formatShortcut({ mod: true, key: "," })}</KeyboardHint>
           </button>
@@ -5026,99 +5143,10 @@ export function SplitInboxView({
 
           {showSyncFeedback && (
             <div className="sync-feedback" role="status">
-              {dataIncomplete && (
-                <span className="sync-feedback-item">
-                  Some inbox data could not be loaded.{" "}
-                  <button type="button" onClick={handleSyncNow}>Retry</button>
-                </span>
-              )}
-              {visibleAccountIssues.map(({ account, issue }) => {
-                const label = account.display_name ?? account.email;
-                const statusText = formatAccountSyncStatus(
-                  label,
-                  { ...issue, provider: issue.provider ?? account.provider },
-                  countdownNowMs,
-                );
-                const isRateLimited = issue.kind === "rate_limited";
-                const isDeadToken = issue.kind === "auth_dead_token";
-                const isReconnecting = reconnectingAccountId === account.id;
-                return (
-                  <span
-                    key={account.id}
-                    className={`sync-feedback-item ${isRateLimited ? "sync-feedback-warn" : "sync-feedback-error"}`}
-                    data-sync-error-kind={issue.kind}
-                    data-account-id={account.id}
-                  >
-                    <span>{statusText}</span>
-                    {isDeadToken && onReconnectAccount && (
-                      <button
-                        type="button"
-                        className="sync-feedback-reconnect-btn"
-                        data-testid={`inbox-reconnect-btn-${account.id}`}
-                        disabled={isReconnecting}
-                        onClick={() => onReconnectAccount(account)}
-                      >
-                        {isReconnecting ? "Reconnecting…" : "Reconnect"}
-                      </button>
-                    )}
-                    {!isDeadToken && !isRateLimited && onSyncNow && (
-                      <button
-                        type="button"
-                        onClick={() => onSyncNow(account.id)}
-                      >
-                        Retry
-                      </button>
-                    )}
-                  </span>
-                );
-              })}
-              {scopedRetryingOps.length > 0 && (
-                <span
-                  className="sync-feedback-item sync-feedback-warn"
-                  data-testid="writeback-retrying-banner"
-                >
-                  <span>{formatRetryingOpsSummary(scopedRetryingOps, countdownNowMs)}</span>
-                </span>
-              )}
-              {scopedFailedOps.length > 0 && (
-                <span
-                  className="sync-feedback-item sync-feedback-error"
-                  data-testid="writeback-failed-banner"
-                >
-                  <span>{formatFailedOpsSummary(scopedFailedOps)}</span>
-                  <span className="sync-feedback-actions">
-                    {onRetryFailedOps && (
-                      <button
-                        type="button"
-                        data-testid="writeback-retry-btn"
-                        onClick={() =>
-                          onRetryFailedOps(
-                            state.accountId === ALL_ACCOUNT_ID ? undefined : state.accountId,
-                            scopedFailedOps.map((o) => o.op_id),
-                          )
-                        }
-                      >
-                        Retry
-                      </button>
-                    )}
-                    {onUndoFailedOp && (
-                      <button
-                        type="button"
-                        data-testid="writeback-revert-btn"
-                        onClick={() => {
-                          for (const op of scopedFailedOps) {
-                            onUndoFailedOp(op);
-                          }
-                        }}
-                      >
-                        {scopedFailedOps.every((o) => o.kind === "archive")
-                          ? "Return to Inbox"
-                          : "Revert"}
-                      </button>
-                    )}
-                  </span>
-                </span>
-              )}
+              <span className="sync-feedback-item">
+                Some inbox data could not be loaded.{" "}
+                <button type="button" onClick={handleSyncNow}>Retry</button>
+              </span>
             </div>
           )}
 
@@ -5373,7 +5401,7 @@ export function SplitInboxView({
               onRetry={onRetryOutboxItem}
             />
           )}
-          {(dataIncomplete || syncIncomplete || hasAnySyncFailure) && visibleThreads.length === 0 && !isLoadingList ? (
+          {(dataIncomplete || syncIncomplete) && visibleThreads.length === 0 && !isLoadingList ? (
             <div className="empty-state" role="status">Inbox data is incomplete. Retry sync to check for mail.</div>
           ) : state.folder === "sent" && visibleThreads.length === 0 && scopedOutboxItems.length > 0 && !isLoadingList ? null : <VirtualizedThreadList
             threads={displayThreads}
@@ -5389,7 +5417,7 @@ export function SplitInboxView({
             loadingOlderThreads={loadingOlderThreads}
             olderThreadsError={olderThreadsError}
             onLoadOlderThreads={onLoadOlderThreads}
-            inboxEmpty={state.folder === "inbox" && !isSyncing && !hasOlderThreads && !dataIncomplete && !syncIncomplete && !hasAnySyncFailure &&
+            inboxEmpty={state.folder === "inbox" && !isSyncing && !hasOlderThreads && !dataIncomplete && !syncIncomplete &&
               !state.threads.some((t) => !t.is_archived && !t.is_trashed && !isSpamThread(t) &&
                 matchesAccountScope(t.account_id, state.accountId, scopedAccountIds))}
             categories={allCategories}
@@ -5622,7 +5650,7 @@ export function SplitInboxView({
               query: q, account_id: scope.accountId, space_id: scope.spaceId, folder: scope.folder,
             })
           : undefined}
-        incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure}
+        incomplete={dataIncomplete || syncIncomplete || isSyncing}
         selectedId={searchSelection?.id ?? null}
         onSelect={(thread) => {
           if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) {

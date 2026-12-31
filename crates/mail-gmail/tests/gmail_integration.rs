@@ -1149,7 +1149,11 @@ async fn default_provider_identity_empty_mailbox_profile_cursor_and_trash_archiv
     assert!(archived.thread.is_archived);
 
     let err = provider.fetch_thread(&account, "thr-500").await.unwrap_err();
-    assert!(matches!(err, HearthError::Provider { .. }));
+    assert!(matches!(
+        err,
+        HearthError::ServiceUnavailable { status: 500, .. }
+    ));
+    assert!(err.is_transient());
 
     let logs = db.list_network_log(20).unwrap();
     assert!(logs

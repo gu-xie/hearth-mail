@@ -7,6 +7,8 @@ use hearth_core::{
 };
 
 pub const EVENT_SYNC_PROGRESS: &str = "hearth://sync-progress";
+/// Payload: [`AccountSyncHealth`], emitted whenever an account's sync/retry health or `needs_user_action` changes.
+pub const EVENT_SYNC_HEALTH_CHANGED: &str = "hearth://sync-health-changed";
 pub const EVENT_THREAD_UPDATED: &str = "hearth://thread-updated";
 pub const EVENT_OP_STATUS: &str = "hearth://op-status";
 pub const EVENT_NETWORK_LOGGED: &str = "hearth://network-logged";
@@ -41,6 +43,47 @@ pub const EVENT_DRAFT_SYNC_REQUESTED: &str = "hearth://draft-sync-requested";
 /// Payload: `hearth_core::DraftSyncState`, emitted whenever draft sync disclosure or per-account settings change.
 pub const EVENT_DRAFT_SYNC_STATE_CHANGED: &str = "hearth://draft-sync-state-changed";
 
+/// Reason why an account requires explicit user attention in the sidebar/Settings indicator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncActionReason {
+    AuthReconnectRequired,
+    RetryExhausted,
+}
+
+/// High-level live sync & background retry state for an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountSyncHealthState {
+    Idle,
+    Syncing,
+    Retrying,
+    NeedsAction,
+}
+
+/// Snapshot of an account's live sync/retry health emitted on `hearth://sync-health-changed`
+/// and returned by `get_sync_status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSyncHealth {
+    pub account_id: String,
+    pub provider: MailProviderKind,
+    pub state: AccountSyncHealthState,
+    pub needs_user_action: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_reason: Option<SyncActionReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProviderErrorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_failed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_at: Option<DateTime<Utc>>,
+    pub consecutive_failures: u32,
+    pub pending_ops_count: u32,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {
     pub account_id: String,
@@ -59,6 +102,16 @@ pub struct SyncProgressEvent {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retrying_silently: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needs_user_action: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_reason: Option<SyncActionReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_failed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive_failures: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +139,8 @@ pub struct OpStatusEvent {
     pub retry_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reverted: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retrying_silently: bool,
 }
 
 fn is_false(v: &bool) -> bool {

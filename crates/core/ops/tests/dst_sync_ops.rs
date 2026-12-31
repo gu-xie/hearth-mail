@@ -436,3 +436,246 @@ async fn dst_op_engine_fault_injection_undo_and_crash_recovery_invariants() {
         run_dst_seed(seed, 40).await;
     }
 }
+
+struct RecordingOpSink {
+    events: Mutex<Vec<hearth_ops::OpStatusEvent>>,
+}
+
+impl RecordingOpSink {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn events(&self) -> Vec<hearth_ops::OpStatusEvent> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl hearth_ops::OpEventSink for RecordingOpSink {
+    fn on_thread_updated(&self, _event: hearth_ops::ThreadUpdatedEvent) {}
+    fn on_op_status(&self, event: hearth_ops::OpStatusEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StructuredTransientFault {
+    Healthy,
+    Network,
+    Timeout,
+    ServiceUnavailable,
+    RateLimited,
+}
+
+struct StructuredTransientProvider {
+    fault: Mutex<StructuredTransientFault>,
+}
+
+impl StructuredTransientProvider {
+    fn new() -> Self {
+        Self {
+            fault: Mutex::new(StructuredTransientFault::Network),
+        }
+    }
+
+    fn set_fault(&self, fault: StructuredTransientFault) {
+        *self.fault.lock().unwrap() = fault;
+    }
+}
+
+#[async_trait]
+impl MailProvider for StructuredTransientProvider {
+    fn id(&self) -> &str {
+        "gmail"
+    }
+
+    fn kind(&self) -> MailProviderKind {
+        MailProviderKind::Gmail
+    }
+
+    async fn sync(&self, _account: &Account) -> Result<SyncResult> {
+        Err(HearthError::NotImplemented("dst".into()))
+    }
+
+    async fn fetch_thread(&self, _account: &Account, _id: &str) -> Result<FetchedThread> {
+        Err(HearthError::NotImplemented("dst".into()))
+    }
+
+    async fn apply_op(&self, _account: &Account, _op: &Operation) -> Result<()> {
+        match *self.fault.lock().unwrap() {
+            StructuredTransientFault::Healthy => Ok(()),
+            StructuredTransientFault::Network => Err(HearthError::Network {
+                provider: "gmail".into(),
+                message: "connection reset by peer".into(),
+            }),
+            StructuredTransientFault::Timeout => Err(HearthError::Timeout {
+                provider: "gmail".into(),
+                message: "request timed out".into(),
+            }),
+            StructuredTransientFault::ServiceUnavailable => Err(HearthError::ServiceUnavailable {
+                provider: "gmail".into(),
+                status: 503,
+                message: "backendError".into(),
+            }),
+            StructuredTransientFault::RateLimited => Err(HearthError::RateLimited {
+                provider: "gmail".into(),
+                retry_after_secs: 12,
+                message: "HTTP 429".into(),
+            }),
+        }
+    }
+
+    async fn send_message(&self, _account: &Account, _req: &UserInitiatedSend) -> Result<SendResult> {
+        panic!("HARD RULE #1 VIOLATION: OpEngine must NEVER invoke send_message");
+    }
+}
+
+#[tokio::test]
+async fn dst_transient_faults_never_drop_or_revert_pending_ops() {
+    let seeds = 40usize;
+    for i in 0..seeds {
+        let seed = 0xCAFE_BABE_u64.wrapping_add((i as u64).wrapping_mul(0x9E37_79B9));
+        let mut rng = XorShift64::new(seed);
+        let db = Database::open_in_memory().unwrap();
+        let mut clock = Utc.with_ymd_and_hms(2026, 12, 31, 12, 0, 0).unwrap();
+        seed_dst_db(&db, clock, 3);
+
+        let sink = Arc::new(RecordingOpSink::new());
+        let engine = OpEngine::new(db.clone())
+            .with_retry_policy(RetryPolicy {
+                max_attempts: 2,
+                base_delay_ms: 1_000,
+                max_delay_ms: 5_000,
+            })
+            .with_event_sink(Arc::clone(&sink) as Arc<dyn hearth_ops::OpEventSink>);
+        let provider = Arc::new(StructuredTransientProvider::new());
+
+        // Enqueue local Archive + MarkRead + Star mutations while offline.
+        let (op_archive, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-dst".into(),
+                    thread_id: "thr-dst-0".into(),
+                    message_id: None,
+                    kind: OpKind::Archive,
+                    payload_json: None,
+                },
+                clock,
+            )
+            .unwrap();
+        let (op_read, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-dst".into(),
+                    thread_id: "thr-dst-1".into(),
+                    message_id: None,
+                    kind: OpKind::MarkRead,
+                    payload_json: None,
+                },
+                clock,
+            )
+            .unwrap();
+
+        let expected_0 = read_thread_flags(&db, "thr-dst-0");
+        let expected_1 = read_thread_flags(&db, "thr-dst-1");
+        assert!(expected_0.is_archived);
+        assert!(!expected_1.is_unread);
+
+        // Hammer with 25 rounds (> 2 hours simulated time) of random transient faults — far beyond max_attempts=2.
+        for step in 0..25 {
+            let next_fault = match rng.range(4) {
+                0 => StructuredTransientFault::Network,
+                1 => StructuredTransientFault::Timeout,
+                2 => StructuredTransientFault::ServiceUnavailable,
+                _ => StructuredTransientFault::RateLimited,
+            };
+            provider.set_fault(next_fault);
+            let summary = engine
+                .drain_due_for_account_at(provider.as_ref(), "acc-dst", clock)
+                .await
+                .unwrap();
+            assert_eq!(
+                summary.failed_count, 0,
+                "[seed={seed} step={step}] transient fault must NEVER mark op failed"
+            );
+
+            // Both ops remain pending (never failed, never dropped), and local optimistic flags never revert.
+            assert_eq!(engine.get_op(&op_archive.id).unwrap().status, OpStatus::Pending);
+            assert_eq!(engine.get_op(&op_read.id).unwrap().status, OpStatus::Pending);
+            assert_eq!(read_thread_flags(&db, "thr-dst-0"), expected_0);
+            assert_eq!(read_thread_flags(&db, "thr-dst-1"), expected_1);
+
+            // Advance past backoff ceiling (5m) or expedite as if wake/network-change arrived.
+            if step % 3 == 0 {
+                clock += Duration::seconds(2);
+                let _ = engine
+                    .expedite_transient_pending_ops(Some("acc-dst"), clock)
+                    .unwrap();
+            } else {
+                clock += Duration::seconds(310);
+            }
+        }
+
+        // Verify emitted OpStatusEvents never marked failed or reverted, and transient retries set retrying_silently=true.
+        let events = sink.events();
+        assert!(events.iter().all(|e| e.status != OpStatus::Failed));
+        assert!(events.iter().all(|e| !e.reverted));
+        assert!(events.iter().any(|e| e.retrying_silently));
+
+        // Heal network, expedite (simulating online/wake trigger), and verify all ops converge cleanly.
+        provider.set_fault(StructuredTransientFault::Healthy);
+        let _ = engine
+            .expedite_transient_pending_ops(Some("acc-dst"), clock)
+            .unwrap();
+        let healed = engine
+            .drain_due_for_account_at(provider.as_ref(), "acc-dst", clock)
+            .await
+            .unwrap();
+        assert_eq!(healed.processed.len(), 2);
+        assert!(healed
+            .processed
+            .iter()
+            .all(|op| op.status == OpStatus::Succeeded));
+        assert!(engine.list_unresolved_ops(Some("acc-dst")).unwrap().is_empty());
+        assert_eq!(read_thread_flags(&db, "thr-dst-0"), expected_0);
+        assert_eq!(read_thread_flags(&db, "thr-dst-1"), expected_1);
+    }
+}
+
+#[test]
+fn recover_transient_failed_ops_only_requeues_transient_errors() {
+    let db = Database::open_in_memory().unwrap();
+    let now = Utc.with_ymd_and_hms(2026, 12, 31, 14, 0, 0).unwrap();
+    seed_dst_db(&db, now, 2);
+    let engine = OpEngine::new(db.clone());
+    let now_s = now.to_rfc3339();
+
+    db.with_connection(|c| {
+        c.execute(
+            "INSERT INTO op_queue (id, account_id, thread_id, op_kind, payload_json, status, attempts, max_attempts, last_error, available_at, created_at, updated_at)
+             VALUES ('op-net-failed', 'acc-dst', 'thr-dst-0', 'archive', '{\"_error_kind\":\"network\"}', 'failed', 5, 5, 'connection reset', ?1, ?1, ?1)",
+            params![now_s],
+        )?;
+        c.execute(
+            "INSERT INTO op_queue (id, account_id, thread_id, op_kind, payload_json, status, attempts, max_attempts, last_error, available_at, created_at, updated_at)
+             VALUES ('op-perm-failed', 'acc-dst', 'thr-dst-1', 'archive', '{\"_error_kind\":\"other\"}', 'failed', 5, 5, 'invalid argument', ?1, ?1, ?1)",
+            params![now_s],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let recovered = engine.recover_transient_failed_ops(now).unwrap();
+    assert_eq!(recovered, 1);
+    assert_eq!(
+        engine.get_op("op-net-failed").unwrap().status,
+        OpStatus::Pending
+    );
+    assert_eq!(engine.get_op("op-net-failed").unwrap().attempts, 0);
+    assert_eq!(
+        engine.get_op("op-perm-failed").unwrap().status,
+        OpStatus::Failed
+    );
+}

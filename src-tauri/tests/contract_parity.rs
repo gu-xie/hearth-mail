@@ -397,16 +397,41 @@ fn core_rust_wire_structs_match_typescript_contract_interfaces() {
         total: Some(50),
         done: false,
         updated_at: now,
-        error_kind: None,
-        retry_after_secs: None,
-        retry_at: None,
-        error: None,
-        repair_count: None,
+        error_kind: Some(hearth_core::ProviderErrorKind::ServiceUnavailable),
+        retry_after_secs: Some(5),
+        retry_at: Some(now),
+        error: Some("backend error".into()),
+        repair_count: Some(0),
+        retrying_silently: true,
+        needs_user_action: false,
+        action_reason: Some(hearth_mail_lib::events::SyncActionReason::RetryExhausted),
+        first_failed_at: Some(now),
+        consecutive_failures: Some(1),
     };
     assert_json_keys_subset_of_ts_interface(
         &serde_json::to_value(&sync_ev).unwrap(),
         &events_ts,
         "SyncProgressEvent",
+    );
+
+    let sync_health = hearth_mail_lib::events::AccountSyncHealth {
+        account_id: "acc-1".into(),
+        provider: hearth_core::MailProviderKind::Gmail,
+        state: hearth_mail_lib::events::AccountSyncHealthState::Retrying,
+        needs_user_action: false,
+        action_reason: Some(hearth_mail_lib::events::SyncActionReason::RetryExhausted),
+        error_kind: Some(hearth_core::ProviderErrorKind::ServiceUnavailable),
+        error: Some("HTTP 503".into()),
+        first_failed_at: Some(now),
+        next_retry_at: Some(now),
+        consecutive_failures: 1,
+        pending_ops_count: 2,
+        updated_at: now,
+    };
+    assert_json_keys_subset_of_ts_interface(
+        &serde_json::to_value(&sync_health).unwrap(),
+        &types_ts,
+        "AccountSyncHealth",
     );
 
     let thread_ev = ThreadUpdatedEvent {
@@ -425,13 +450,14 @@ fn core_rust_wire_structs_match_typescript_contract_interfaces() {
         op_id: "op-1".into(),
         account_id: "acc-1".into(),
         thread_id: "thr-1".into(),
-        status: OpStatus::Succeeded,
-        error: None,
+        status: OpStatus::Pending,
+        error: Some("connection reset".into()),
         kind: Some(OpKind::Archive),
-        error_kind: None,
-        retry_after_secs: None,
-        retry_at: None,
+        error_kind: Some(hearth_core::ProviderErrorKind::Network),
+        retry_after_secs: Some(5),
+        retry_at: Some(now),
         reverted: false,
+        retrying_silently: true,
     };
     assert_json_keys_subset_of_ts_interface(
         &serde_json::to_value(&op_ev).unwrap(),

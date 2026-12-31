@@ -7,7 +7,8 @@ use hearth_ops::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::events::{
-    AccountAuthChangedEvent, ConfigUpdatedEvent, ProviderHealthEvent, SyncProgressEvent,
+    AccountAuthChangedEvent, AccountSyncHealth, ConfigUpdatedEvent, ProviderHealthEvent,
+    SyncProgressEvent,
 };
 use crate::state::AppState;
 use crate::storage;
@@ -90,6 +91,7 @@ fn sample_send_request(account_id: &str) -> SendMessageRequest {
 #[derive(Default)]
 struct RecordingEventSink {
     sync_progress: std::sync::Mutex<Vec<SyncProgressEvent>>,
+    sync_health_changed: std::sync::Mutex<Vec<AccountSyncHealth>>,
     thread_updated: std::sync::Mutex<Vec<OpsThreadUpdatedEvent>>,
     op_status: std::sync::Mutex<Vec<OpsStatusEvent>>,
     network_logged: std::sync::Mutex<Vec<NetworkLoggedEvent>>,
@@ -109,6 +111,9 @@ impl OpEventSink for RecordingEventSink {
 impl HearthEventSink for RecordingEventSink {
     fn emit_sync_progress(&self, event: SyncProgressEvent) {
         self.sync_progress.lock().unwrap().push(event);
+    }
+    fn emit_sync_health_changed(&self, event: AccountSyncHealth) {
+        self.sync_health_changed.lock().unwrap().push(event);
     }
     fn emit_network_logged(&self, event: NetworkLoggedEvent) {
         self.network_logged.lock().unwrap().push(event);

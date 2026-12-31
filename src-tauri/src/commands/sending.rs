@@ -174,6 +174,7 @@ pub fn is_definitive_pre_accept_send_error(err: &HearthError) -> bool {
         }
         HearthError::Timeout { .. }
         | HearthError::Network { .. }
+        | HearthError::ServiceUnavailable { .. }
         | HearthError::Database(_)
         | HearthError::Io(_) => false,
     }

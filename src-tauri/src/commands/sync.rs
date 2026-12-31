@@ -9,9 +9,12 @@ use hearth_core::{
 };
 use hearth_ops::{AccountDrainSummary, OpEventSink, ThreadUpdatedEvent as OpsThreadUpdatedEvent};
 
-use crate::events::{AccountAuthChangedEvent, DraftSyncRequestedEvent, SyncProgressEvent};
+use crate::events::{
+    AccountAuthChangedEvent, AccountSyncHealth, DraftSyncRequestedEvent, SyncProgressEvent,
+};
 use crate::state::AppState;
 use crate::storage;
+use crate::sync_scheduler::SyncTrigger;
 
 use super::{
     classify_backlog_with_sink, emit_new_network_logs, err_str, reconcile_needs_reply_for_threads,
@@ -35,6 +38,9 @@ pub fn handle_imap_auth_failure(
     let _ = state
         .db
         .mark_imap_auth_failure(account_id, effective_reason, now);
+    if let Ok(mut guard) = state.sync_retry.lock() {
+        guard.mark_auth_reconnect_required(account_id, effective_reason.to_string(), now);
+    }
     sink.emit_account_auth_changed(AccountAuthChangedEvent {
         account_id: account_id.to_string(),
         provider: MailProviderKind::Imap,
@@ -42,6 +48,9 @@ pub fn handle_imap_auth_failure(
         reason: Some(effective_reason.to_string()),
         updated_at: now,
     });
+    if let Ok(account) = storage::get_account(&state.db, account_id) {
+        sink.emit_sync_health_changed(state.build_account_sync_health(&account, now));
+    }
 }
 
 /// Records a dead/revoked Gmail OAuth token in SQLite (`accounts.reconnect_required = 1`) and
@@ -62,6 +71,9 @@ pub fn handle_gmail_auth_dead_token(
     let _ = state
         .db
         .mark_account_reconnect_required(account_id, effective_reason, now);
+    if let Ok(mut guard) = state.sync_retry.lock() {
+        guard.mark_auth_reconnect_required(account_id, effective_reason.to_string(), now);
+    }
     sink.emit_account_auth_changed(AccountAuthChangedEvent {
         account_id: account_id.to_string(),
         provider: MailProviderKind::Gmail,
@@ -69,6 +81,9 @@ pub fn handle_gmail_auth_dead_token(
         reason: Some(effective_reason.to_string()),
         updated_at: now,
     });
+    if let Ok(account) = storage::get_account(&state.db, account_id) {
+        sink.emit_sync_health_changed(state.build_account_sync_health(&account, now));
+    }
 }
 
 /// Drains all currently-due queued mutations for a single account, serialized via
@@ -138,6 +153,8 @@ pub async fn drain_account_ops_with_sink(
             }
             MailProviderKind::Outlook => {}
         }
+    } else if !summary.processed.is_empty() {
+        sink.emit_sync_health_changed(state.build_account_sync_health(&account, Utc::now()));
     }
 
     Ok(summary)
@@ -198,6 +215,11 @@ pub async fn trigger_sync_with_sink(
         let account = storage::get_account(&state.db, &account_id).map_err(err_str)?;
         let started_at = Utc::now();
 
+        if let Ok(mut guard) = state.sync_retry.lock() {
+            guard.mark_syncing(&account.id, started_at);
+        }
+        sink.emit_sync_health_changed(state.build_account_sync_health(&account, started_at));
+
         sink.emit_sync_progress(SyncProgressEvent {
             account_id: account.id.clone(),
             phase: "syncing".to_string(),
@@ -210,6 +232,11 @@ pub async fn trigger_sync_with_sink(
             retry_at: None,
             error: None,
             repair_count: None,
+            retrying_silently: false,
+            needs_user_action: false,
+            action_reason: None,
+            first_failed_at: None,
+            consecutive_failures: None,
         });
 
         // All provider and storage errors must pass through the same terminal event.
@@ -221,18 +248,28 @@ pub async fn trigger_sync_with_sink(
 
     match outcome {
         Ok(mut done) => {
+            let completed_at = Utc::now();
+            if let Ok(mut guard) = state.sync_retry.lock() {
+                guard.mark_success(&account.id, completed_at);
+            }
+            sink.emit_sync_health_changed(state.build_account_sync_health(&account, completed_at));
             sink.emit_sync_progress(SyncProgressEvent {
                 account_id: account.id.clone(),
                 phase: "complete".to_string(),
                 processed: done.result.threads_upserted,
                 total: Some(done.result.threads_upserted),
                 done: true,
-                updated_at: Utc::now(),
+                updated_at: completed_at,
                 error_kind: None,
                 retry_after_secs: None,
                 retry_at: None,
                 error: None,
                 repair_count: done.repair_count,
+                retrying_silently: false,
+                needs_user_action: false,
+                action_reason: None,
+                first_failed_at: None,
+                consecutive_failures: None,
             });
 
             // Phase 4 (AC 76): Prompt frontend draft pull after Gmail account sync completes
@@ -311,25 +348,48 @@ pub async fn trigger_sync_with_sink(
             let now = Utc::now();
             let error_kind = err.provider_error_kind();
             let retry_after_secs = err.retry_after_secs();
-            let retry_at = if error_kind == ProviderErrorKind::RateLimited {
-                let until = state
+            let error_msg = err.to_string();
+
+            let effective_retry_after = if error_kind == ProviderErrorKind::RateLimited {
+                let existing_secs = state
                     .effective_rate_limited_until(&account.id, now)
                     .filter(|t| *t > now)
-                    .unwrap_or_else(|| {
-                        let secs = retry_after_secs.unwrap_or(5).max(1) as i64;
-                        now + chrono::Duration::seconds(secs)
-                    });
-                state.record_account_rate_limit(&account.id, until);
-                Some(until)
+                    .map(|t| u64::try_from((t - now).num_seconds().max(1)).unwrap_or(1));
+                match (retry_after_secs, existing_secs) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                }
             } else {
-                None
+                retry_after_secs
             };
+
+            let decision = {
+                let mut guard = state
+                    .sync_retry
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.record_failure(
+                    &account.id,
+                    error_kind,
+                    error_msg.clone(),
+                    effective_retry_after,
+                    now,
+                    crate::sync_retry::random_jitter_unit(),
+                )
+            };
+
+            if error_kind == ProviderErrorKind::RateLimited {
+                if let Some(until) = decision.retry_at {
+                    state.record_account_rate_limit(&account.id, until);
+                }
+            }
             if error_kind == ProviderErrorKind::AuthDeadToken
                 && account.provider == MailProviderKind::Gmail
             {
-                handle_gmail_auth_dead_token(state, sink.as_ref(), &account.id, &err.to_string());
+                handle_gmail_auth_dead_token(state, sink.as_ref(), &account.id, &error_msg);
+            } else {
+                sink.emit_sync_health_changed(state.build_account_sync_health(&account, now));
             }
-            let error_msg = err.to_string();
             sink.emit_sync_progress(SyncProgressEvent {
                 account_id: account.id,
                 phase: "failed".to_string(),
@@ -338,10 +398,15 @@ pub async fn trigger_sync_with_sink(
                 done: true,
                 updated_at: now,
                 error_kind: Some(error_kind),
-                retry_after_secs,
-                retry_at,
+                retry_after_secs: decision.retry_after_secs,
+                retry_at: decision.retry_at,
                 error: Some(error_msg.clone()),
                 repair_count: None,
+                retrying_silently: decision.retrying_silently,
+                needs_user_action: decision.needs_user_action,
+                action_reason: decision.action_reason,
+                first_failed_at: decision.first_failed_at,
+                consecutive_failures: Some(decision.consecutive_failures),
             });
             Err(error_msg)
         }
@@ -435,6 +500,19 @@ async fn sync_account(
                             reason: "sync_upserted".to_string(),
                         });
                     }
+                    if processed > 0 {
+                        let progress_at = Utc::now();
+                        let cleared = state
+                            .sync_retry
+                            .lock()
+                            .map(|mut g| g.mark_forward_progress(&account.id, progress_at))
+                            .unwrap_or(false);
+                        if cleared {
+                            sink.emit_sync_health_changed(
+                                state.build_account_sync_health(account, progress_at),
+                            );
+                        }
+                    }
                     sink.emit_sync_progress(SyncProgressEvent {
                         account_id: account.id.clone(),
                         phase: "syncing".to_string(),
@@ -447,6 +525,11 @@ async fn sync_account(
                         retry_at: None,
                         error: None,
                         repair_count: None,
+                        retrying_silently: false,
+                        needs_user_action: false,
+                        action_reason: None,
+                        first_failed_at: None,
+                        consecutive_failures: None,
                     });
                     Ok(())
                 };
@@ -589,6 +672,19 @@ async fn sync_account(
                             reason: "sync_upserted".to_string(),
                         });
                     }
+                    if processed > 0 {
+                        let progress_at = Utc::now();
+                        let cleared = state
+                            .sync_retry
+                            .lock()
+                            .map(|mut g| g.mark_forward_progress(&account.id, progress_at))
+                            .unwrap_or(false);
+                        if cleared {
+                            sink.emit_sync_health_changed(
+                                state.build_account_sync_health(account, progress_at),
+                            );
+                        }
+                    }
                     sink.emit_sync_progress(SyncProgressEvent {
                         account_id: account.id.clone(),
                         phase: "syncing".to_string(),
@@ -601,6 +697,11 @@ async fn sync_account(
                         retry_at: None,
                         error: None,
                         repair_count: None,
+                        retrying_silently: false,
+                        needs_user_action: false,
+                        action_reason: None,
+                        first_failed_at: None,
+                        consecutive_failures: None,
                     });
                     Ok(())
                 };
@@ -739,8 +840,67 @@ pub async fn trigger_sync(
     account_id: String,
 ) -> Result<SyncResult, String> {
     state.ensure_storage_ready()?;
+    let should_reset_http = state
+        .sync_retry
+        .lock()
+        .map(|g| g.has_prior_transport_error(&account_id))
+        .unwrap_or(false);
+    if should_reset_http {
+        state.gmail_provider.reset_http_clients();
+    }
+    if let Ok(mut guard) = state.sync_retry.lock() {
+        let _ = guard.expedite_retry(Some(&account_id));
+    }
+    let _ = state
+        .op_engine(None)
+        .expedite_transient_pending_ops(Some(&account_id), Utc::now());
     let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
     trigger_sync_with_sink(&state, sink, account_id).await
+}
+
+pub fn get_sync_status_with_state(
+    state: &AppState,
+    now: chrono::DateTime<Utc>,
+) -> Result<Vec<AccountSyncHealth>, String> {
+    state.build_all_account_sync_health(now).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_sync_status(
+    state: State<'_, AppState>,
+) -> Result<Vec<AccountSyncHealth>, String> {
+    state.ensure_storage_ready()?;
+    get_sync_status_with_state(&state, Utc::now())
+}
+
+pub fn notify_sync_trigger_with_state(state: &AppState, reason: &str) -> Result<(), String> {
+    let normalized = reason.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "online" => {
+            let _ = state.send_sync_trigger(SyncTrigger::NetworkChanged { reachable: true });
+            Ok(())
+        }
+        "focus" | "visible" | "token_refreshed" => {
+            let _ = state.send_sync_trigger(SyncTrigger::ExpediteRetry {
+                reason: normalized,
+            });
+            Ok(())
+        }
+        other => Err(format!(
+            "unsupported sync trigger reason '{other}'; expected online, focus, visible, or token_refreshed"
+        )),
+    }
+}
+
+#[tauri::command]
+pub async fn notify_sync_trigger(
+    state: State<'_, AppState>,
+    reason: String,
+) -> Result<(), String> {
+    if !state.is_storage_ready() {
+        return Ok(());
+    }
+    notify_sync_trigger_with_state(&state, &reason)
 }
 
 pub async fn check_account_connection_with_sink(

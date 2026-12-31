@@ -45,6 +45,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
         println!("cargo:rustc-link-lib=framework=ServiceManagement");
+        println!("cargo:rustc-link-lib=framework=Network");
         // Objective-C `@available(...)` checks emit `___isPlatformVersionAtLeast` from clang's
         // runtime library, which rustc's `-nodefaultlibs` omits under ThinLTO when
         // `MACOSX_DEPLOYMENT_TARGET` is lower than the guarded API version.

@@ -117,6 +117,9 @@ pub fn finalize_gmail_reconnect_with_sink(
     let now = Utc::now();
     let _ = state.db.clear_account_reconnect_required(&account.id, now);
     state.clear_account_rate_limit(&account.id);
+    if let Ok(mut guard) = state.sync_retry.lock() {
+        guard.clear_account(&account.id);
+    }
     let engine = state.op_engine(Some(Arc::clone(&sink) as Arc<dyn OpEventSink>));
     let _ = engine.resume_paused_ops_for_account(&account.id, now);
     sink.emit_account_auth_changed(AccountAuthChangedEvent {
@@ -126,6 +129,8 @@ pub fn finalize_gmail_reconnect_with_sink(
         reason: None,
         updated_at: now,
     });
+    let health = state.build_account_sync_health(account, now);
+    sink.emit_sync_health_changed(health);
 }
 
 pub fn list_account_tab_sources_with_state(
@@ -332,6 +337,9 @@ pub async fn disconnect_account_with_sink(
     crate::contact_sources::cleanup_account_contact_sources(state, &account_id);
     crate::google_calendar::cleanup_account_google_calendar(state, &account_id);
     storage::delete_account(&state.db, &account_id).map_err(err_str)?;
+    if let Ok(mut guard) = state.sync_retry.lock() {
+        guard.clear_account(&account_id);
+    }
     crate::onboarding::cleanup_legacy_oauth_client_if_unused(&state.db, state.secrets.as_ref());
     state.sync_account_recovery_manifest();
     let _ = crate::attachments::clear_preview_cache_at(preview_cache_dir);
@@ -673,6 +681,9 @@ pub async fn reconnect_imap_account_with_sink(
     }
     state.imap_provider.reset_auth_circuit_breaker(&account.id);
     state.clear_account_rate_limit(&account.id);
+    if let Ok(mut guard) = state.sync_retry.lock() {
+        guard.clear_account(&account.id);
+    }
     let _ = state
         .op_engine(None)
         .resume_paused_ops_for_account(&account.id, now);
@@ -683,6 +694,8 @@ pub async fn reconnect_imap_account_with_sink(
         reason: None,
         updated_at: now,
     });
+    let health = state.build_account_sync_health(&account, now);
+    sink.emit_sync_health_changed(health);
 
     Ok(ReconnectImapAccountResult {
         ok: true,
