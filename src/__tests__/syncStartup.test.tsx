@@ -28,11 +28,13 @@ beforeEach(() => {
   vi.spyOn(hearthApi, "listNetworkLog").mockRejectedValue(new Error("log unavailable"));
   vi.spyOn(hearthApi, "listSenderRules").mockResolvedValue([]);
   vi.spyOn(hearthApi, "listSenderBundlePrefs").mockResolvedValue([]);
+  vi.spyOn(hearthApi, "getSyncStatus").mockResolvedValue([]);
+  vi.spyOn(hearthApi, "notifySyncTrigger").mockResolvedValue();
   vi.spyOn(hearthApi, "setZoom").mockResolvedValue(1);
 });
 afterEach(() => { act(() => root.unmount()); delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it("loads mail despite a failed network log and preserves successful accounts when another sync fails", async () => {
+it("loads mail despite a failed network log and silently preserves cached mail when another sync fails transiently", async () => {
   const trigger = vi.spyOn(hearthApi, "triggerSync").mockImplementation(async (id) => {
     if (id === BROWSER_DEMO_ACCOUNTS[0].id) throw new Error("offline");
     return { account_id: id, threads_upserted: 1, messages_upserted: 1, synced_at: "2026-12-14T12:00:00Z" };
@@ -42,11 +44,14 @@ it("loads mail despite a failed network log and preserves successful accounts wh
   expect(document.body.textContent).toContain("Q4 Architecture Review — Sync Latency Budget");
   await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="Sync now"]')!.click(); });
   expect(trigger).toHaveBeenCalledTimes(BROWSER_DEMO_ACCOUNTS.length);
-  expect(document.body.textContent).toContain("Sync failed · showing cached mail");
+  expect(document.querySelector(".sync-feedback")).toBeNull();
+  expect(document.body.textContent).not.toContain("Sync failed");
+  expect(document.body.textContent).not.toContain("showing cached mail");
+  expect(document.querySelector(`[data-testid="sidebar-account-action-${BROWSER_DEMO_ACCOUNTS[0].id}"]`)).toBeNull();
   expect(document.body.textContent).toContain("Q4 Architecture Review — Sync Latency Budget");
 });
 
-it("clears a failed background sync without dropping mail and recovers on success", async () => {
+it("handles a failed background sync silently without inbox banners and clears footer on completion", async () => {
   await act(async () => { root.render(<App />); });
   const progress = handlers.get(HEARTH_EVENTS.SYNC_PROGRESS)!;
   const emit = (phase: string) => act(async () => {
@@ -61,7 +66,8 @@ it("clears a failed background sync without dropping mail and recovers on succes
   expect(document.querySelector(".sync-feedback")).toBeNull();
   await emit("failed");
   expect(document.querySelector('[data-testid="list-sync-footer"]')).toBeNull();
-  expect(document.body.textContent).toContain("Sync failed · showing cached mail");
+  expect(document.querySelector(".sync-feedback")).toBeNull();
+  expect(document.body.textContent).not.toContain("Sync failed");
   expect(document.querySelector("[data-thread-id]")).not.toBeNull();
   await emit("syncing");
   await emit("complete");

@@ -17,6 +17,9 @@
 .app-shell[data-sidebar="rail"] .btn-compose { flex: none; width: 32px; justify-content: center; padding: 0; }
 .app-shell[data-sidebar="rail"] .nav-label { display: none; }
 .app-shell[data-sidebar="rail"] .nav-item { justify-content: center; padding: 0; }
+.app-shell[data-sidebar="rail"] .nav-account-row { justify-content: center; }
+.app-shell[data-sidebar="rail"] .nav-account-row .acct-action-wrap { position: absolute; top: 2px; right: 2px; }
+.app-shell[data-sidebar="rail"] .nav-account-row .acct-action-indicator-btn { width: 12px; height: 12px; }
 .app-shell[data-sidebar="rail"] .nav-mailbox-list { margin-top: var(--space-1); }
 .app-shell[data-sidebar="rail"] .nav-spaces-list,
 .app-shell[data-sidebar="rail"] .nav-accounts-list {

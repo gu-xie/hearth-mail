@@ -8,6 +8,8 @@ import {
   type AccountDraftSyncOverride,
   type AccountDraftSyncSetting,
   type AccountHealth,
+  type AccountSyncHealth,
+  type SyncActionReason,
   type AppConfig,
   type AttachmentInfo,
   type AttachmentPreviewResult,
@@ -431,17 +433,45 @@ describe("Hearth Mail Phase 0 contracts", () => {
   it("exposes quota/write-back commands, error kinds, op queue items, and network log telemetry", () => {
     expect(HEARTH_COMMANDS.LIST_UNRESOLVED_OPS).toBe("list_unresolved_ops");
     expect(HEARTH_COMMANDS.RETRY_FAILED_OPS).toBe("retry_failed_ops");
+    expect(HEARTH_COMMANDS.GET_SYNC_STATUS).toBe("get_sync_status");
+    expect(HEARTH_COMMANDS.NOTIFY_SYNC_TRIGGER).toBe("notify_sync_trigger");
+    expect(HEARTH_EVENTS.SYNC_HEALTH_CHANGED).toBe("hearth://sync-health-changed");
     expect(typeof hearthApi.listUnresolvedOps).toBe("function");
     expect(typeof hearthApi.retryFailedOps).toBe("function");
+    expect(typeof hearthApi.getSyncStatus).toBe("function");
+    expect(typeof hearthApi.notifySyncTrigger).toBe("function");
 
     const errorKinds: SyncErrorKind[] = [
       "rate_limited",
       "auth_dead_token",
       "timeout",
       "network",
+      "service_unavailable",
       "other",
     ];
-    expect(errorKinds).toHaveLength(5);
+    expect(errorKinds).toHaveLength(6);
+
+    const actionReasons: SyncActionReason[] = [
+      "auth_reconnect_required",
+      "retry_exhausted",
+    ];
+    expect(actionReasons).toHaveLength(2);
+
+    const syncHealth: AccountSyncHealth = {
+      account_id: "acc-1",
+      provider: "gmail",
+      state: "retrying",
+      needs_user_action: false,
+      action_reason: null,
+      error_kind: "service_unavailable",
+      error: "503 Service Unavailable",
+      first_failed_at: "2026-12-15T12:00:00Z",
+      next_retry_at: "2026-12-15T12:00:10Z",
+      consecutive_failures: 2,
+      pending_ops_count: 1,
+      updated_at: "2026-12-15T12:00:05Z",
+    };
+    expect(syncHealth.state).toBe("retrying");
 
     const progress: SyncProgressEvent = {
       account_id: "acc-1",
@@ -455,17 +485,23 @@ describe("Hearth Mail Phase 0 contracts", () => {
       retry_at: "2026-12-15T12:00:16Z",
       error: "Gmail quota exceeded",
       repair_count: 3,
+      retrying_silently: true,
+      needs_user_action: false,
+      action_reason: null,
+      first_failed_at: "2026-12-15T11:59:00Z",
+      consecutive_failures: 2,
     };
     const opEv: OpStatusEvent = {
       op_id: "op-1",
       account_id: "acc-1",
       thread_id: "thr-1",
-      status: "failed",
+      status: "pending",
       kind: "archive",
       error_kind: "rate_limited",
       retry_after_secs: 8,
       retry_at: "2026-12-15T12:00:08Z",
       reverted: false,
+      retrying_silently: true,
       error: "403 quota",
     };
     const item: OpQueueItem = {

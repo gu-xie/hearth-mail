@@ -744,7 +744,7 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
     expect(container.querySelector('[data-testid="list-sync-footer"]')).toBeNull();
     expect(syncBtn().classList.contains("is-synced")).toBe(false);
 
-    // Sync failure -> top sync-feedback shows error only, bottom footer stays hidden
+    // Transient sync failure -> completely silent (no sync-feedback banner, no footer, no sidebar dot)
     await act(async () => {
       root.render(
         <SplitInboxView
@@ -753,14 +753,15 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
           accounts={ACCOUNTS}
           initialCategoryId="all"
           isSyncing={false}
-          syncFailures={{ "acc-personal": true }}
+          syncFailures={{ "acc-personal": { kind: "network", message: "offline" } }}
         />,
       );
     });
     expect(container.querySelector('[data-testid="list-sync-footer"]')).toBeNull();
-    expect(container.querySelector(".sync-feedback")?.textContent).toContain(
-      "Sync failed · showing cached mail",
-    );
+    expect(container.querySelector(".sync-feedback")).toBeNull();
+    expect(
+      container.querySelector('[data-testid="sidebar-account-action-acc-personal"]'),
+    ).toBeNull();
   });
 });
 

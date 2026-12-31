@@ -11,7 +11,19 @@ pub enum ProviderErrorKind {
     AuthDeadToken,
     Timeout,
     Network,
+    ServiceUnavailable,
     Other,
+}
+
+impl ProviderErrorKind {
+    /// Returns `true` when this error kind is transient and should be retried silently in the
+    /// background with exponential backoff instead of requiring immediate user action.
+    pub fn is_transient(self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited | Self::Timeout | Self::Network | Self::ServiceUnavailable
+        )
+    }
 }
 
 #[derive(Debug, Error)]
@@ -53,6 +65,13 @@ pub enum HearthError {
     #[error("network error ({provider}): {message}")]
     Network { provider: String, message: String },
 
+    #[error("service unavailable ({provider}, HTTP {status}): {message}")]
+    ServiceUnavailable {
+        provider: String,
+        status: u16,
+        message: String,
+    },
+
     #[error("not found: {0}")]
     NotFound(String),
 
@@ -87,6 +106,7 @@ impl HearthError {
             }
             Self::Timeout { .. } => ProviderErrorKind::Timeout,
             Self::Network { .. } => ProviderErrorKind::Network,
+            Self::ServiceUnavailable { .. } => ProviderErrorKind::ServiceUnavailable,
             _ => ProviderErrorKind::Other,
         }
     }
@@ -106,5 +126,80 @@ impl HearthError {
 
     pub fn is_rate_limited(&self) -> bool {
         matches!(self, Self::RateLimited { .. })
+    }
+
+    pub fn is_service_unavailable(&self) -> bool {
+        matches!(self, Self::ServiceUnavailable { .. })
+    }
+
+    /// Returns `true` for transient errors (rate limit, timeout, network drop, HTTP 408/5xx,
+    /// or transient OS keychain lock/unavailable errors) that should be retried silently in the
+    /// background without requiring immediate user action or dropping local pending mutations.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::RateLimited { .. }
+            | Self::Timeout { .. }
+            | Self::Network { .. }
+            | Self::ServiceUnavailable { .. } => true,
+            Self::SecretStore(msg) => is_transient_secret_store_error(msg),
+            _ => false,
+        }
+    }
+}
+
+fn is_transient_secret_store_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("missing")
+        || lower.contains("cannot be empty")
+        || lower.contains("nul character")
+        || lower.contains("exceeds maximum length")
+        || lower.contains("not utf-8")
+    {
+        return false;
+    }
+    lower.contains("keychain")
+        || lower.contains("credential")
+        || lower.contains("locked")
+        || lower.contains("unavailable")
+        || lower.contains("interaction not allowed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_transient_classification_and_serde_roundtrip() {
+        assert_eq!(
+            serde_json::to_string(&ProviderErrorKind::ServiceUnavailable).unwrap(),
+            "\"service_unavailable\""
+        );
+        assert!(ProviderErrorKind::RateLimited.is_transient());
+        assert!(ProviderErrorKind::Timeout.is_transient());
+        assert!(ProviderErrorKind::Network.is_transient());
+        assert!(ProviderErrorKind::ServiceUnavailable.is_transient());
+        assert!(!ProviderErrorKind::AuthDeadToken.is_transient());
+        assert!(!ProviderErrorKind::Other.is_transient());
+
+        let svc = HearthError::ServiceUnavailable {
+            provider: "gmail".to_string(),
+            status: 503,
+            message: "Backend Error".to_string(),
+        };
+        assert_eq!(svc.provider_error_kind(), ProviderErrorKind::ServiceUnavailable);
+        assert!(svc.is_transient());
+        assert!(svc.is_service_unavailable());
+        assert!(!svc.is_auth_dead_token());
+
+        let locked = HearthError::SecretStore(
+            "keychain get failed for 'hearth.gmail.acc-1.tokens': User interaction is not allowed"
+                .to_string(),
+        );
+        assert!(locked.is_transient());
+        assert!(!locked.is_auth_dead_token());
+
+        let missing =
+            HearthError::SecretStore("missing stored Google OAuth tokens in SecretStore".into());
+        assert!(!missing.is_transient());
     }
 }

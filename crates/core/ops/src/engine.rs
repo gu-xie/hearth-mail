@@ -28,9 +28,12 @@ const INTERNAL_RESTORE_SOURCE_KEY: &str = "_restore_classification_source";
 const INTERNAL_ERROR_KIND_KEY: &str = "_error_kind";
 const INTERNAL_RETRY_AFTER_SECS_KEY: &str = "_retry_after_secs";
 const INTERNAL_RATE_LIMIT_ATTEMPTS_KEY: &str = "_rate_limit_attempts";
+const INTERNAL_TRANSIENT_ATTEMPTS_KEY: &str = "_transient_attempts";
 
-/// Maximum rate-limit exponential backoff delay in seconds (1, 2, 4, 8, 16, 32, 64s).
-const MAX_RATE_LIMIT_BACKOFF_SECS: u64 = 64;
+/// Base transient exponential backoff delay in seconds (5, 10, 20, 40, 80, 160, 300s).
+pub const TRANSIENT_OP_BACKOFF_BASE_SECS: u64 = 5;
+/// Maximum transient exponential backoff delay in seconds (5 minutes).
+pub const TRANSIENT_OP_BACKOFF_MAX_SECS: u64 = 300;
 /// Pause duration for ops blocked on a dead auth token until the user reconnects.
 const AUTH_PAUSE_SECS: i64 = 3_600;
 
@@ -371,6 +374,7 @@ impl OpEngine {
             retry_after_secs: None,
             retry_at: None,
             reverted: false,
+            retrying_silently: false,
         };
 
         self.emit_thread_updated(&thread_event);
@@ -571,6 +575,7 @@ impl OpEngine {
             // User-initiated undo is signaled by `status == OpStatus::Undone`.
             // Reserve `reverted = true` strictly for automatic sync-failure rollbacks.
             reverted: false,
+            retrying_silently: false,
         };
 
         self.emit_thread_updated(&thread_event);
@@ -728,6 +733,7 @@ impl OpEngine {
             retry_after_secs: None,
             retry_at: None,
             reverted: false,
+            retrying_silently: false,
         });
 
         let apply_result = provider.apply_op(&account, &in_flight_op).await;
@@ -744,6 +750,7 @@ impl OpEngine {
             retry_after_secs: meta.retry_after_secs,
             retry_at: meta.retry_at,
             reverted: false,
+            retrying_silently: meta.retrying_silently,
         });
 
         Ok(Some((updated_op, meta)))
@@ -762,10 +769,11 @@ impl OpEngine {
     ) -> Result<Vec<Operation>> {
         let mut processed = Vec::new();
         while let Some((op, meta)) = self.process_next_filtered_at(provider, None, now).await? {
-            let stop_now = matches!(
-                meta.error_kind,
-                Some(ProviderErrorKind::RateLimited | ProviderErrorKind::AuthDeadToken)
-            );
+            let stop_now = meta.retrying_silently
+                || matches!(
+                    meta.error_kind,
+                    Some(ProviderErrorKind::RateLimited | ProviderErrorKind::AuthDeadToken)
+                );
             processed.push(op);
             if stop_now {
                 break;
@@ -775,7 +783,8 @@ impl OpEngine {
     }
 
     /// Processes all currently due `pending` operations for a single `account_id` in FIFO order,
-    /// stopping immediately on `RateLimited` or `AuthDeadToken` so remaining ops wait cleanly.
+    /// stopping immediately on `RateLimited`, transient network/service errors, or `AuthDeadToken`
+    /// so remaining ops wait cleanly without hammering a down network or burning retries.
     pub async fn drain_due_for_account(
         &self,
         provider: &dyn MailProvider,
@@ -808,6 +817,10 @@ impl OpEngine {
             }
             if error_kind == Some(ProviderErrorKind::AuthDeadToken) {
                 summary.auth_dead_token_reason = op.last_error.clone();
+                summary.processed.push(op);
+                break;
+            }
+            if meta.retrying_silently {
                 summary.processed.push(op);
                 break;
             }
@@ -951,6 +964,7 @@ impl OpEngine {
                 retry_after_secs: None,
                 retry_at: None,
                 reverted: false,
+                retrying_silently: false,
             });
         }
         Ok((updated_ops.len(), account_ids))
@@ -1029,9 +1043,140 @@ impl OpEngine {
                 retry_after_secs: None,
                 retry_at: None,
                 reverted: false,
+                retrying_silently: false,
             });
         }
         Ok(resumed.len())
+    }
+
+    /// Pulls `available_at = now` for all `pending` operations (excluding auth-paused ops) so
+    /// immediate recovery triggers (network reachable, OS wake, window focus, token refresh)
+    /// drain pending local mutations without waiting for their backoff timer.
+    pub fn expedite_transient_pending_ops(
+        &self,
+        account_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
+        let now_str = format_ts(now);
+        let acct_filter = account_id.map(str::trim).filter(|s| !s.is_empty());
+        self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let ops: Vec<Operation> = if let Some(aid) = acct_filter {
+                let mut stmt = tx.prepare(
+                    "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                            attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                            created_at, updated_at
+                     FROM op_queue
+                     WHERE status = 'pending' AND account_id = ?1",
+                )?;
+                let rows = stmt.query_map(params![aid], map_operation_row)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            } else {
+                let mut stmt = tx.prepare(
+                    "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                            attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                            created_at, updated_at
+                     FROM op_queue
+                     WHERE status = 'pending'",
+                )?;
+                let rows = stmt.query_map([], map_operation_row)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+
+            let mut count = 0usize;
+            for op in ops {
+                if extract_internal_error_kind(&op.payload_json)
+                    == Some(ProviderErrorKind::AuthDeadToken)
+                {
+                    continue;
+                }
+                if op.available_at > now {
+                    tx.execute(
+                        "UPDATE op_queue
+                         SET available_at = ?2, updated_at = ?2
+                         WHERE id = ?1 AND status = 'pending'",
+                        params![op.id, now_str],
+                    )?;
+                    count += 1;
+                }
+            }
+            tx.commit()?;
+            Ok(count)
+        })
+    }
+
+    /// Startup migration helper: re-queues any legacy `status = 'failed'` ops whose recorded
+    /// `_error_kind` is transient (`network`, `timeout`, `rate_limited`, `service_unavailable`)
+    /// back to `pending` so upgrades recover mutations that were previously marked failed.
+    pub fn recover_transient_failed_ops(&self, now: DateTime<Utc>) -> Result<usize> {
+        let now_str = format_ts(now);
+        self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let mut stmt = tx.prepare(
+                "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                        attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                        created_at, updated_at
+                 FROM op_queue
+                 WHERE status = 'failed'",
+            )?;
+            let ops: Vec<Operation> = stmt
+                .query_map([], map_operation_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(stmt);
+
+            let mut recovered = 0usize;
+            for op in ops {
+                let is_transient = extract_internal_error_kind(&op.payload_json)
+                    .is_some_and(ProviderErrorKind::is_transient);
+                if !is_transient {
+                    continue;
+                }
+                let cleaned_payload = clear_internal_error_metadata(op.payload_json);
+                let payload_str = cleaned_payload
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                tx.execute(
+                    "UPDATE op_queue
+                     SET status = 'pending',
+                         attempts = 0,
+                         last_error = NULL,
+                         payload_json = ?2,
+                         available_at = ?3,
+                         updated_at = ?3
+                     WHERE id = ?1",
+                    params![op.id, payload_str, now_str],
+                )?;
+                recovered += 1;
+            }
+            tx.commit()?;
+            Ok(recovered)
+        })
+    }
+
+    /// Counts unresolved (`pending`, `in_flight`, `failed`) operations grouped by `account_id`.
+    pub fn count_unresolved_ops_by_account(&self) -> Result<std::collections::HashMap<String, u32>> {
+        self.db.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT account_id, COUNT(*)
+                 FROM op_queue
+                 WHERE status IN ('pending', 'in_flight', 'failed')
+                 GROUP BY account_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    u32::try_from(row.get::<_, i64>(1)?.max(0)).unwrap_or(u32::MAX),
+                ))
+            })?;
+            let mut out = std::collections::HashMap::new();
+            for row in rows {
+                let (account_id, count) = row?;
+                out.insert(account_id, count);
+            }
+            Ok(out)
+        })
     }
 
     /// Returns the earliest `available_at` among `pending` ops (excluding auth-paused accounts).
@@ -1171,6 +1316,7 @@ impl OpEngine {
             retry_after_secs: None,
             retry_at: None,
             reverted: false,
+            retrying_silently: false,
         });
 
         Ok(updated)
@@ -1315,8 +1461,10 @@ impl OpEngine {
                             let rl_attempt = extract_rate_limit_attempts(&op.payload_json)
                                 .saturating_add(1);
                             let jittered_secs =
-                                compute_rate_limit_backoff_secs(&op.id, rl_attempt);
-                            let delay_secs = retry_after_secs.max(jittered_secs).max(1);
+                                compute_transient_op_backoff_secs(&op.id, rl_attempt);
+                            let delay_secs = retry_after_secs
+                                .max(jittered_secs)
+                                .clamp(1, TRANSIENT_OP_BACKOFF_MAX_SECS);
                             let next_available =
                                 now + chrono::Duration::seconds(delay_secs as i64);
                             let next_available_str = format_ts(next_available);
@@ -1325,6 +1473,7 @@ impl OpEngine {
                                 err_kind,
                                 Some(delay_secs),
                                 Some(rl_attempt),
+                                None,
                             );
                             let payload_str = serde_json::to_string(&next_payload)
                                 .map_err(|e| HearthError::Serialization(e.to_string()))?;
@@ -1361,6 +1510,7 @@ impl OpEngine {
                             op.payload_json = Some(next_payload);
                             meta.retry_after_secs = Some(delay_secs);
                             meta.retry_at = Some(next_available);
+                            meta.retrying_silently = true;
                             warn!(
                                 op_id = %op.id,
                                 delay_secs,
@@ -1376,6 +1526,7 @@ impl OpEngine {
                             let next_payload = set_internal_error_metadata(
                                 op.payload_json.clone(),
                                 ProviderErrorKind::AuthDeadToken,
+                                None,
                                 None,
                                 None,
                             );
@@ -1405,6 +1556,68 @@ impl OpEngine {
                                 "op_queue paused on dead auth token; waiting for Reconnect"
                             );
                         }
+                        transient_err if transient_err.is_transient() => {
+                            // Transient network/timeout/5xx/keychain-lock errors NEVER burn
+                            // permanent failure budget and NEVER drop or auto-revert local state.
+                            let transient_attempt = extract_transient_attempts(&op.payload_json)
+                                .saturating_add(1);
+                            let delay_secs =
+                                compute_transient_op_backoff_secs(&op.id, transient_attempt);
+                            let next_available =
+                                now + chrono::Duration::seconds(delay_secs as i64);
+                            let next_available_str = format_ts(next_available);
+                            let next_payload = set_internal_error_metadata(
+                                op.payload_json.clone(),
+                                err_kind,
+                                Some(delay_secs),
+                                None,
+                                Some(transient_attempt),
+                            );
+                            let payload_str = serde_json::to_string(&next_payload)
+                                .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                            tx.execute(
+                                "UPDATE op_queue
+                                 SET status = 'pending',
+                                     last_error = ?2,
+                                     payload_json = ?3,
+                                     available_at = ?4,
+                                     updated_at = ?5
+                                 WHERE id = ?1",
+                                params![
+                                    op.id,
+                                    err_msg,
+                                    payload_str,
+                                    next_available_str,
+                                    now_str
+                                ],
+                            )?;
+                            // Defer other currently-due ops for this same account to the same
+                            // backoff window so we don't spin on a down network; wake/online/focus
+                            // triggers pull all of them forward immediately.
+                            tx.execute(
+                                "UPDATE op_queue
+                                 SET available_at = ?3,
+                                     updated_at = ?4
+                                 WHERE account_id = ?1
+                                   AND id != ?2
+                                   AND status = 'pending'
+                                   AND available_at < ?3",
+                                params![op.account_id, op.id, next_available_str, now_str],
+                            )?;
+                            op.status = OpStatus::Pending;
+                            op.available_at = next_available;
+                            op.payload_json = Some(next_payload);
+                            meta.retry_after_secs = Some(delay_secs);
+                            meta.retry_at = Some(next_available);
+                            meta.retrying_silently = true;
+                            warn!(
+                                op_id = %op.id,
+                                delay_secs,
+                                transient_attempt,
+                                next_available = %next_available_str,
+                                "op_queue transient failure; retrying silently with backoff"
+                            );
+                        }
                         other_err => {
                             let next_attempts = op.attempts.saturating_add(1);
                             let max_attempts = op.max_attempts.max(1);
@@ -1423,6 +1636,7 @@ impl OpEngine {
                                     op.payload_json.clone(),
                                     err_kind,
                                     Some(delay_secs),
+                                    None,
                                     None,
                                 );
                                 let payload_str = serde_json::to_string(&next_payload)
@@ -1461,6 +1675,7 @@ impl OpEngine {
                                 let next_payload = set_internal_error_metadata(
                                     op.payload_json.clone(),
                                     err_kind,
+                                    None,
                                     None,
                                     None,
                                 );
@@ -2748,13 +2963,17 @@ struct FinalizeMeta {
     error_kind: Option<ProviderErrorKind>,
     retry_after_secs: Option<u64>,
     retry_at: Option<DateTime<Utc>>,
+    retrying_silently: bool,
 }
 
-/// Computes deterministic jittered exponential backoff in seconds (1, 2, 4, 8, 16, 32, 64s)
-/// using equal jitter `[0.5x .. 1.0x]` derived from `op_id` + attempt so concurrent ops spread out.
-fn compute_rate_limit_backoff_secs(op_id: &str, attempt: u32) -> u64 {
-    let exp = attempt.saturating_sub(1).min(6);
-    let cap = (1u64 << exp).min(MAX_RATE_LIMIT_BACKOFF_SECS);
+/// Computes deterministic jittered exponential backoff in seconds for transient op retries:
+/// `5s * 2^(attempt-1)` capped at `300s` (5 minutes) with equal jitter `[0.5x .. 1.0x]` derived
+/// from `op_id` + `attempt` so concurrent ops spread out deterministically.
+pub fn compute_transient_op_backoff_secs(op_id: &str, attempt: u32) -> u64 {
+    let exp = attempt.saturating_sub(1).min(8);
+    let cap = TRANSIENT_OP_BACKOFF_BASE_SECS
+        .saturating_mul(1u64 << exp)
+        .min(TRANSIENT_OP_BACKOFF_MAX_SECS);
     if cap <= 1 {
         return 1;
     }
@@ -2763,9 +2982,9 @@ fn compute_rate_limit_backoff_secs(op_id: &str, attempt: u32) -> u64 {
         hash ^= u64::from(*b);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    let half = cap / 2;
+    let half = (cap / 2).max(1);
     let span = cap - half + 1;
-    (half + (hash % span)).clamp(1, MAX_RATE_LIMIT_BACKOFF_SECS)
+    (half + (hash % span)).clamp(1, TRANSIENT_OP_BACKOFF_MAX_SECS)
 }
 
 fn extract_internal_error_kind(payload: &Option<Value>) -> Option<ProviderErrorKind> {
@@ -2792,11 +3011,21 @@ fn extract_rate_limit_attempts(payload: &Option<Value>) -> u32 {
         .unwrap_or(0)
 }
 
+fn extract_transient_attempts(payload: &Option<Value>) -> u32 {
+    payload
+        .as_ref()
+        .and_then(|v| v.get(INTERNAL_TRANSIENT_ATTEMPTS_KEY))
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0)
+}
+
 fn set_internal_error_metadata(
     payload: Option<Value>,
     error_kind: ProviderErrorKind,
     retry_after_secs: Option<u64>,
     rate_limit_attempts: Option<u32>,
+    transient_attempts: Option<u32>,
 ) -> Value {
     let mut map = match payload {
         Some(Value::Object(m)) => m,
@@ -2822,6 +3051,12 @@ fn set_internal_error_metadata(
             Value::Number(serde_json::Number::from(rl)),
         );
     }
+    if let Some(tr) = transient_attempts {
+        map.insert(
+            INTERNAL_TRANSIENT_ATTEMPTS_KEY.to_string(),
+            Value::Number(serde_json::Number::from(tr)),
+        );
+    }
     Value::Object(map)
 }
 
@@ -2832,6 +3067,7 @@ fn clear_internal_error_metadata(payload: Option<Value>) -> Option<Value> {
     map.remove(INTERNAL_ERROR_KIND_KEY);
     map.remove(INTERNAL_RETRY_AFTER_SECS_KEY);
     map.remove(INTERNAL_RATE_LIMIT_ATTEMPTS_KEY);
+    map.remove(INTERNAL_TRANSIENT_ATTEMPTS_KEY);
     Some(Value::Object(map))
 }
 

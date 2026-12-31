@@ -1,7 +1,8 @@
 import type {
+  AccountSyncHealth,
   MailProviderKind,
   OpKind,
-  OpQueueItem,
+  SyncActionReason,
   SyncErrorKind,
 } from "../../contracts";
 
@@ -10,17 +11,23 @@ export interface AccountSyncIssue {
   message?: string | null;
   retryAfterSecs?: number | null;
   retryAtMs?: number | null;
-  /** Epoch ms when an uninterrupted `rate_limited` stall began (cleared on progress). */
+  /** Epoch ms when an uninterrupted failure streak began (cleared on progress/success). */
+  firstFailedAtMs?: number | null;
+  /** Legacy alias for `firstFailedAtMs`. */
   firstSeenAtMs?: number | null;
   provider?: MailProviderKind;
   reconnectRequired?: boolean;
+  needsUserAction?: boolean;
+  actionReason?: SyncActionReason | null;
+  consecutiveFailures?: number;
+  pendingOpsCount?: number;
 }
 
 /**
- * Duration an account must remain continuously rate-limited with zero forward progress
- * before showing a calm background-sync notice in the Inbox banner.
+ * Duration an account must fail continuously without a successful sync or forward
+ * progress before surfacing the unobtrusive needs-action indicator (`retry_exhausted`).
  */
-export const RATE_LIMIT_VISIBLE_STALL_MS = 3 * 60 * 1000;
+export const SYNC_RETRY_EXHAUSTED_MS = 60 * 60 * 1000;
 
 export type SyncFailureValue = boolean | AccountSyncIssue;
 
@@ -29,11 +36,45 @@ const VALID_SYNC_ERROR_KINDS = new Set<SyncErrorKind>([
   "auth_dead_token",
   "timeout",
   "network",
+  "service_unavailable",
   "other",
 ]);
 
 export function isSyncErrorKind(value: unknown): value is SyncErrorKind {
-  return typeof value === "string" && VALID_SYNC_ERROR_KINDS.has(value as SyncErrorKind);
+  return (
+    typeof value === "string" &&
+    VALID_SYNC_ERROR_KINDS.has(value as SyncErrorKind)
+  );
+}
+
+export function isTransientSyncErrorKind(
+  kind: SyncErrorKind | null | undefined,
+): boolean {
+  return (
+    kind === "rate_limited" ||
+    kind === "timeout" ||
+    kind === "network" ||
+    kind === "service_unavailable"
+  );
+}
+
+export function parseIsoTimestampMs(value?: string | null): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function getIssueFirstFailedAtMs(
+  issue: Pick<AccountSyncIssue, "firstFailedAtMs" | "firstSeenAtMs"> | null | undefined,
+): number | null {
+  if (!issue) return null;
+  if (typeof issue.firstFailedAtMs === "number" && Number.isFinite(issue.firstFailedAtMs)) {
+    return issue.firstFailedAtMs;
+  }
+  if (typeof issue.firstSeenAtMs === "number" && Number.isFinite(issue.firstSeenAtMs)) {
+    return issue.firstSeenAtMs;
+  }
+  return null;
 }
 
 export function normalizeSyncIssue(
@@ -46,43 +87,178 @@ export function normalizeSyncIssue(
 
 /**
  * Merges a newly observed sync issue with the previous entry for the same account,
- * preserving `firstSeenAtMs` across consecutive `rate_limited` events so the stall
- * timer does not reset when retries make no forward progress.
+ * preserving `firstFailedAtMs` across consecutive failures so background retries that
+ * make no forward progress never reset the 1-hour escalation clock.
  */
 export function mergeSyncIssue(
   previous: SyncFailureValue | undefined | null,
   next: AccountSyncIssue,
   nowMs: number = Date.now(),
 ): AccountSyncIssue {
-  if (next.kind !== "rate_limited") {
-    return next;
-  }
   const prev = normalizeSyncIssue(previous);
-  const firstSeenAtMs =
-    prev?.kind === "rate_limited" &&
-    typeof prev.firstSeenAtMs === "number" &&
-    Number.isFinite(prev.firstSeenAtMs)
-      ? prev.firstSeenAtMs
-      : typeof next.firstSeenAtMs === "number" && Number.isFinite(next.firstSeenAtMs)
-        ? next.firstSeenAtMs
+  const isAuthIssue =
+    next.kind === "auth_dead_token" ||
+    next.reconnectRequired === true ||
+    next.actionReason === "auth_reconnect_required";
+
+  if (isAuthIssue) {
+    return {
+      ...next,
+      kind: "auth_dead_token",
+      reconnectRequired: true,
+      needsUserAction: true,
+      actionReason: "auth_reconnect_required",
+      firstFailedAtMs:
+        getIssueFirstFailedAtMs(next) ?? getIssueFirstFailedAtMs(prev) ?? nowMs,
+    };
+  }
+
+  const nextExplicitFirst = getIssueFirstFailedAtMs(next);
+  const prevFirst = getIssueFirstFailedAtMs(prev);
+  const firstFailedAtMs =
+    nextExplicitFirst !== null
+      ? prevFirst !== null
+        ? Math.min(nextExplicitFirst, prevFirst)
+        : nextExplicitFirst
+      : prevFirst !== null
+        ? prevFirst
         : nowMs;
-  return { ...next, firstSeenAtMs };
+
+  const actionReason: SyncActionReason | null =
+    next.actionReason === "retry_exhausted" ||
+    next.needsUserAction === true ||
+    prev?.actionReason === "retry_exhausted"
+      ? "retry_exhausted"
+      : null;
+
+  return {
+    ...next,
+    firstFailedAtMs,
+    firstSeenAtMs: firstFailedAtMs,
+    needsUserAction: next.needsUserAction ?? actionReason !== null,
+    actionReason,
+  };
 }
 
 /**
- * Returns `true` when `issue` should be surfaced in the Inbox banner / sync tooltip.
- * Transient background `rate_limited` pauses stay invisible until the account stalls
- * for at least {@link RATE_LIMIT_VISIBLE_STALL_MS} with no forward progress.
+ * Converts a backend `AccountSyncHealth` snapshot/event into an `AccountSyncIssue`.
+ * Returns `null` when the account is healthy (`idle`, or `syncing` with no active
+ * failure streak and no user action needed). Preserves an active `first_failed_at`
+ * streak across `state: "syncing"` retry starts so the 1-hour escalation clock is
+ * never reset until the retry succeeds or makes forward progress.
  */
-export function isSyncIssueVisibleInBanner(
-  issue: AccountSyncIssue,
+export function syncHealthToIssue(
+  health: AccountSyncHealth,
+  nowMs: number = Date.now(),
+): AccountSyncIssue | null {
+  if (
+    health.state === "idle" ||
+    (health.state === "syncing" &&
+      !health.needs_user_action &&
+      !health.first_failed_at)
+  ) {
+    return null;
+  }
+
+  const isAuth =
+    health.action_reason === "auth_reconnect_required" ||
+    health.error_kind === "auth_dead_token";
+  const kind: SyncErrorKind = isAuth
+    ? "auth_dead_token"
+    : health.error_kind && isSyncErrorKind(health.error_kind)
+      ? health.error_kind
+      : "other";
+  const firstFailedAtMs =
+    parseIsoTimestampMs(health.first_failed_at) ??
+    (health.consecutive_failures > 0 || health.needs_user_action ? nowMs : null);
+  const retryAtMs = parseIsoTimestampMs(health.next_retry_at);
+  const actionReason: SyncActionReason | null = health.action_reason
+    ? health.action_reason
+    : health.needs_user_action
+      ? isAuth
+        ? "auth_reconnect_required"
+        : "retry_exhausted"
+      : null;
+
+  return {
+    kind,
+    provider: health.provider,
+    message: health.error ?? null,
+    retryAtMs,
+    firstFailedAtMs,
+    firstSeenAtMs: firstFailedAtMs,
+    reconnectRequired: isAuth,
+    needsUserAction: health.needs_user_action || isAuth,
+    actionReason,
+    consecutiveFailures: health.consecutive_failures,
+    pendingOpsCount: health.pending_ops_count,
+  };
+}
+
+/**
+ * Resolves why an account requires user action (`auth_reconnect_required` or
+ * `retry_exhausted`), or `null` when failures are transient and handled silently.
+ */
+export function getSyncActionReason(
+  issue: AccountSyncIssue | null | undefined,
+  nowMs: number = Date.now(),
+): SyncActionReason | null {
+  if (!issue) return null;
+  if (
+    issue.actionReason === "auth_reconnect_required" ||
+    issue.kind === "auth_dead_token" ||
+    issue.reconnectRequired === true
+  ) {
+    return "auth_reconnect_required";
+  }
+  if (issue.actionReason === "retry_exhausted" || issue.needsUserAction === true) {
+    return "retry_exhausted";
+  }
+  const firstFailedAtMs = getIssueFirstFailedAtMs(issue);
+  if (firstFailedAtMs !== null && nowMs - firstFailedAtMs >= SYNC_RETRY_EXHAUSTED_MS) {
+    return "retry_exhausted";
+  }
+  return null;
+}
+
+/**
+ * Returns `true` only when the user must act (re-auth needed or retries exhausted > 1 hour).
+ * Transient sync failures and pending local changes stay completely silent.
+ */
+export function isSyncIssueNeedingUserAction(
+  issue: AccountSyncIssue | null | undefined,
   nowMs: number = Date.now(),
 ): boolean {
-  if (issue.kind !== "rate_limited") return true;
-  if (typeof issue.firstSeenAtMs !== "number" || !Number.isFinite(issue.firstSeenAtMs)) {
-    return false;
+  return getSyncActionReason(issue, nowMs) !== null;
+}
+
+export function formatNeedsActionTitle(reason: SyncActionReason): string {
+  return reason === "auth_reconnect_required"
+    ? "Sign-in expired"
+    : "Sync paused for over an hour";
+}
+
+export function formatNeedsActionDescription(
+  reason: SyncActionReason,
+  pendingOpsCount: number = 0,
+): string {
+  if (reason === "auth_reconnect_required") {
+    return pendingOpsCount > 0
+      ? "Reconnect to resume syncing. Local mail and pending changes are safe."
+      : "Reconnect to resume syncing. Local mail is safe.";
   }
-  return nowMs - issue.firstSeenAtMs >= RATE_LIMIT_VISIBLE_STALL_MS;
+  return pendingOpsCount > 0
+    ? "Background retries haven't succeeded yet. Local mail and pending changes are safe."
+    : "Background retries haven't succeeded yet. Local mail is safe.";
+}
+
+export function formatNeedsActionTooltip(
+  accountLabel: string,
+  reason: SyncActionReason,
+): string {
+  return reason === "auth_reconnect_required"
+    ? `${accountLabel}: Sign-in expired · Reconnect required`
+    : `${accountLabel}: Sync paused for over an hour · Action needed`;
 }
 
 export function computeRetryAtMs(
@@ -111,7 +287,10 @@ export function computeRemainingRetrySecs(
   if (typeof issue.retryAtMs === "number" && Number.isFinite(issue.retryAtMs)) {
     return Math.max(0, Math.ceil((issue.retryAtMs - nowMs) / 1000));
   }
-  if (typeof issue.retryAfterSecs === "number" && Number.isFinite(issue.retryAfterSecs)) {
+  if (
+    typeof issue.retryAfterSecs === "number" &&
+    Number.isFinite(issue.retryAfterSecs)
+  ) {
     return Math.max(0, Math.ceil(issue.retryAfterSecs));
   }
   return null;
@@ -151,7 +330,8 @@ export function classifySyncError(raw: unknown): ClassifiedSyncError {
             : String(raw);
     if (isSyncErrorKind(rec.error_kind)) {
       const retryAfterSecs =
-        typeof rec.retry_after_secs === "number" && Number.isFinite(rec.retry_after_secs)
+        typeof rec.retry_after_secs === "number" &&
+        Number.isFinite(rec.retry_after_secs)
           ? rec.retry_after_secs
           : extractRetrySeconds(msg);
       return { kind: rec.error_kind, retryAfterSecs, message: msg };
@@ -212,7 +392,20 @@ export function classifySyncError(raw: unknown): ClassifiedSyncError {
     };
   }
 
-  // 3. Real timeout
+  // 3. Transient server / service unavailable (408, 500, 502, 503, 504)
+  if (
+    /service[_ ]unavailable|bad gateway|gateway timeout|internal server error|\b(?:408|500|502|503|504)\b/i.test(
+      trimmed,
+    )
+  ) {
+    return {
+      kind: "service_unavailable",
+      retryAfterSecs: extractRetrySeconds(trimmed),
+      message: trimmed,
+    };
+  }
+
+  // 4. Real timeout
   if (/timed?\s*out|timeout|deadline exceeded|ETIMEDOUT/i.test(trimmed)) {
     return {
       kind: "timeout",
@@ -221,7 +414,7 @@ export function classifySyncError(raw: unknown): ClassifiedSyncError {
     };
   }
 
-  // 4. Network / connectivity failure
+  // 5. Network / connectivity failure
   if (
     /offline|network|connection refused|connection reset|dns|failed to fetch|unreachable|ECONNREFUSED|ENOTFOUND|tls/i.test(
       trimmed,
@@ -239,28 +432,6 @@ export function classifySyncError(raw: unknown): ClassifiedSyncError {
     retryAfterSecs: null,
     message: trimmed,
   };
-}
-
-export function formatAccountSyncStatus(
-  accountLabel: string,
-  issue: AccountSyncIssue,
-  _nowMs: number = Date.now(),
-): string {
-  switch (issue.kind) {
-    case "rate_limited": {
-      const providerName =
-        issue.provider && issue.provider !== "gmail" ? "Mail provider" : "Gmail";
-      return `${accountLabel}: ${providerName} is busy — syncing slowly in the background`;
-    }
-    case "auth_dead_token":
-      return `${accountLabel}: Sign-in expired · local mail kept`;
-    case "timeout":
-      return `${accountLabel}: Mail server didn't answer · showing cached mail`;
-    case "network":
-    case "other":
-    default:
-      return `${accountLabel}: Sync failed · showing cached mail`;
-  }
 }
 
 export function formatOpKindLabel(kind: OpKind): string {
@@ -298,44 +469,4 @@ export function formatOpKindLabel(kind: OpKind): string {
     case "set_needs_reply":
       return "Needs Reply";
   }
-}
-
-export function formatFailedOpsSummary(ops: readonly OpQueueItem[]): string {
-  if (ops.length === 0) return "";
-  if (ops.length === 1) {
-    return `${formatOpKindLabel(ops[0].kind)} not synced`;
-  }
-  const uniqueKinds = Array.from(new Set(ops.map((o) => formatOpKindLabel(o.kind))));
-  const kindSummary =
-    uniqueKinds.length === 1
-      ? uniqueKinds[0]
-      : uniqueKinds.slice(0, 2).join(", ");
-  return `${ops.length} changes not synced (${kindSummary})`;
-}
-
-export function formatRetryingOpsSummary(
-  ops: readonly OpQueueItem[],
-  nowMs: number = Date.now(),
-): string {
-  if (ops.length === 0) return "";
-  const rateLimited = ops.filter((o) => o.error_kind === "rate_limited");
-  const noun = ops.length === 1 ? "change" : "changes";
-  if (rateLimited.length > 0) {
-    let maxSecs: number | null = null;
-    for (const op of rateLimited) {
-      const retryAtMs = computeRetryAtMs(op.available_at, op.retry_after_secs, nowMs);
-      const secs = computeRemainingRetrySecs(
-        { retryAtMs, retryAfterSecs: op.retry_after_secs },
-        nowMs,
-      );
-      if (secs !== null && (maxSecs === null || secs > maxSecs)) {
-        maxSecs = secs;
-      }
-    }
-    if (maxSecs !== null && maxSecs > 0) {
-      return `${ops.length} ${noun} waiting to sync · Rate limited, retrying in ${maxSecs} s`;
-    }
-    return `${ops.length} ${noun} waiting to sync · Rate limited, retrying shortly`;
-  }
-  return `${ops.length} ${noun} waiting to sync…`;
 }

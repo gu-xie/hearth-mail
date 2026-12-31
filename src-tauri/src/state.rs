@@ -251,6 +251,7 @@ pub struct AppState {
     sync_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     op_drain_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     rate_limited_until: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
+    pub sync_retry: Arc<Mutex<crate::sync_retry::SyncRetryTracker>>,
     spam_synced_accounts: Arc<Mutex<HashSet<String>>>,
     sent_backfill_in_flight: Arc<Mutex<HashSet<String>>>,
     pub v4_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
@@ -336,6 +337,7 @@ impl AppState {
             sync_locks: Arc::new(Mutex::new(HashMap::new())),
             op_drain_locks: Arc::new(Mutex::new(HashMap::new())),
             rate_limited_until: Arc::new(Mutex::new(HashMap::new())),
+            sync_retry: Arc::new(Mutex::new(crate::sync_retry::SyncRetryTracker::new())),
             spam_synced_accounts: Arc::new(Mutex::new(HashSet::new())),
             sent_backfill_in_flight: Arc::new(Mutex::new(HashSet::new())),
             v4_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -901,6 +903,7 @@ impl AppState {
             sync_locks: Arc::new(Mutex::new(HashMap::new())),
             op_drain_locks: Arc::new(Mutex::new(HashMap::new())),
             rate_limited_until: Arc::new(Mutex::new(HashMap::new())),
+            sync_retry: Arc::new(Mutex::new(crate::sync_retry::SyncRetryTracker::new())),
             spam_synced_accounts: Arc::new(Mutex::new(HashSet::new())),
             sent_backfill_in_flight: Arc::new(Mutex::new(HashSet::new())),
             v4_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -1294,6 +1297,12 @@ impl AppState {
         &self,
         tx: tokio::sync::mpsc::Sender<crate::sync_scheduler::SyncTrigger>,
     ) {
+        let token_tx = tx.clone();
+        self.gmail_provider.set_on_token_refreshed(Arc::new(move |account_id| {
+            let _ = token_tx.try_send(crate::sync_scheduler::SyncTrigger::TokenRefreshed(
+                account_id.to_string(),
+            ));
+        }));
         let mut guard = self
             .sync_scheduler_tx
             .lock()
@@ -1301,16 +1310,142 @@ impl AppState {
         *guard = Some(tx);
     }
 
-    pub fn trigger_account_sync_nonblocking(&self, account_id: &str) {
+    pub fn send_sync_trigger(&self, trigger: crate::sync_scheduler::SyncTrigger) -> bool {
         let guard = self
             .sync_scheduler_tx
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(tx) = guard.as_ref() {
-            let _ = tx.try_send(crate::sync_scheduler::SyncTrigger::Account(
-                account_id.to_string(),
-            ));
-        }
+        guard
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(trigger).is_ok())
+    }
+
+    pub fn trigger_account_sync_nonblocking(&self, account_id: &str) {
+        let _ = self.send_sync_trigger(crate::sync_scheduler::SyncTrigger::Account(
+            account_id.to_string(),
+        ));
+    }
+
+    /// Returns the active future transient retry backoff deadline for `account_id`, if any.
+    pub fn next_sync_retry_at(&self, account_id: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let guard = self
+            .sync_retry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.next_retry_at(account_id, now)
+    }
+
+    /// Returns `true` when `account_id` is currently waiting for a transient retry backoff window.
+    pub fn is_account_sync_backed_off(&self, account_id: &str, now: DateTime<Utc>) -> bool {
+        self.next_sync_retry_at(account_id, now).is_some()
+    }
+
+    /// Builds a live [`crate::events::AccountSyncHealth`] snapshot for a single account.
+    pub fn build_account_sync_health(
+        &self,
+        account: &Account,
+        now: DateTime<Utc>,
+    ) -> crate::events::AccountSyncHealth {
+        let (reconnect_required, reconnect_reason) = if self.demo_mode {
+            (false, None)
+        } else {
+            match account.provider {
+                MailProviderKind::Gmail => self
+                    .db
+                    .get_account_reconnect_state(&account.id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or((false, None)),
+                MailProviderKind::Imap => self
+                    .db
+                    .get_imap_account_config(&account.id)
+                    .ok()
+                    .flatten()
+                    .map(|c| (c.reconnect_required, c.reconnect_reason))
+                    .unwrap_or((false, None)),
+                MailProviderKind::Outlook => (false, None),
+            }
+        };
+        let pending_ops_count = self
+            .op_engine(None)
+            .count_unresolved_ops_by_account()
+            .ok()
+            .and_then(|mut map| map.remove(&account.id))
+            .unwrap_or(0);
+        let guard = self
+            .sync_retry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.snapshot_account_health(
+            account,
+            reconnect_required,
+            reconnect_reason,
+            pending_ops_count,
+            now,
+        )
+    }
+
+    /// Builds live [`crate::events::AccountSyncHealth`] snapshots for every connected account.
+    pub fn build_all_account_sync_health(
+        &self,
+        now: DateTime<Utc>,
+    ) -> hearth_core::Result<Vec<crate::events::AccountSyncHealth>> {
+        let accounts = self.db.list_accounts()?;
+        let pending_by_account = self
+            .op_engine(None)
+            .count_unresolved_ops_by_account()
+            .unwrap_or_default();
+        let gmail_reconnects: HashMap<String, (bool, Option<String>)> = if self.demo_mode {
+            HashMap::new()
+        } else {
+            self.db
+                .list_account_reconnect_states()
+                .unwrap_or_default()
+                .into_iter()
+                .collect()
+        };
+        let imap_configs: HashMap<String, ImapAccountConfig> = if self.demo_mode {
+            HashMap::new()
+        } else {
+            self.db
+                .list_imap_account_configs()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| (c.account_id.clone(), c))
+                .collect()
+        };
+        let guard = self
+            .sync_retry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Ok(accounts
+            .iter()
+            .map(|account| {
+                let (reconnect_required, reconnect_reason) = if self.demo_mode {
+                    (false, None)
+                } else {
+                    match account.provider {
+                        MailProviderKind::Gmail => gmail_reconnects
+                            .get(&account.id)
+                            .cloned()
+                            .unwrap_or((false, None)),
+                        MailProviderKind::Imap => imap_configs
+                            .get(&account.id)
+                            .map(|c| (c.reconnect_required, c.reconnect_reason.clone()))
+                            .unwrap_or((false, None)),
+                        MailProviderKind::Outlook => (false, None),
+                    }
+                };
+                let pending_ops_count = pending_by_account.get(&account.id).copied().unwrap_or(0);
+                guard.snapshot_account_health(
+                    account,
+                    reconnect_required,
+                    reconnect_reason,
+                    pending_ops_count,
+                    now,
+                )
+            })
+            .collect())
     }
 
     pub fn read_config(&self) -> Result<AppConfig, String> {

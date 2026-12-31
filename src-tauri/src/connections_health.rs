@@ -18,6 +18,7 @@ use hearth_mail_gmail::{
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::events::SyncActionReason;
 use crate::state::AppState;
 
 /// Name the first Gmail sign-in build saved when the profile lookup failed. Such accounts can't
@@ -80,6 +81,14 @@ pub struct AccountHealth {
     pub reconnect_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_source: Option<AccountTabSource>,
+    #[serde(default)]
+    pub needs_user_action: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_reason: Option<SyncActionReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_failed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub pending_ops_count: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +325,10 @@ pub fn account_health_with_reconnect(
         reconnect_required,
         reconnect_reason,
         tab_source: None,
+        needs_user_action: reconnect_required,
+        action_reason: reconnect_required.then_some(SyncActionReason::AuthReconnectRequired),
+        first_failed_at: None,
+        pending_ops_count: 0,
     }
 }
 
@@ -455,6 +468,12 @@ pub fn build_connections_health(
         .db
         .list_account_tab_sources()
         .map_err(|e| e.to_string())?;
+    let sync_health_by_id: HashMap<String, crate::events::AccountSyncHealth> = state
+        .build_all_account_sync_health(now)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|h| (h.account_id.clone(), h))
+        .collect();
     let accounts = state
         .db
         .list_accounts()
@@ -470,6 +489,20 @@ pub fn build_connections_health(
                 now,
             );
             h.tab_source = Some(tab_sources.get(&a.id).copied().unwrap_or_default());
+            if let Some(live) = sync_health_by_id.get(&a.id) {
+                h.pending_ops_count = live.pending_ops_count;
+                h.first_failed_at = live.first_failed_at;
+                if live.needs_user_action && !h.needs_user_action {
+                    h.needs_user_action = true;
+                    h.action_reason = live.action_reason;
+                    h.needs_attention = true;
+                    if live.action_reason == Some(SyncActionReason::RetryExhausted) {
+                        h.detail =
+                            "Sync paused after over an hour of failed retries. Retry or reconnect."
+                                .to_string();
+                    }
+                }
+            }
             h
         })
         .collect();

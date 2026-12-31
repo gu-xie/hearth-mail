@@ -603,22 +603,34 @@ export function AccountsConnectionsSettings({
     void reload();
   }, [reload, initialHealth, accountKey, configKey, gmail.phase, clientStatus?.hearth_oauth_available]);
 
-  // Reflect live auth-revocation events (AC 11) in Settings immediately.
+  // Reflect live auth-revocation and sync-health transitions in Settings immediately.
   useEffect(() => {
     if (initialHealth || !isTauriRuntime()) return;
     let active = true;
-    let unlisten: (() => void) | null = null;
-    void listenHearthEvent(HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED, () => {
-      if (active) void reload();
-    })
-      .then((fn) => {
-        if (active) unlisten = fn;
-        else fn();
-      })
-      .catch(() => {});
+    const unlisteners: Array<() => void> = [];
+    const register = (promise: Promise<() => void>) => {
+      void promise
+        .then((fn) => {
+          if (active) unlisteners.push(fn);
+          else fn();
+        })
+        .catch(() => {});
+    };
+    register(
+      listenHearthEvent(HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED, () => {
+        if (active) void reload();
+      }),
+    );
+    register(
+      listenHearthEvent(HEARTH_EVENTS.SYNC_HEALTH_CHANGED, () => {
+        if (active) void reload();
+      }),
+    );
     return () => {
       active = false;
-      unlisten?.();
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
     };
   }, [initialHealth, reload]);
 
@@ -985,6 +997,7 @@ export function AccountsConnectionsSettings({
                 Boolean(
                   h?.reconnect_required ||
                     h?.token === "reconnect_required" ||
+                    h?.action_reason === "auth_reconnect_required" ||
                     h?.token === "expired" ||
                     h?.token === "missing",
                 );
@@ -993,10 +1006,21 @@ export function AccountsConnectionsSettings({
                 Boolean(
                   h?.reconnect_required ||
                     h?.token === "reconnect_required" ||
+                    h?.action_reason === "auth_reconnect_required" ||
                     h?.token === "missing",
                 );
+              const retryExhausted = Boolean(
+                !oauthNeedsReconnect &&
+                  !imapNeedsReconnect &&
+                  (h?.action_reason === "retry_exhausted" ||
+                    (h?.needs_user_action && !h?.reconnect_required)),
+              );
               const needsAttention = Boolean(
-                h?.needs_attention || imapNeedsReconnect || oauthNeedsReconnect,
+                h?.needs_attention ||
+                  h?.needs_user_action ||
+                  imapNeedsReconnect ||
+                  oauthNeedsReconnect ||
+                  retryExhausted,
               );
               const dotTone: HealthTone = needsAttention
                 ? "error"
@@ -1011,7 +1035,12 @@ export function AccountsConnectionsSettings({
               const detailText =
                 (imapNeedsReconnect || oauthNeedsReconnect) && h?.reconnect_reason
                   ? h.reconnect_reason
-                  : h?.detail ?? null;
+                  : retryExhausted
+                    ? h?.detail?.trim() ||
+                      ((h?.pending_ops_count ?? 0) > 0
+                        ? "Sync paused for over an hour. Local mail and pending changes are preserved."
+                        : "Sync paused for over an hour. Local mail is preserved.")
+                    : h?.detail ?? null;
               const isReconnectOpen = reconnectAccountId === a.id;
               const isSwitchOpen = switchAccountId === a.id;
               const reconnectPresetMeta = h?.imap_preset
@@ -1067,7 +1096,18 @@ export function AccountsConnectionsSettings({
                           </span>
                         </>
                       )}
-                      {imapNeedsReconnect && (
+                      {retryExhausted && isTauriRuntime() && (
+                        <button
+                          type="button"
+                          className="hearth-btn small"
+                          data-testid={`settings-retry-sync-btn-${a.id}`}
+                          disabled={localOnlyMode || syncingMailId === a.id}
+                          onClick={() => void handleSyncMailAccount(a.id)}
+                        >
+                          {syncingMailId === a.id ? "Syncing…" : "Retry sync"}
+                        </button>
+                      )}
+                      {(imapNeedsReconnect || (isImap && retryExhausted)) && (
                         <button
                           type="button"
                           className="hearth-btn small primary"
@@ -1080,19 +1120,20 @@ export function AccountsConnectionsSettings({
                           Reconnect
                         </button>
                       )}
-                      {oauthNeedsReconnect && !h?.address_unknown && (
-                        <button
-                          type="button"
-                          className="hearth-btn small primary"
-                          data-testid={`settings-reconnect-gmail-btn-${a.id}`}
-                          disabled={!hearthOAuthAvailable || gmailSigningIn}
-                          onClick={() => void gmail.connect(a.id)}
-                        >
-                          {gmailSigningIn && gmail.reconnectingAccountId === a.id
-                            ? "Reconnecting…"
-                            : "Reconnect"}
-                        </button>
-                      )}
+                      {(oauthNeedsReconnect || (isGmailOAuth && retryExhausted)) &&
+                        !h?.address_unknown && (
+                          <button
+                            type="button"
+                            className="hearth-btn small primary"
+                            data-testid={`settings-reconnect-gmail-btn-${a.id}`}
+                            disabled={!hearthOAuthAvailable || gmailSigningIn}
+                            onClick={() => void gmail.connect(a.id)}
+                          >
+                            {gmailSigningIn && gmail.reconnectingAccountId === a.id
+                              ? "Reconnecting…"
+                              : "Reconnect"}
+                          </button>
+                        )}
                       {isGmailOAuth && !h?.address_unknown && (
                         <button
                           type="button"

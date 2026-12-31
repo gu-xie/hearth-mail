@@ -27,11 +27,18 @@ it("labels an unavailable body as a preview and retries in place", async () => {
   expect(document.body.textContent).not.toContain("Preview only");
 });
 
-it("does not claim Inbox Zero when sync or startup data is incomplete", () => {
-  act(() => root.render(<SplitInboxView threads={[]} categories={BROWSER_DEMO_CATEGORIES} accounts={BROWSER_DEMO_ACCOUNTS} syncFailures={{ [BROWSER_DEMO_ACCOUNTS[0].id]: true }} />));
-  expect(document.body.textContent).toContain("Sync failed · showing cached mail");
+it("does not show inbox sync-failure banners or claim Inbox Zero when startup data is incomplete", () => {
+  act(() => root.render(<SplitInboxView threads={[]} categories={BROWSER_DEMO_CATEGORIES} accounts={BROWSER_DEMO_ACCOUNTS} dataIncomplete syncFailures={{ [BROWSER_DEMO_ACCOUNTS[0].id]: true }} />));
+  expect(document.body.textContent).not.toContain("Sync failed · showing cached mail");
   expect(document.body.textContent).toContain("Inbox data is incomplete");
   expect(document.body.textContent).not.toContain("Inbox Zero");
+});
+
+it("keeps transient sync failures completely silent when cached inbox is empty", () => {
+  act(() => root.render(<SplitInboxView threads={[]} categories={BROWSER_DEMO_CATEGORIES} accounts={BROWSER_DEMO_ACCOUNTS} syncFailures={{ [BROWSER_DEMO_ACCOUNTS[0].id]: { kind: "network", message: "offline" } }} />));
+  expect(document.querySelector(".sync-feedback")).toBeNull();
+  expect(document.body.textContent).not.toContain("Sync failed");
+  expect(document.body.textContent).not.toContain("Inbox data is incomplete");
 });
 
 it("does not claim Inbox Zero during active sync, partial sync, or when older threads exist", () => {

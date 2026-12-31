@@ -1,6 +1,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Account,
+  AccountSyncHealth,
   AttachmentDownloadPhase,
   ContactSourcesStatus,
   DraftSyncState,
@@ -12,12 +13,14 @@ import type {
   OpStatus,
   ProviderHealth,
   StorageStatus,
+  SyncActionReason,
   SyncErrorKind,
   UpdateCheckResult,
 } from "./types";
 
 export const HEARTH_EVENTS = {
   SYNC_PROGRESS: "hearth://sync-progress",
+  SYNC_HEALTH_CHANGED: "hearth://sync-health-changed",
   THREAD_UPDATED: "hearth://thread-updated",
   OP_STATUS: "hearth://op-status",
   NETWORK_LOGGED: "hearth://network-logged",
@@ -55,6 +58,11 @@ export interface SyncProgressEvent {
   retry_at?: string | null;
   error?: string | null;
   repair_count?: number | null;
+  retrying_silently?: boolean;
+  needs_user_action?: boolean;
+  action_reason?: SyncActionReason | null;
+  first_failed_at?: string | null;
+  consecutive_failures?: number | null;
 }
 
 export interface ThreadUpdatedEvent {
@@ -75,6 +83,7 @@ export interface OpStatusEvent {
   retry_after_secs?: number | null;
   retry_at?: string | null;
   reverted?: boolean;
+  retrying_silently?: boolean;
 }
 
 export interface NetworkLoggedEvent {
@@ -177,6 +186,7 @@ export type MenuAction = "settings" | "check_updates" | "release_notes" | "about
 
 export interface HearthEventPayloads {
   [HEARTH_EVENTS.SYNC_PROGRESS]: SyncProgressEvent;
+  [HEARTH_EVENTS.SYNC_HEALTH_CHANGED]: AccountSyncHealth;
   [HEARTH_EVENTS.THREAD_UPDATED]: ThreadUpdatedEvent;
   [HEARTH_EVENTS.OP_STATUS]: OpStatusEvent;
   [HEARTH_EVENTS.NETWORK_LOGGED]: NetworkLoggedEvent;

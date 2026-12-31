@@ -3,6 +3,7 @@ import type {
   Account,
   AccountConnectionCheck,
   AccountDraftSyncOverride,
+  AccountSyncHealth,
   AccountTabSourceInfo,
   AddDraftAttachmentFromBytesRequest,
   AddDraftAttachmentFromPathRequest,
@@ -108,6 +109,7 @@ import type {
   SwitchAccountToAppPasswordRequest,
   SwitchAccountToAppPasswordResult,
   SyncResult,
+  SyncTriggerReason,
   TestClassifySampleRequest,
   TestClassifySampleResult,
   Thread,
@@ -162,6 +164,8 @@ export const HEARTH_COMMANDS = {
   START_OAUTH_LOGIN: "start_oauth_login",
   REMOVE_ACCOUNT: "remove_account",
   TRIGGER_SYNC: "trigger_sync",
+  GET_SYNC_STATUS: "get_sync_status",
+  NOTIFY_SYNC_TRIGGER: "notify_sync_trigger",
   CHECK_ACCOUNT_CONNECTION: "check_account_connection",
   LIST_CATEGORIES: "list_categories",
   LIST_THREADS: "list_threads",
@@ -316,6 +320,12 @@ export const hearthApi = {
 
   triggerSync: (accountId: string): Promise<SyncResult> =>
     invoke(HEARTH_COMMANDS.TRIGGER_SYNC, { accountId }),
+
+  getSyncStatus: (): Promise<AccountSyncHealth[]> =>
+    invoke(HEARTH_COMMANDS.GET_SYNC_STATUS),
+
+  notifySyncTrigger: (reason: SyncTriggerReason): Promise<void> =>
+    invoke(HEARTH_COMMANDS.NOTIFY_SYNC_TRIGGER, { reason }),
 
   checkAccountConnection: (accountId: string): Promise<AccountConnectionCheck> =>
     invoke(HEARTH_COMMANDS.CHECK_ACCOUNT_CONNECTION, { accountId }),

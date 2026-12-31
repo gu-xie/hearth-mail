@@ -107,8 +107,12 @@ function endpointChip(
 /** The four chips of the health bar: mail accounts, Google sign-in, sorting, drafting. */
 export function summarizeHealth(health: ConnectionsHealth): HealthChip[] {
   const accounts = health.accounts;
-  const attention = accounts.filter((a) => a.needs_attention).length;
-  const stale = accounts.filter((a) => !a.needs_attention && a.sync === "stale").length;
+  const attention = accounts.filter(
+    (a) => a.needs_attention || Boolean(a.needs_user_action),
+  ).length;
+  const stale = accounts.filter(
+    (a) => !a.needs_attention && !a.needs_user_action && a.sync === "stale",
+  ).length;
   const mail: HealthChip =
     accounts.length === 0
       ? { id: "mail", label: "Mail", value: "No accounts", tone: "neutral" }

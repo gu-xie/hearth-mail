@@ -307,13 +307,13 @@ pub fn upsert_fetched_threads_with_new_messages_opts(
 
         for ft in fetched_threads {
             let t = &ft.thread;
-            // Protect threads with unresolved local write-back ops (pending or in_flight)
+            // Protect threads with unresolved local write-back ops (pending, in_flight, or failed)
             // so background sync never overwrites optimistic archive/trash/star/read/spam state
             // before the op reaches the server.
             let has_active_local_op: bool = tx.query_row(
                 "SELECT EXISTS(
                     SELECT 1 FROM op_queue
-                    WHERE thread_id = ?1 AND status IN ('pending', 'in_flight')
+                    WHERE thread_id = ?1 AND status IN ('pending', 'in_flight', 'failed')
                 )",
                 params![t.id],
                 |row| row.get(0),
@@ -2373,7 +2373,7 @@ pub fn list_locally_archived_for_repair(
                AND NOT EXISTS (
                    SELECT 1 FROM op_queue q
                    WHERE q.thread_id = t.id
-                     AND q.status IN ('pending', 'in_flight')
+                     AND q.status IN ('pending', 'in_flight', 'failed')
                      AND q.op_kind = 'unarchive'
                )
              ORDER BY t.last_message_at DESC, t.id ASC",

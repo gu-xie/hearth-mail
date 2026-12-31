@@ -40,39 +40,11 @@ const QUOTA_DEFAULT_BACKOFF_SECS: u64 = 30;
 /// Safety upper bound on rows processed in a single dispatch pass.
 const MAX_ROWS_PER_PASS: usize = 64;
 
-#[cfg(target_os = "macos")]
-mod macos_wake {
-    use std::sync::{Arc, OnceLock};
-    use tokio::sync::Notify;
-
-    extern "C" {
-        fn hearth_install_wake_observer(cb: extern "C" fn());
-    }
-
-    static WAKE_NOTIFY: OnceLock<Arc<Notify>> = OnceLock::new();
-
-    extern "C" fn on_system_wake() {
-        if let Some(notify) = WAKE_NOTIFY.get() {
-            notify.notify_one();
-        }
-    }
-
-    pub fn install(notify: Arc<Notify>) {
-        let _ = WAKE_NOTIFY.set(notify);
-        // SAFETY: `hearth_install_wake_observer` registers an AppKit NSWorkspace observer
-        // with a static function pointer callback that only triggers a thread-safe Notify.
-        unsafe {
-            hearth_install_wake_observer(on_system_wake);
-        }
-    }
-}
-
 /// Installs the OS wake-from-sleep observer so due queued sends dispatch within seconds of wake.
 pub fn install_system_wake_observer(notify: Arc<Notify>) {
-    #[cfg(target_os = "macos")]
-    macos_wake::install(notify);
-    #[cfg(not(target_os = "macos"))]
-    let _ = notify;
+    crate::platform_events::register_wake_listener(Arc::new(move || {
+        notify.notify_one();
+    }));
 }
 
 /// Computes the next retry delay in seconds for an offline / connection-unavailable send.

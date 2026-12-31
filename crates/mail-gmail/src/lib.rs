@@ -14,7 +14,7 @@ pub mod quota;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -237,15 +237,38 @@ pub struct GmailSentBackfillResult {
     pub completed_at: DateTime<Utc>,
 }
 
+/// Maximum TCP connect timeout for Gmail API & OAuth HTTP calls so dead/blackholed interfaces
+/// fail fast instead of hanging for the full request timeout.
+const GMAIL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// TCP keep-alive probe interval for Gmail HTTP sockets so half-open NAT/sleep connections are
+/// detected quickly.
+const GMAIL_TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+/// Idle connection pool timeout so pooled sockets do not linger across sleep/network switches.
+const GMAIL_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+type TokenRefreshedHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+fn build_gmail_http_client(timeout: Duration, label: &str) -> std::result::Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(GMAIL_CONNECT_TIMEOUT)
+        .tcp_keepalive(Some(GMAIL_TCP_KEEPALIVE))
+        .pool_idle_timeout(Some(GMAIL_POOL_IDLE_TIMEOUT))
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("Failed to configure {label}: {}", error.without_url()))
+}
+
 /// Direct Gmail API provider implementing `hearth_core::MailProvider`.
 #[derive(Clone)]
 pub struct GmailProvider {
     config: GmailConfig,
-    http: std::result::Result<reqwest::Client, String>,
-    send_http: std::result::Result<reqwest::Client, String>,
+    http: Arc<RwLock<std::result::Result<reqwest::Client, String>>>,
+    send_http: Arc<RwLock<std::result::Result<reqwest::Client, String>>>,
     secrets: Arc<dyn SecretStore>,
     network_log: Arc<dyn NetworkLogSink>,
     quota: GmailQuotaManager,
+    on_token_refreshed: Arc<RwLock<Option<TokenRefreshedHook>>>,
 }
 
 impl Default for GmailProvider {
@@ -285,35 +308,18 @@ impl GmailProvider {
         network_log: Arc<dyn NetworkLogSink>,
         clock: Arc<dyn QuotaClock>,
     ) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(config.request_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| {
-                format!(
-                    "Failed to configure Gmail HTTP client: {}",
-                    error.without_url()
-                )
-            });
+        let http = build_gmail_http_client(config.request_timeout, "Gmail HTTP client");
         let send_timeout = config.request_timeout.max(GMAIL_LARGE_SEND_TIMEOUT);
-        let send_http = reqwest::Client::builder()
-            .timeout(send_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| {
-                format!(
-                    "Failed to configure Gmail large-send HTTP client: {}",
-                    error.without_url()
-                )
-            });
+        let send_http = build_gmail_http_client(send_timeout, "Gmail large-send HTTP client");
         let quota = GmailQuotaManager::with_clock(config.quota, clock);
         Self {
             config,
-            http,
-            send_http,
+            http: Arc::new(RwLock::new(http)),
+            send_http: Arc::new(RwLock::new(send_http)),
             secrets,
             network_log,
             quota,
+            on_token_refreshed: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -326,10 +332,50 @@ impl GmailProvider {
         Self::with_dependencies(config, secrets, Arc::new(DatabaseNetworkLogSink::new(db)))
     }
 
-    fn http_client(&self) -> Result<&reqwest::Client> {
-        self.http.as_ref().map_err(|message| HearthError::Provider {
+    /// Rebuilds the internal `reqwest::Client` instances to drop all pooled keep-alive sockets
+    /// immediately (called after OS wake-from-sleep, network reachability changes, or manual retry
+    /// following a network/timeout error).
+    pub fn reset_http_clients(&self) {
+        let fresh_http =
+            build_gmail_http_client(self.config.request_timeout, "Gmail HTTP client");
+        let send_timeout = self.config.request_timeout.max(GMAIL_LARGE_SEND_TIMEOUT);
+        let fresh_send =
+            build_gmail_http_client(send_timeout, "Gmail large-send HTTP client");
+        if let Ok(mut guard) = self.http.write() {
+            *guard = fresh_http;
+        }
+        if let Ok(mut guard) = self.send_http.write() {
+            *guard = fresh_send;
+        }
+    }
+
+    /// Registers a callback invoked with `account_id` whenever an OAuth access token refresh
+    /// succeeds, so `SyncScheduler` can immediately retry backed-off sync & pending local ops.
+    pub fn set_on_token_refreshed(&self, cb: TokenRefreshedHook) {
+        if let Ok(mut guard) = self.on_token_refreshed.write() {
+            *guard = Some(cb);
+        }
+    }
+
+    fn notify_token_refreshed(&self, account_id: &str) {
+        let hook = self
+            .on_token_refreshed
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(cb) = hook {
+            cb(account_id);
+        }
+    }
+
+    fn http_client(&self) -> Result<reqwest::Client> {
+        let guard = self
+            .http
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clone().map_err(|message| HearthError::Provider {
             provider: self.id().to_string(),
-            message: message.clone(),
+            message,
         })
     }
 
@@ -337,15 +383,19 @@ impl GmailProvider {
         &self,
         purpose: NetworkLogPurpose,
         body_len: usize,
-    ) -> Result<&reqwest::Client> {
+    ) -> Result<reqwest::Client> {
         if matches!(
             purpose,
             NetworkLogPurpose::MailSend | NetworkLogPurpose::MailMutation
         ) && body_len > GMAIL_LARGE_SEND_TIMEOUT_THRESHOLD_BYTES
         {
-            self.send_http.as_ref().map_err(|message| HearthError::Provider {
+            let guard = self
+                .send_http
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.clone().map_err(|message| HearthError::Provider {
                 provider: self.id().to_string(),
-                message: message.clone(),
+                message,
             })
         } else {
             self.http_client()
@@ -466,8 +516,9 @@ impl GmailProvider {
         redirect_uri: &str,
     ) -> Result<OAuthTokens> {
         let client = self.require_official_oauth_client()?;
+        let http = self.http_client()?;
         let tokens = oauth::exchange_code_without_saving(
-            self.http_client()?,
+            &http,
             self.network_log.as_ref(),
             self.id(),
             &self.config.oauth_token_url,
@@ -500,8 +551,9 @@ impl GmailProvider {
             });
         }
         let client = self.require_official_oauth_client()?;
-        oauth::refresh_access_token(
-            self.http_client()?,
+        let http = self.http_client()?;
+        let refreshed = oauth::refresh_access_token(
+            &http,
             self.network_log.as_ref(),
             self.secrets.as_ref(),
             self.id(),
@@ -510,7 +562,9 @@ impl GmailProvider {
             client.client_secret.as_deref(),
             account_id,
         )
-        .await
+        .await?;
+        self.notify_token_refreshed(account_id);
+        Ok(refreshed)
     }
 
     /// Revokes the stored Google OAuth token for `account_id` at Google's revocation endpoint.
@@ -518,8 +572,9 @@ impl GmailProvider {
     /// Returns `Ok(true)` if a stored token was revoked, `Ok(false)` if no OAuth token was stored
     /// for `account_id`, or `Err` if the revocation request failed.
     pub async fn revoke_tokens(&self, account_id: &str) -> Result<bool> {
+        let http = self.http_client()?;
         oauth::revoke_token(
-            self.http_client()?,
+            &http,
             self.network_log.as_ref(),
             self.secrets.as_ref(),
             self.id(),
@@ -579,8 +634,9 @@ impl GmailProvider {
         redirect_uri: &str,
     ) -> Result<OAuthTokens> {
         let client = self.require_official_oauth_client()?;
+        let http = self.http_client()?;
         let mut tokens = oauth::exchange_code_without_saving(
-            self.http_client()?,
+            &http,
             self.network_log.as_ref(),
             "google_people",
             &self.config.oauth_token_url,
@@ -600,7 +656,7 @@ impl GmailProvider {
         }
 
         people::verify_token_email(
-            self.http_client()?,
+            &http,
             self.network_log.as_ref(),
             &self.config.api_base_url,
             &self.config.people_api_base_url,
@@ -699,8 +755,9 @@ impl GmailProvider {
         redirect_uri: &str,
     ) -> Result<OAuthTokens> {
         let client = self.require_official_oauth_client()?;
+        let http = self.http_client()?;
         let mut tokens = oauth::exchange_code_without_saving(
-            self.http_client()?,
+            &http,
             self.network_log.as_ref(),
             "google_calendar",
             &self.config.oauth_token_url,
@@ -720,7 +777,7 @@ impl GmailProvider {
         }
 
         people::verify_token_email(
-            self.http_client()?,
+            &http,
             self.network_log.as_ref(),
             &self.config.api_base_url,
             &self.config.people_api_base_url,
@@ -796,7 +853,7 @@ impl GmailProvider {
     /// official token bundle if expired or expiring within 60 seconds. Refuses legacy BYO
     /// tokens without making any network request.
     pub async fn get_valid_calendar_access_token(&self, account_id: &str) -> Result<String> {
-        let Some((key, tokens)) = self.resolve_calendar_token_key(account_id) else {
+        let Some((_, tokens)) = self.resolve_calendar_token_key(account_id) else {
             return Err(HearthError::AuthDeadToken {
                 provider: "google_calendar".to_string(),
                 reason: "Google Calendar permission missing; reconnect required".to_string(),
@@ -809,9 +866,28 @@ impl GmailProvider {
         if !needs_refresh && !tokens.access_token.trim().is_empty() {
             return Ok(tokens.access_token);
         }
+
+        // Serialize refresh against concurrent Gmail/Calendar/People refreshes on the same account.
+        let refresh_lock = self.quota.refresh_lock(account_id);
+        let _guard = refresh_lock.lock().await;
+        let Some((key, latest)) = self.resolve_calendar_token_key(account_id) else {
+            return Err(HearthError::AuthDeadToken {
+                provider: "google_calendar".to_string(),
+                reason: "Google Calendar permission missing; reconnect required".to_string(),
+            });
+        };
+        let still_needs_refresh = latest
+            .expires_at
+            .map(|exp| exp <= Utc::now() + ChronoDuration::seconds(60))
+            .unwrap_or(false);
+        if !still_needs_refresh && !latest.access_token.trim().is_empty() {
+            return Ok(latest.access_token);
+        }
+
         let client = self.require_official_oauth_client()?;
+        let http = self.http_client()?;
         let refreshed = oauth::refresh_access_token_at_key(
-            self.http_client()?,
+            &http,
             self.network_log.as_ref(),
             self.secrets.as_ref(),
             "google_calendar",
@@ -821,6 +897,9 @@ impl GmailProvider {
             &key,
         )
         .await?;
+        if key == token_secret_key(account_id) {
+            self.notify_token_refreshed(account_id);
+        }
         Ok(refreshed.access_token)
     }
 
@@ -831,14 +910,17 @@ impl GmailProvider {
         account: &Account,
     ) -> Result<Vec<hearth_core::contact_index::OptionalContactCard>> {
         let client = self.require_official_oauth_client()?;
-        people::fetch_people_contacts(
-            self.http_client()?,
+        let http = self.http_client()?;
+        let refresh_lock = self.quota.refresh_lock(&account.id);
+        people::fetch_people_contacts_with_lock(
+            &http,
             self.network_log.as_ref(),
             self.secrets.as_ref(),
             &self.config.people_api_base_url,
             &self.config.oauth_token_url,
             &client,
             &account.id,
+            Some(refresh_lock.as_ref()),
         )
         .await
     }
@@ -2262,8 +2344,9 @@ impl GmailProvider {
                 })?;
 
             let body_len = body.as_ref().map_or(0, Vec::len);
+            let http = self.http_client_for_request(purpose, body_len)?;
             let resp = execute_logged_request(
-                self.http_client_for_request(purpose, body_len)?,
+                &http,
                 self.network_log.as_ref(),
                 LoggedRequest {
                     provider_id: self.id(),
@@ -2455,6 +2538,13 @@ impl GmailProvider {
         let msg = detail
             .map(|d| format!("Gmail API returned HTTP {status}: {d}"))
             .unwrap_or_else(|| format!("Gmail API returned HTTP {status}"));
+        if status == 408 || (500..600).contains(&status) {
+            return HearthError::ServiceUnavailable {
+                provider: self.id().to_string(),
+                status,
+                message: msg,
+            };
+        }
         HearthError::Provider {
             provider: self.id().to_string(),
             message: msg,

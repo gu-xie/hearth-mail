@@ -1886,3 +1886,233 @@ fn thread_message_count_stays_in_sync_across_full_prune_imap_incremental_and_sen
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn silent_transient_sync_retry_escalates_after_one_hour_and_clears_on_recovery() {
+    let dir = std::env::temp_dir().join(format!(
+        "hearth-silent-retry-e2e-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let secrets: Arc<dyn hearth_core::SecretStore> = Arc::new(InMemorySecretStore::new());
+    let now = Utc::now();
+
+    // Mock Gmail server that returns HTTP 503 while `fail_mode` is true, then HTTP 200 on recovery.
+    let fail_mode = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_fail = Arc::clone(&fail_mode);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let fail = server_fail.load(std::sync::atomic::Ordering::SeqCst);
+            let _ = read_full_http_request(&mut stream).await;
+            let resp = if fail {
+                let body = r#"{"error":{"code":503,"message":"Backend Error"}}"#;
+                format!(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+            } else {
+                let body = r#"{"historyId":"9001"}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+            };
+            write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
+        }
+    });
+
+    let gmail_cfg = hearth_mail_gmail::GmailConfig {
+        api_base_url: format!("http://{addr}"),
+        ..Default::default()
+    };
+    let mut state = AppState::in_memory_for_test(Arc::clone(&secrets), dir.join("config.toml"));
+    let gmail_provider = Arc::new(hearth_mail_gmail::GmailProvider::from_database(
+        gmail_cfg,
+        Arc::clone(&secrets),
+        state.db.clone(),
+    ));
+    state = state.with_gmail_provider(gmail_provider);
+
+    let acc = Account {
+        id: "acc-silent-1".to_string(),
+        provider: MailProviderKind::Gmail,
+        email: "acct1@synthetic.example".to_string(),
+        display_name: None,
+        avatar_url: None,
+        sync_cursor: Some("9000".to_string()),
+        last_sync_at: Some(now),
+        created_at: now,
+        updated_at: now,
+    };
+    storage::upsert_account(&state.db, &acc).unwrap();
+    hearth_mail_gmail::oauth::save_tokens(
+        secrets.as_ref(),
+        &acc.id,
+        &hearth_mail_gmail::OAuthTokens {
+            access_token: "synthetic-token".to_string(),
+            refresh_token: Some("synthetic-refresh".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some(hearth_mail_gmail::GMAIL_MODIFY_SCOPE.to_string()),
+            expires_at: Some(now + chrono::Duration::hours(1)),
+            client_kind: hearth_mail_gmail::LegacyOAuthClientKind::Hearth,
+        },
+    )
+    .unwrap();
+
+    let sink = Arc::new(RecordingEventSink::default());
+
+    // 1. First transient 503 -> retries silently, needs_user_action == false.
+    let res1 = trigger_sync_with_sink(&state, Arc::clone(&sink) as Arc<dyn HearthEventSink>, acc.id.clone()).await;
+    assert!(res1.is_err());
+
+    let progress1 = sink
+        .sync_progress
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("terminal sync progress");
+    assert_eq!(progress1.phase, "failed");
+    assert_eq!(
+        progress1.error_kind,
+        Some(hearth_core::ProviderErrorKind::ServiceUnavailable)
+    );
+    assert!(progress1.retrying_silently);
+    assert!(!progress1.needs_user_action);
+    assert_eq!(progress1.action_reason, None);
+    assert!(progress1.retry_at.is_some());
+    assert!(progress1.retry_after_secs.is_some_and(|s| (1..=300).contains(&s)));
+    assert_eq!(progress1.consecutive_failures, Some(1));
+
+    let statuses1 = get_sync_status_with_state(&state, Utc::now()).unwrap();
+    assert_eq!(statuses1.len(), 1);
+    assert_eq!(statuses1[0].state, crate::events::AccountSyncHealthState::Retrying);
+    assert!(!statuses1[0].needs_user_action);
+
+    // 2. Simulate > 1 hour of uninterrupted transient failures -> escalates to RetryExhausted.
+    let future_over_1h = Utc::now() + chrono::Duration::seconds(3_605);
+    let statuses_over_1h = get_sync_status_with_state(&state, future_over_1h).unwrap();
+    assert_eq!(
+        statuses_over_1h[0].state,
+        crate::events::AccountSyncHealthState::NeedsAction
+    );
+    assert!(statuses_over_1h[0].needs_user_action);
+    assert_eq!(
+        statuses_over_1h[0].action_reason,
+        Some(crate::events::SyncActionReason::RetryExhausted)
+    );
+
+    let conn_health =
+        crate::connections_health::build_connections_health(&state, future_over_1h).unwrap();
+    assert!(conn_health.accounts[0].needs_user_action);
+    assert!(conn_health.accounts[0].needs_attention);
+    assert_eq!(
+        conn_health.accounts[0].action_reason,
+        Some(crate::events::SyncActionReason::RetryExhausted)
+    );
+
+    // 3. Validate notify_sync_trigger accepts expected reasons and rejects invalid ones.
+    for valid in ["online", "focus", "visible", "token_refreshed"] {
+        assert!(notify_sync_trigger_with_state(&state, valid).is_ok());
+    }
+    assert!(notify_sync_trigger_with_state(&state, "bogus").is_err());
+
+    // 4. Heal server + reset HTTP client pool -> sync succeeds and clears needs_user_action.
+    fail_mode.store(false, std::sync::atomic::Ordering::SeqCst);
+    state.gmail_provider.reset_http_clients();
+    let res_ok = trigger_sync_with_sink(&state, Arc::clone(&sink) as Arc<dyn HearthEventSink>, acc.id.clone()).await;
+    assert!(res_ok.is_ok());
+
+    let statuses_ok = get_sync_status_with_state(&state, Utc::now()).unwrap();
+    assert_eq!(statuses_ok[0].state, crate::events::AccountSyncHealthState::Idle);
+    assert!(!statuses_ok[0].needs_user_action);
+    assert_eq!(statuses_ok[0].action_reason, None);
+    assert_eq!(statuses_ok[0].consecutive_failures, 0);
+
+    let health_events = sink.sync_health_changed.lock().unwrap().clone();
+    assert!(health_events
+        .last()
+        .is_some_and(|e| e.state == crate::events::AccountSyncHealthState::Idle && !e.needs_user_action));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn storage_upsert_protects_local_state_when_op_queue_has_failed_or_pending_op() {
+    let dir = std::env::temp_dir().join(format!(
+        "hearth-storage-op-protect-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let state = AppState::in_memory_for_test(secrets, dir.join("config.toml"));
+    seed_test_account_and_threads(&state);
+    let now = Utc::now();
+    let now_s = now.to_rfc3339();
+
+    // Locally mark thread read & archived, with a legacy `failed` op still in op_queue.
+    state
+        .db
+        .with_connection(|c| {
+            c.execute(
+                "UPDATE threads SET is_unread = 0, is_archived = 1 WHERE id = 'thr-uncat-1'",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO op_queue (id, account_id, thread_id, op_kind, status, attempts, max_attempts, available_at, created_at, updated_at)
+                 VALUES ('op-failed-protect', 'acc-1', 'thr-uncat-1', 'archive', 'failed', 5, 5, ?1, ?1, ?1)",
+                rusqlite::params![now_s],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Incoming server sync claims the thread is still unread & in INBOX.
+    let server_snapshot = FetchedThread {
+        thread: Thread {
+            id: "thr-uncat-1".to_string(),
+            account_id: "acc-1".to_string(),
+            provider_thread_id: "p-thr-uncat-1".to_string(),
+            subject: "Subject thr-uncat-1".to_string(),
+            snippet: "Snippet".to_string(),
+            participants: vec![],
+            category_id: None,
+            sub_category_id: None,
+            sub_classification_source: None,
+            needs_reply: false,
+            needs_reply_source: None,
+            is_unread: true,
+            is_starred: false,
+            is_archived: false,
+            is_trashed: false,
+            snoozed_until: None,
+            last_message_at: now,
+            message_count: 1,
+            label_ids: vec!["INBOX".to_string(), "UNREAD".to_string()],
+            ai_confidence: None,
+            ai_provider_id: None,
+            classification_source: None,
+            decision_signals: None,
+            created_at: now,
+            updated_at: now,
+        },
+        messages: vec![],
+        labels: vec![],
+    };
+
+    storage::upsert_fetched_threads(&state.db, &[server_snapshot], &[]).unwrap();
+
+    let after = storage::get_fetched_thread(&state.db, "thr-uncat-1").unwrap();
+    assert!(
+        !after.thread.is_unread && after.thread.is_archived,
+        "incoming sync must NEVER overwrite local state while unresolved (even failed) op exists"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
